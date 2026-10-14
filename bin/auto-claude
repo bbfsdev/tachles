@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# auto-claude — morning digest + task prep, no external side effects (rules: CLAUDE.md)
+# Usage: auto-claude init | morning | prepare <project>/<task> | status
+set -euo pipefail
+AC=~/auto-claude; cd "$AC"; [ -f config.env ] || cp config.env.example config.env; source config.env
+run() { claude -p "$1" --session-id "$2" --permission-mode auto --output-format json >/dev/null; }
+render() {   # TASKS.md from tasks/*/*/task.md, sorted by priority then waiting-since
+  { echo "| Pri | Task | Status | Waiting since | Title | Session |"; echo "|---|---|---|---|---|---|"
+    for f in tasks/*/*/task.md; do
+      [ -e "$f" ] || continue; d=${f%/task.md}; g() { sed -n "s/^$1: //p" "$f" | head -1; }
+      [ "$(g status)" = done ] && continue
+      printf '%s %s\t| %s | [%s](%s/) | %s | %s | [%s](%s) | `claude --resume %s` |\n' "$(g pri)" "$(g since)" "$(g pri)" \
+        "${d#tasks/}" "$d" "$(g status)" "$(g since)" "$(g title)" "$(g source)" "$(cat "$d/session" 2>/dev/null)"
+    done | sort | cut -f2-; } > TASKS.md.$$ && mv TASKS.md.$$ TASKS.md
+}
+case "${1:-}" in
+  init)
+    mkdir -p digest tasks state; touch state/queue; loginctl enable-linger "$USER"; u=~/.config/systemd/user; mkdir -p $u
+    printf '[Service]\nType=oneshot\nEnvironment=PATH=%s:/usr/bin:/bin\nExecStart=%s/bin/auto-claude morning\n' \
+      "$(dirname "$(command -v claude)")" "$AC" > $u/auto-claude.service
+    printf '[Timer]\nOnCalendar=*-*-* 05:30 UTC\nPersistent=true\n[Install]\nWantedBy=timers.target\n' > $u/auto-claude.timer
+    systemctl --user daemon-reload && systemctl --user enable --now auto-claude.timer ;;
+  morning)
+    d=$(date +%F); sid=$(uuidgen); : > state/queue
+    run "$(cat prompts/digest.md) Today is $d." "$sid"
+    echo -e "\n_Session: \`claude --resume $sid\`_" >> "digest/$d.md"
+    xargs -r -P "${PARALLEL:-3}" -n1 "$0" prepare < state/queue; render
+    [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude: $AC/digest/$d.md and TASKS.md are ready — show the owner the top items and push-notify him.' Do nothing else." "$(uuidgen)" ;;
+  prepare)
+    d=tasks/$2; [ -f "$d/task.md" ] || { echo "no $d/task.md" >&2; exit 1; }
+    sid=$(uuidgen); echo "$sid" > "$d/session"
+    run "Prepare task $2 following CLAUDE.md. Start by reading $d/task.md." "$sid"; render ;;
+  status) render; cat TASKS.md ;;
+  *) sed -n 3p "$0"; exit 1 ;;
+esac

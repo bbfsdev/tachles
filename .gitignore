@@ -1,0 +1,9 @@
+# Only the system is versioned — no digests, tasks, state, clones, tools or local config
+/*
+!/.gitignore
+!/README.md
+!/CLAUDE.md
+!/config.env.example
+!/bin/
+!/prompts/
+!/.claude/
