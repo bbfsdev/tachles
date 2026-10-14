@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # auto-claude — morning digest + task prep, no external side effects (rules: CLAUDE.md)
-# Usage: auto-claude init | morning | prepare <project>/<task> | status
+# Usage: auto-claude init [home-session] | morning | prepare <project>/<task> | status
 set -euo pipefail
 AC=~/auto-claude; cd "$AC"; [ -f config.env ] || cp config.env.example config.env; source config.env
 run() { claude -p "$1" --session-id "$2" --permission-mode auto --output-format json >/dev/null; }
@@ -15,6 +15,7 @@ render() {   # TASKS.md from tasks/*/*/task.md, sorted by priority then waiting-
 }
 case "${1:-}" in
   init)
+    [ -z "${2:-}" ] || sed -i "s/HOME_SESSION:-[^}]*/HOME_SESSION:-$2/" config.env   # this session receives the digest
     mkdir -p digest tasks state; touch state/queue; loginctl enable-linger "$USER"; u=~/.config/systemd/user; mkdir -p $u
     printf '[Service]\nType=oneshot\nEnvironment=PATH=%s:/usr/bin:/bin\nExecStart=%s/bin/auto-claude morning\n' \
       "$(dirname "$(command -v claude)")" "$AC" > $u/auto-claude.service
