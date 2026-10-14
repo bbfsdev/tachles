@@ -9,7 +9,8 @@ by priority, and pre-prepares each task with sub-agents (clone, local branch, re
 2. `git clone https://<this repo> ~/auto-claude && chmod +x ~/auto-claude/bin/auto-claude && ~/auto-claude/bin/auto-claude init`
    — creates `config.env`, enables linger, installs and starts the systemd user timer `auto-claude.timer`.
 3. Set `HOME_SESSION` in `config.env` to the Claude session that should get the "digest ready" message
-   (names via `ListAgents` / `claude agents`). For the phone, run that session with `--remote-control`.
+   (names via `ListAgents` / `claude agents`). For the phone, run that session with `--remote-control`
+   and enable pushes in it once: `/config agentPushNotifEnabled=true`.
 
 ## Use
 | Command | What |
