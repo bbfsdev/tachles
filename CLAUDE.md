@@ -14,6 +14,13 @@ User: the owner — Slack `owner-slack` (workspace workspace), GitHub `OWNER_GIT
   source: link to the Slack message / GitHub PR / issue
   ```
   Priority: P0 = production broken or member blocked now; P1 = someone waits on the owner today; P2 = this week; P3 = FYI/someday. Waiting > 2 days → bump one level (not to P0 unless production is broken).
+- **Read ALL discussion before concluding:** PR description, issue comments, reviews and inline review threads
+  (`pull_request_read` get_comments + get_reviews + get_review_comments), and the Slack thread that asked.
+  Summaries must address each reviewer comment (agree / disagree / follow-up).
+- **Order:** when a requester lists items in Slack, keep their order (`order: N` in task.md) — it beats age.
+- **Links:** `source:` is the direct URL (PR / issue / Slack permalink); `summary.md` line 2 repeats it.
+- **Test databases:** never run tests or migrations against an existing DB (they migrate the configured DB).
+  Create a dedicated local DB `<name>_auto_<task>` and point the test env at it; drop it when done.
 - **Clones:** `~/auto-claude/<repo>-<task>` over HTTPS (no SSH key), local branch `auto/<task>`. Commit OK, never push.
 - **Prepare** a task: set `status: preparing`, understand it, reproduce if cheap, draft a fix or review. Write `tasks/<id>/summary.md`: TL;DR, findings, proposed reply (draft text — NOT sent), branch/commit if any, open questions. Then set `status: ready-for-review`.
 - **Workflows/knowledge:** read `~/.claude/projects/-home-user/memory/MEMORY.md` and the files it links before working.
