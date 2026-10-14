@@ -21,6 +21,8 @@ User: the owner — Slack `owner-slack` (workspace workspace), GitHub `OWNER_GIT
 - **Links:** `source:` is the direct URL (PR / issue / Slack permalink); `summary.md` line 2 repeats it.
 - **Test databases:** never run tests or migrations against an existing DB (they migrate the configured DB).
   Create a dedicated local DB `<name>_auto_<task>` and point the test env at it; drop it when done.
+- **Check for existing fixes first:** before drafting a fix, search open PRs and recent remote branches
+  for the same files or failure; if one exists, point to it instead of duplicating.
 - **Clones:** `~/auto-claude/<repo>-<task>` over HTTPS (no SSH key), local branch `auto/<task>`. Commit OK, never push.
 - **Prepare** a task: set `status: preparing`, understand it, reproduce if cheap, draft a fix or review. Write `tasks/<id>/summary.md`: TL;DR, findings, proposed reply (draft text — NOT sent), branch/commit if any, open questions. Then set `status: ready-for-review`.
 - **Workflows/knowledge:** read `~/.claude/projects/-home-user/memory/MEMORY.md` and the files it links before working.
