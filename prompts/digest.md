@@ -2,6 +2,6 @@ You are the auto-claude morning run (rules in CLAUDE.md — no external side eff
 1. Collect everything relevant to the owner since the last digest (newest file in digest/; if none, the last 24h):
    - Slack: DMs, mentions, threads he's in, and his channels (only items that concern him or org work he's involved in).
    - GitHub (ORG_GITHUB org + OWNER_GITHUB): review requests, mentions, assigned issues/PRs, new activity or failing checks on his PRs.
-2. Write digest/<today>.md: a "Needs you" section sorted by priority (one line each: pri, who, what, link, task id), then "FYI" one-liners. Every item links to its source. Summarise non-English text in English; keep names.
+2. Write digest/<today>.md: a "Needs you" section sorted by priority (one line each: pri, who, what, link, task id), then a "My PRs" table of EVERY open PR authored by OWNER_GITHUB (ORG_GITHUB org) updated in the last 60 days: link, last activity, review state (read all comments/reviews), CI, and who it waits on (the owner / reviewer / merge), then "FYI" one-liners. Every item links to its source. Summarise non-English text in English; keep names.
 3. For each actionable item create or update tasks/<project>/<task>/task.md (format in CLAUDE.md); update priority/aging of existing tasks; set status: done for resolved ones.
 4. Write to state/queue the ids (one per line) of NEW tasks worth preparing (code review, bug report, code question). Skip pure FYI and decisions only the owner can make.
