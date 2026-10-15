@@ -4,7 +4,8 @@
 set -euo pipefail
 AC=~/auto-claude; cd "$AC"; [ -f config.env ] || cp config.env.example config.env; source config.env
 set +eu; source ~/.gvm/environments/default 2>/dev/null; set -eu   # gvm's default Go; its env isn't -u safe
-run() { claude -p "$1" --session-id "$2" --permission-mode auto --output-format json ${3:+--model "$3"} >/dev/null; }   # run <prompt> <session-id> [model]
+run() {   # run <prompt> <session-id> [model]; on failure the error goes to the journal
+  local o; o=$(claude -p "$1" --session-id "$2" --permission-mode auto --output-format json ${3:+--model "$3"} 2>&1) || { echo "claude failed: ${o:0:400}" >&2; return 1; }; }
 render() {   # TASKS.md from tasks/*/*/task.md, sorted by priority then waiting-since
   { echo "| Pri | Task | Status | Size | Done when | Waiting since | Title | Session |"; echo "|---|---|---|---|---|---|---|---|"
     for f in tasks/*/*/task.md; do
