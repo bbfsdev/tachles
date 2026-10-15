@@ -1,37 +1,68 @@
 #!/usr/bin/env bash
 # auto-claude — morning digest + task prep, no external side effects (rules: CLAUDE.md)
-# Usage: auto-claude init [home-session] | morning | prepare <project>/<task> | status
+# Usage: auto-claude init [home-session] | morning | inbox | refresh | prepare <project>/<task> | status
 set -euo pipefail
 AC=~/auto-claude; cd "$AC"; [ -f config.env ] || cp config.env.example config.env; source config.env
 set +eu; source ~/.gvm/environments/default 2>/dev/null; set -eu   # gvm's default Go; its env isn't -u safe
-run() { claude -p "$1" --session-id "$2" --permission-mode auto --output-format json >/dev/null; }
+run() { claude -p "$1" --session-id "$2" --permission-mode auto --output-format json ${3:+--model "$3"} >/dev/null; }   # run <prompt> <session-id> [model]
 render() {   # TASKS.md from tasks/*/*/task.md, sorted by priority then waiting-since
-  { echo "| Pri | Task | Status | Size | Waiting since | Title | Session |"; echo "|---|---|---|---|---|---|---|"
+  { echo "| Pri | Task | Status | Size | Done when | Waiting since | Title | Session |"; echo "|---|---|---|---|---|---|---|---|"
     for f in tasks/*/*/task.md; do
       [ -e "$f" ] || continue; d=${f%/task.md}; g() { sed -n "s/^$1: //p" "$f" | head -1; }
       [ "$(g status)" = done ] && continue
-      t=$(g title); n=$(grep -o '#[0-9]*' <<<"$t" | head -1 || true)
+      t=$(g title); l=$(g live); n=$(grep -o '#[0-9]*' <<<"$t" | head -1 || true)
       s=$(g source); [[ $s == http* ]] || s=
       [ -z "$s" ] || { [ -n "$n" ] && t=${t/"$n"/[$n]($s)} || t="$t ([link]($s))"; }
       r=$(cat "$d/session" 2>/dev/null || true); r=${r:+\`cd ~/auto-claude && claude --resume $r\`}
-      printf '%s %s\t| %s | [%s](%s/) | %s | %s | %s | %s | %s |\n' "$(g pri)" "$(g since)" "$(g pri)" \
-        "${d#tasks/}" "$d" "$(g status)" "$(g size)" "$(g since)" "$t" "$r"
+      printf '%s %s\t| %s | [%s](%s/) | %s | %s | %s | %s | %s | %s |\n' "$(g pri)" "$(g since)" "$(g pri)" \
+        "${d#tasks/}" "$d" "$(g status)${l:+ · $l}" "$(g size)" "$(g done-when)" "$(g since)" "$t" "$r"
     done | sort | cut -f2-; } > TASKS.md.$$ && mv TASKS.md.$$ TASKS.md
 }
 case "${1:-}" in
   init)
     [ -z "${2:-}" ] || sed -i "s/HOME_SESSION:-[^}]*/HOME_SESSION:-$2/" config.env   # this session receives the digest
     mkdir -p digest tasks state; touch state/queue; loginctl enable-linger "$USER"; u=~/.config/systemd/user; mkdir -p $u
-    printf '[Service]\nType=oneshot\nEnvironment=PATH=%s:/usr/bin:/bin\nExecStart=%s/bin/auto-claude morning\n' \
-      "$(dirname "$(command -v claude)")" "$AC" > $u/auto-claude.service
-    printf '[Timer]\nOnCalendar=*-*-* 05:30 UTC\nPersistent=true\n[Install]\nWantedBy=timers.target\n' > $u/auto-claude.timer
-    systemctl --user daemon-reload && systemctl --user enable --now auto-claude.timer ;;
+    unit() {   # unit <name> <OnCalendar> <subcommand>
+      printf '[Service]\nType=oneshot\nEnvironment=PATH=%s:%s:/usr/bin:/bin\nExecStart=%s/bin/auto-claude %s\n' \
+        ~/.local/bin "$(dirname "$(command -v claude)")" "$AC" "$3" > $u/$1.service
+      printf '[Timer]\nOnCalendar=%s\nPersistent=true\n[Install]\nWantedBy=timers.target\n' "$2" > $u/$1.timer; }
+    unit auto-claude '*-*-* 05:30 UTC' morning
+    unit auto-claude-inbox '*-*-* 07..23:00 UTC' inbox
+    unit auto-claude-refresh '*:0/15' refresh
+    systemctl --user daemon-reload && systemctl --user enable --now auto-claude{,-inbox,-refresh}.timer ;;
   morning)
     d=$(date +%F); sid=$(uuidgen); : > state/queue
     run "$(cat prompts/digest.md) Today is $d." "$sid"
     echo -e "\n_Session: \`claude --resume $sid\`_" >> "digest/$d.md"
     xargs -r -P "${PARALLEL:-3}" -n1 "$0" prepare < state/queue; render
     [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude: $AC/digest/$d.md and TASKS.md are ready — show the owner the top items and push-notify him.' Do nothing else." "$(uuidgen)" ;;
+  inbox)   # hourly 07-23: Slack, Gmail, Calendar + state/changes since the last check → task updates (Sonnet)
+    exec 9>state/lock.inbox; flock -n 9 || exit 0
+    now=$(date -u +%FT%TZ); : > state/queue-inbox; n=$HOME_SESSION; [ "${NOTIFY:-1}" = 0 ] && n=none
+    run "$(cat prompts/inbox.md) Last check: $(cat state/inbox-since 2>/dev/null || echo 'the last digest'). Now: $now. Notify session: $n." "$(uuidgen)" sonnet
+    echo "$now" > state/inbox-since; xargs -r -P "${PARALLEL:-3}" -n1 "$0" prepare < state/queue-inbox; render ;;
+  refresh)   # every 15 min, no Claude: live PR state of open tasks (auto-close merged/reviewed) + new GitHub notifications → task stubs
+    exec 9>state/lock.refresh; flock -n 9 || exit 0
+    now=$(date -u +%FT%TZ); since=$(cat state/gh-since 2>/dev/null || date -u -d -1day +%FT%TZ)
+    for f in tasks/*/*/task.md; do s=$(sed -n 's/^source: //p' "$f"); w=$(sed -n 's/^done-when: //p' "$f")
+      [[ $s == */pull/* ]] && ! grep -q '^status: done' "$f" || continue
+      v=$(gh pr view "$s" --json state,reviewDecision,headRefOid,reviews -q '"\(.state) \(.reviewDecision | if . == "" then "-" else . end) mine:\(.headRefOid as $h | [.reviews[] | select(.author.login == "OWNER_GITHUB" and .commit.oid == $h)][-1].state // "-")"') || continue
+      grep -qxF "live: $v" "$f" || { sed -i '/^live:/d' "$f"; sed -i "/^source:/a live: $v" "$f"; echo "$now $f: $v"; }
+      if [[ $v == MERGED* || $v == CLOSED* ]] || { [ "$w" = reviewed ] && [[ $v != *mine:- ]]; }; then   # merged/closed PR ends any task on it
+        sed -i 's/^status: .*/status: done/' "$f"; echo "$now $f: done (${v%% *}/$w)"; fi
+    done >> state/changes
+    gh api "notifications?all=true&since=$since" -q '.[] | [.reason, .repository.name, (.subject.url // ""), .subject.title] | @tsv' |
+    while IFS=$'\t' read -r why repo url title; do
+      s=$(sed 's|api.github.com/repos|github.com|; s|/pulls/|/pull/|' <<<"$url"); n=${s##*/}
+      echo "$now gh $why $s $title"   # inbox run reads these
+      [[ $why =~ ^(review_requested|mention|team_mention|assign)$ && -n $url ]] && ! grep -rqsxF "source: $s" tasks || continue
+      [ "$why" = review_requested ] && k=review-pr || { [[ $s == */pull/* ]] && k=pr || k=issue; }; d=tasks/$repo/$k-$n
+      [ -e "$d/task.md" ] && continue; mkdir -p "$d"
+      printf 'title: %s #%s\npri: P2\nsince: %s\nstatus: new\nsource: %s\nsize: ?\ndone-when: %s\n\nStub from GitHub notification (%s); the inbox run refines it.\n' \
+        "$title" "$n" "$(date +%F)" "$s" "$([ $k = review-pr ] && echo reviewed || echo '?')" "$why" > "$d/task.md"
+      echo "$now $d: new stub ($why)"
+    done >> state/changes
+    echo "$now" > state/gh-since; render ;;
   prepare)
     d=tasks/$2; [ -f "$d/task.md" ] || { echo "no $d/task.md" >&2; exit 1; }
     sid=$(uuidgen); echo "$sid" > "$d/session"
