@@ -1,11 +1,11 @@
 # auto-claude
 
-A 05:30 (local time) background Claude run that reads Slack + GitHub, writes a morning digest, files tasks
+A 05:30 (local time) background Claude run that reads Slack + GitHub + Gmail + Calendar, writes a morning digest, files tasks
 by priority, and pre-prepares each task with sub-agents (clone, local branch, review/fix draft, summary)
 — **with no external side effects**. You review and send.
 
 ## Setup (fresh server)
-1. Prereqs: `claude` logged in with the claude.ai Slack connector authorised, the GitHub MCP server, `git jq uuidgen`.
+1. Prereqs: `claude` logged in with the claude.ai Slack, Gmail and Google Calendar connectors authorised, the GitHub MCP server, `git jq uuidgen`.
 2. `git clone https://<this repo> ~/auto-claude && chmod +x ~/auto-claude/bin/auto-claude && ~/auto-claude/bin/auto-claude init`
    — creates `config.env`, enables linger, installs and starts the systemd user timer `auto-claude.timer`.
 3. Set `HOME_SESSION` in `config.env` to the Claude session that should get the "digest ready" message
@@ -26,4 +26,4 @@ clones `~/auto-claude/<repo>-<task>`. Resume any run: `claude --resume <session>
 ## Files
 - `CLAUDE.md` — rules every run follows (no side effects, production read-only, task id, priority, task file)
 - `prompts/digest.md` — the morning prompt
-- `.claude/settings.json` — guardrails: Slack/GitHub write tools, GitLab, `git push`, `gh` are denied
+- `.claude/settings.json` — guardrails: Slack/GitHub/Gmail/Calendar/Drive write tools, GitLab, `git push`, `gh` are denied

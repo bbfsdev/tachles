@@ -2,7 +2,7 @@
 
 User: the owner — Slack `owner-slack` (workspace workspace), GitHub `OWNER_GITHUB`, org ORG_GITHUB.
 
-- **NO external side effects.** No Slack send/draft/react/canvas, no GitHub comments/reviews/PRs/branches/pushes, no emails. Output goes only to files in ~/auto-claude. the owner decides and sends.
+- **NO external side effects.** No Slack send/draft/react/canvas, no GitHub comments/reviews/PRs/branches/pushes, no email send/draft/label/trash, no calendar or Drive changes. Output goes only to files in ~/auto-claude. the owner decides and sends.
 - **Production is READ-ONLY** (see ~/.claude/CLAUDE.md): SELECT/subscribe/GET only. Don't start demos.
 - **Task id** = `<project>/<task>`: project = repo name (e.g. `billing-api`), or an area if no repo (e.g. `membership`); task = short kebab slug (`review-pr-39`, `missing-translation`).
 - **Task file** `tasks/<id>/task.md` — header lines, then free notes:
