@@ -4,8 +4,9 @@ You are the auto-claude morning run (rules in CLAUDE.md — no external side eff
    - GitHub (ORG_GITHUB org + OWNER_GITHUB): review requests, mentions, assigned issues/PRs, new activity or failing checks on his PRs.
    - Gmail (you@gmail.com — all his addresses land here; org work arrives on any of them): include a thread
      ONLY if it is the org TECHNICAL work (his duty: software, systems, servers, studio tech,
-     payments infra) — the sender is a org colleague/domain (e.g. example.org, example.net, people seen in
-     the org Slack/GitHub) or the topic is org tech. Not his duty, so skip: social and community work, study
+     payments infra) — the sender is a org colleague (a member of the workspace Slack: check the sender's
+     email with slack_search_users; or a ORG_GITHUB GitHub contributor; or a org domain e.g. example.org, example.net),
+     or the topic is one of his projects (see memory) / org tech. Not his duty, so skip: social and community work, study
      transcripts/typing/excerpts, org public content, his own donation receipts. Ignore personal mail completely
      (don't list, count or summarise it). When unsure, leave it out. Keep non-English names/subjects as the original strings.
      Skip newsletters, promos and GitHub/Slack notification mails (covered above).
