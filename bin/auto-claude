@@ -11,9 +11,11 @@ render() {   # TASKS.md from tasks/*/*/task.md, sorted by priority then waiting-
       [ -e "$f" ] || continue; d=${f%/task.md}; g() { sed -n "s/^$1: //p" "$f" | head -1; }
       [ "$(g status)" = done ] && continue
       t=$(g title); n=$(grep -o '#[0-9]*' <<<"$t" | head -1 || true)
-      [ -n "$n" ] && t=${t/"$n"/[$n]($(g source))} || t="$t ([link]($(g source)))"
-      printf '%s %s\t| %s | [%s](%s/) | %s | %s | %s | `cd ~/auto-claude && claude --resume %s` |\n' "$(g pri)" "$(g since)" "$(g pri)" \
-        "${d#tasks/}" "$d" "$(g status)" "$(g since)" "$t" "$(cat "$d/session" 2>/dev/null)"
+      s=$(g source); [[ $s == http* ]] || s=
+      [ -z "$s" ] || { [ -n "$n" ] && t=${t/"$n"/[$n]($s)} || t="$t ([link]($s))"; }
+      r=$(cat "$d/session" 2>/dev/null || true); r=${r:+\`cd ~/auto-claude && claude --resume $r\`}
+      printf '%s %s\t| %s | [%s](%s/) | %s | %s | %s | %s |\n' "$(g pri)" "$(g since)" "$(g pri)" \
+        "${d#tasks/}" "$d" "$(g status)" "$(g since)" "$t" "$r"
     done | sort | cut -f2-; } > TASKS.md.$$ && mv TASKS.md.$$ TASKS.md
 }
 case "${1:-}" in
