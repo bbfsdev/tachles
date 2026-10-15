@@ -12,8 +12,10 @@ User: the owner — Slack `owner-slack` (workspace workspace), GitHub `OWNER_GIT
   since: YYYY-MM-DD   (when the person started waiting)
   status: new | preparing | ready-for-review | waiting | done
   source: link to the Slack message / GitHub PR / issue
+  size: XS | S | M | L | XL + detail   (the owner's effort: XS<15m, S<1h, M≈½day, L≈1-2d, XL more)
   ```
   Priority: P0 = production broken or member blocked now; P1 = someone waits on the owner today; P2 = this week; P3 = FYI/someday. Waiting > 2 days → bump one level (not to P0 unless production is broken).
+  Size detail: code (PR, branch, fix) → diff LOC, e.g. `S +109/-10` (refresh when the code changes); non-code → a few words of what to do, e.g. `XS create a test user`.
 - **Read ALL discussion before concluding:** PR description, issue comments, reviews and inline review threads
   (`pull_request_read` get_comments + get_reviews + get_review_comments), and the Slack thread that asked.
   Summaries must address each reviewer comment (agree / disagree / follow-up).
