@@ -1,0 +1,46 @@
+---
+name: review
+description: Iterative code review with a contextless sub-agent per round. Use for self-review of our own changes and for reviewing external PRs/branches. Splits findings into blocking/optional, fixes, re-reviews.
+---
+# Review
+
+Roles: a NEW contextless sub-agent does the code review each round (and proposes severities); the task's own
+session classifies (confirms or overrides severity), fixes, commits, and writes the output.
+
+## Setup (in the task's own session)
+- Work in the task-local clone `~/auto-claude/<repo>-<task>`. Record BASE (merge-base with the target
+  branch) and H0 (head as received) in summary.md.
+- External PR/branch: create temp branch `auto/review-<task>` at H0; all fixes go there, never to theirs.
+- Read ALL discussion (description, comments, reviews, inline threads, the Slack ask) — in this session only.
+
+## Round N (repeat)
+1. Build + tests (dedicated DB per CLAUDE.md). Record results.
+2. Spawn a NEW contextless sub-agent (Agent tool, never a resumed one). Give it ONLY: clone path, the range
+   `BASE..HEAD`, the checklist below, and the output format. Forbid reading the PR/issue text, comments,
+   Slack, tasks/, memory, and earlier rounds. It verifies each finding against the code before listing it
+   and proposes a severity.
+3. This session classifies every finding: **blocking** (wrong behaviour, data loss, security, broken build or
+   tests, a regression vs BASE) or **optional** (robustness, clarity, style, pre-existing issues). Double-check
+   each against the code and the discussion; drop false ones with a one-line reason.
+4. If there are no blocking findings → stop. Else fix ALL findings (blocking and optional), add or adjust
+   tests, commit `review round N: <summary>`, go to round N+1.
+5. Stop after 5 rounds even if blocking findings remain; report them as unresolved.
+
+## Checklist for the sub-agent
+Correctness and edge cases · regressions vs BASE · security (injection, authz, leaks) · data and migrations
+(locking, reversibility, data loss) · concurrency · error handling · API/event contracts with other services ·
+tests (cover the change? would they fail without it?) · simplicity (smaller, readable code).
+Output per finding: proposed severity, file:line, concrete failure scenario, suggested fix.
+
+## Output
+- summary.md: a rounds table (round, sha, blocking/optional counts, verdict), final verdict, and remaining
+  findings.
+- **Self-review:** the commits stay on the task branch. Push or open a PR only with the owner's approval.
+- **External review:** the draft review comments must match the ORIGINAL code (H0), not our final iteration:
+  - Anchor every comment to file:line **at H0**, quoting code that exists at H0 (check with `git show H0:<file>`).
+  - Round-1 findings map directly. Later-round findings: keep only if the issue exists at H0; drop any that
+    only concern our own fix commits.
+  - Write each fix as a suggestion ("consider …" or a small diff against H0), not as "I changed".
+  - Group into **Blocking** (→ request changes) and **Optional**. Address every existing reviewer comment
+    (agree / disagree / follow-up).
+  - Keep `auto/review-<task>` local as a reference fix. Never push it without approval.

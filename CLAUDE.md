@@ -24,6 +24,7 @@ User: the owner — Slack `owner-slack` (workspace workspace), GitHub `OWNER_GIT
 - **Check for existing fixes first:** before drafting a fix, search open PRs and recent remote branches
   for the same files or failure; if one exists, point to it instead of duplicating.
 - **Clones:** `~/auto-claude/<repo>-<task>` over HTTPS (no SSH key), local branch `auto/<task>`. Commit OK, never push.
-- **Prepare** a task: set `status: preparing`, understand it, reproduce if cheap, draft a fix or review. Write `tasks/<id>/summary.md`: TL;DR, findings, proposed reply (draft text — NOT sent), branch/commit if any, open questions. Then set `status: ready-for-review`.
+- **Prepare** a task: set `status: preparing`, understand it, reproduce if cheap, draft a fix. Write `tasks/<id>/summary.md`: TL;DR, findings, proposed reply (draft text — NOT sent), branch/commit if any, open questions. Then set `status: ready-for-review`.
+- **Reviews** (own changes or others' PRs/branches): always follow the `review` skill (.claude/skills/review/SKILL.md).
 - **Workflows/knowledge:** read `~/.claude/projects/-home-user/memory/MEMORY.md` and the files it links before working.
 - Keep it simple: if something works as designed, say so and stop.
