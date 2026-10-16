@@ -20,6 +20,10 @@ User: the owner — Slack `owner-slack` (workspace workspace), GitHub `OWNER_GIT
   Status: set `done` ONLY when done-when is met, checked against the live source (PR / thread state), never from memory.
   `merged` / `reviewed` (the owner reviewed the current PR head) are auto-checked every 15 min by `bin/auto-claude refresh`,
   which also keeps a `live:` line (PR state) — don't edit it. News on a task goes under `## Updates` as `- MM-DD HH:MM who: what (link)`.
+- **One session per task.** Each task has its own Claude session (`tasks/<id>/session`). The home session only triages,
+  keeps TASKS.md, relays answers and posts what the owner approved; any task-specific question (code check, trace, draft)
+  goes to the task's session: `bin/auto-claude ask <id> "<question>"` (resumes it, or starts one if none).
+  That session writes `tasks/<id>/answer.md` and one `## Updates` line.
 - **Read ALL discussion before concluding:** PR description, issue comments, reviews and inline review threads
   (`pull_request_read` get_comments + get_reviews + get_review_comments), and the Slack thread that asked.
   Summaries must address each reviewer comment (agree / disagree / follow-up).

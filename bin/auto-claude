@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # auto-claude — morning digest + task prep, no external side effects (rules: CLAUDE.md)
-# Usage: auto-claude init [home-session] | morning | inbox | refresh | prepare <project>/<task> | status
+# Usage: auto-claude init [home-session] | morning | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | status
 set -euo pipefail
 AC=~/auto-claude; cd "$AC"; [ -f config.env ] || cp config.env.example config.env; source config.env
 set +eu; source ~/.gvm/environments/default 2>/dev/null; set -eu   # gvm's default Go; its env isn't -u safe
 run() {   # run <prompt> <session-id> [model]; on failure the error goes to the journal
-  local o; o=$(claude -p "$1" --session-id "$2" --permission-mode auto --output-format json ${3:+--model "$3"} 2>&1) || { echo "claude failed: ${o:0:400}" >&2; return 1; }; }
+  local o; o=$(claude -p "$1" ${RESUME:+--resume} ${RESUME:---session-id} "$2" --permission-mode auto --output-format json ${3:+--model "$3"} 2>&1) || { echo "claude failed: ${o:0:400}" >&2; return 1; }; }
 render() {   # TASKS.md from tasks/*/*/task.md, sorted by priority then waiting-since
   { echo "| Pri | Task | Status | Size | Done when | Waiting since | Title | Session |"; echo "|---|---|---|---|---|---|---|---|"
     for f in tasks/*/*/task.md; do
@@ -68,6 +68,10 @@ case "${1:-}" in
     d=tasks/$2; [ -f "$d/task.md" ] || { echo "no $d/task.md" >&2; exit 1; }
     sid=$(uuidgen); echo "$sid" > "$d/session"
     run "Prepare task $2 following CLAUDE.md. Start by reading $d/task.md." "$sid"; render ;;
+  ask)   # ask <id> "<question>": task-specific work runs in the task's own session (new one if none)
+    d=tasks/$2; [ -f "$d/task.md" ] || { echo "no $d/task.md" >&2; exit 1; }
+    s=$(cat "$d/session" 2>/dev/null) && export RESUME=1 || { s=$(uuidgen); echo "$s" > "$d/session"; }
+    run "Task $2 (read $d/task.md, rules in CLAUDE.md). the owner asks: $3 Write the answer to $d/answer.md and add one ## Updates line." "$s"; render ;;
   status) render; cat TASKS.md ;;
   *) sed -n 3p "$0"; exit 1 ;;
 esac
