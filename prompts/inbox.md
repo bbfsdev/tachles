@@ -6,6 +6,7 @@ You are the auto-claude hourly inbox run (rules in CLAUDE.md — no external sid
    - Calendar: new invites waiting for his answer; changed or cancelled events today or tomorrow.
    - state/changes lines newer than the last check (written by `bin/auto-claude refresh` from GitHub): refine each
      "new stub" task (title, pri, size, done-when, notes from the PR/issue), and treat `gh` lines on his PRs as updates.
+   For each new stub: if its PR is linked to a PR that already has a task, move its `source:` line there and delete the stub.
 2. Per item, find its task (source link / thread first, then person + topic):
    - found → append `- MM-DD HH:MM <who>: <what> (<link>)` under `## Updates` in task.md; if the person the owner waited on
      answered, set `status: new`; if done-when is now met (check the live source), set `status: done`.
