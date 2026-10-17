@@ -19,10 +19,10 @@ by priority (kept fresh by an hourly inbox run and a 15-min GitHub refresh), and
 | `bin/auto-claude inbox` | hourly: new Slack/Gmail/Calendar items + `state/changes` → task updates, notify on P0/P1 |
 | `bin/auto-claude refresh` | 15-min: `gh` only, no Claude — `live:` PR state, auto-close, new review requests/mentions → stubs |
 | `bin/auto-claude prepare <project>/<task>` | (re)prepare one task |
-| `bin/auto-claude status` | regenerate and print `TASKS.md` |
+| `bin/auto-claude status` | regenerate and print `TASKS.md` (open) and `ARCHIVE.md` (closed, with reason) |
 | `journalctl --user -u 'auto-claude*'` | logs of timer runs |
 
-Outputs (git-ignored): `digest/<date>.md`, `TASKS.md`, `tasks/<project>/<task>/{task.md,summary.md,session}`,
+Outputs (git-ignored): `digest/<date>.md`, `TASKS.md`, `ARCHIVE.md`, `tasks/<project>/<task>/{task.md,summary.md,session}`,
 clones `~/auto-claude/<repo>-<task>`. Resume any run: `claude --resume <session>`.
 
 ## Files

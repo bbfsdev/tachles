@@ -18,6 +18,8 @@ User: the owner — Slack `owner-slack` (workspace workspace), GitHub `OWNER_GIT
   Priority: P0 = production broken or member blocked now; P1 = someone waits on the owner today; P2 = this week; P3 = FYI/someday. Waiting > 2 days → bump one level (not to P0 unless production is broken).
   Size detail: code (PR, branch, fix) → diff LOC, e.g. `S +109/-10` (refresh when the code changes); non-code → a few words of what to do, e.g. `XS create a test user`.
   Status: set `done` ONLY when done-when is met, checked against the live source (PR / thread state), never from memory.
+  Closing: add `closed: <date> done (<why>) | canceled: <why> | merged-into <project>/<task>`. Never delete a
+  task folder; closed tasks are listed in ARCHIVE.md.
   `merged` / `reviewed` (the owner reviewed the current PR head) are auto-checked every 15 min by `bin/auto-claude refresh`,
   which also keeps a `live:` line (PR state) — don't edit it. News on a task goes under `## Updates` as `- MM-DD HH:MM who: what (link)`.
 - **One session per task.** Each task has its own Claude session (`tasks/<id>/session`). The home session only triages,
@@ -37,6 +39,7 @@ User: the owner — Slack `owner-slack` (workspace workspace), GitHub `OWNER_GIT
 - **Check for existing fixes first:** before drafting a fix, search open PRs and recent remote branches
   for the same files or failure; if one exists, point to it instead of duplicating.
 - **Clones:** `~/auto-claude/<repo>-<task>` over HTTPS (no SSH key), local branch `auto/<task>`. Commit OK, never push.
+  When the task is closed, delete its clone, but only if it has no unpushed commits or changes (else keep it and say so).
 - **Prepare** a task: set `status: preparing`, understand it, reproduce if cheap, draft a fix. Write `tasks/<id>/summary.md`: TL;DR, findings, proposed reply (draft text — NOT sent), branch/commit if any, open questions. Then set `status: ready-for-review`.
 - **High level first:** every summary/answer/digest item about an issue or PR starts with a very short high-level explanation
   (1–3 lines) for a person coming from outside the project; no file names or jargon. Details after.

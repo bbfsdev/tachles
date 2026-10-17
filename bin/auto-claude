@@ -6,18 +6,24 @@ AC=~/auto-claude; cd "$AC"; [ -f config.env ] || cp config.env.example config.en
 set +eu; source ~/.gvm/environments/default 2>/dev/null; set -eu   # gvm's default Go; its env isn't -u safe
 run() {   # run <prompt> <session-id> [model]; on failure the error goes to the journal
   local o; o=$(claude -p "$1" --${RESUME:-session-id} "$2" --permission-mode auto --output-format json ${3:+--model "$3"} 2>&1) || { echo "claude failed: ${o:0:400}" >&2; return 1; }; }
-render() {   # TASKS.md from tasks/*/*/task.md, sorted by priority then waiting-since
+render() {   # TASKS.md = open tasks by priority then waiting-since; ARCHIVE.md = closed tasks, newest first
   { echo "| Pri | Task | Status | Size | Done when | Waiting since | Title | Session |"; echo "|---|---|---|---|---|---|---|---|"
+    rows open | sort | cut -f2-; } > TASKS.md.$$ && mv TASKS.md.$$ TASKS.md
+  { echo "| Closed | Reason | Task | Title | Size | Session |"; echo "|---|---|---|---|---|---|"
+    rows closed | sort -r | cut -f2-; } > ARCHIVE.md.$$ && mv ARCHIVE.md.$$ ARCHIVE.md
+}
+rows() {   # rows open|closed: one sortable line per task
     for f in tasks/*/*/task.md; do
       [ -e "$f" ] || continue; d=${f%/task.md}; g() { sed -n "s/^$1: //p" "$f" | head -1; }
-      [ "$(g status)" = done ] && continue
+      [ "$(g status)" = done ] && k=closed || k=open; [ $k = "$1" ] || continue; c=$(g closed)
       t=$(g title); l=$(g live)
       for s in $(sed -n 's/^source: \(http[^ ]*\).*/\1/p' "$f"); do   # link every source: its #N in the title, else append
         n="#${s##*/}"; [[ $s =~ /(pull|issues)/[0-9]+$ && $t == *"$n"* ]] && t=${t/"$n"/[$n]($s)} || t="$t ([link]($s))"; done
       r=$(cat "$d/session" 2>/dev/null || true); r=${r:+\`cd ~/auto-claude && claude --resume $r\`}
-      printf '%s %s\t| %s | [%s](%s/) | %s | %s | %s | %s | %s | %s |\n' "$(g pri)" "$(g since)" "$(g pri)" \
+      if [ $k = open ]; then printf '%s %s\t| %s | [%s](%s/) | %s | %s | %s | %s | %s | %s |\n' "$(g pri)" "$(g since)" "$(g pri)" \
         "${d#tasks/}" "$d" "$(g status)${l:+ · $l}" "$(g size)" "$(g done-when)" "$(g since)" "$t" "$r"
-    done | sort | cut -f2-; } > TASKS.md.$$ && mv TASKS.md.$$ TASKS.md
+      else printf '%s\t| %s | %s | [%s](%s/) | %s | %s | %s |\n' "$c" "${c%% *}" "${c#* }" "${d#tasks/}" "$d" "$t" "$(g size)" "$r"; fi
+    done
 }
 case "${1:-}" in
   init)
@@ -52,7 +58,7 @@ case "${1:-}" in
       done; [ -n "$L" ] || continue
       grep -qxF "live: $L" "$f" || { sed -i '/^live:/d' "$f"; sed -i "0,/^source:/{/^source:/a live: $L
 }" "$f"; echo "$now $f: $L"; }
-      [ -z "$all" ] || { sed -i 's/^status: .*/status: done/' "$f"; echo "$now $f: done ($w)"; }
+      [ -z "$all" ] || { sed -i "s/^status: .*/status: done\nclosed: $(date +%F) done${w:+ ($w)}/" "$f"; echo "$now $f: done ($w)"; }
     done >> state/changes
     gh api "notifications?all=true&since=$since" -q '.[] | [.reason, .repository.name, (.subject.url // ""), .subject.title] | @tsv' |
     while IFS=$'\t' read -r why repo url title; do
