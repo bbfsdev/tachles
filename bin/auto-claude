@@ -2,7 +2,7 @@
 # auto-claude — morning digest + task prep, no external side effects (rules: CLAUDE.md)
 # Usage: auto-claude init [home-session] | morning | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | status
 set -euo pipefail
-AC=~/auto-claude; cd "$AC"; [ -f config.env ] || cp config.env.example config.env; source config.env
+AC=~/auto-claude; O=~/.config/auto-claude/owner.env; cd "$AC"; [ -f $O ] || { mkdir -p ${O%/*}; cp owner.env.example $O; }; source $O
 set +eu; source ~/.gvm/environments/default 2>/dev/null; set -eu   # gvm's default Go; its env isn't -u safe
 run() {   # run <prompt> <session-id> [model]; on failure the error goes to the journal
   local o; o=$(claude -p "$1" --${RESUME:-session-id} "$2" --permission-mode auto --output-format json ${3:+--model "$3"} 2>&1) || { echo "claude failed: ${o:0:400}" >&2; return 1; }; }
@@ -27,14 +27,14 @@ rows() {   # rows open|closed: one sortable line per task
 }
 case "${1:-}" in
   init)
-    [ -z "${2:-}" ] || sed -i "s/HOME_SESSION:-[^}]*/HOME_SESSION:-$2/" config.env   # this session receives the digest
+    [ -z "${2:-}" ] || sed -i "s/HOME_SESSION:-[^}]*/HOME_SESSION:-$2/" $O   # this session receives the digest
     mkdir -p digest tasks state; touch state/queue; loginctl enable-linger "$USER"; u=~/.config/systemd/user; mkdir -p $u
     unit() {   # unit <name> <OnCalendar> <subcommand>
       printf '[Service]\nType=oneshot\nEnvironment=PATH=%s:%s:/usr/bin:/bin\nExecStart=%s/bin/auto-claude %s\n' \
         ~/.local/bin "$(dirname "$(command -v claude)")" "$AC" "$3" > $u/$1.service
       printf '[Timer]\nOnCalendar=%s\nPersistent=true\n[Install]\nWantedBy=timers.target\n' "$2" > $u/$1.timer; }
-    unit auto-claude '*-*-* 05:30 UTC' morning
-    unit auto-claude-inbox '*-*-* 07..23:00 UTC' inbox
+    unit auto-claude "*-*-* 05:30 $TZ_NAME" morning
+    unit auto-claude-inbox "*-*-* 07..23:00 $TZ_NAME" inbox
     unit auto-claude-refresh '*:0/15' refresh
     systemctl --user daemon-reload && systemctl --user enable --now auto-claude{,-inbox,-refresh}.timer ;;
   morning)
@@ -42,7 +42,7 @@ case "${1:-}" in
     run "$(cat prompts/digest.md) Today is $d." "$sid"
     echo -e "\n_Session: \`claude --resume $sid\`_" >> "digest/$d.md"
     xargs -r -P "${PARALLEL:-3}" -n1 "$0" prepare < state/queue; render
-    [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude: $AC/digest/$d.md and TASKS.md are ready — show the owner the top items and push-notify him.' Do nothing else." "$(uuidgen)" ;;
+    [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude: $AC/digest/$d.md and TASKS.md are ready — show $OWNER_NAME the top items and push-notify them.' Do nothing else." "$(uuidgen)" ;;
   inbox)   # hourly 07-23: Slack, Gmail, Calendar + state/changes since the last check → task updates (Sonnet)
     exec 9>state/lock.inbox; flock -n 9 || exit 0
     now=$(date -u +%FT%TZ); : > state/queue-inbox; n=$HOME_SESSION; [ "${NOTIFY:-1}" = 0 ] && n=none
@@ -53,7 +53,7 @@ case "${1:-}" in
     now=$(date -u +%FT%TZ); since=$(cat state/gh-since 2>/dev/null || date -u -d -1day +%FT%TZ)
     for f in tasks/*/*/task.md; do grep -q '^status: done' "$f" && continue; w=$(sed -n 's/^done-when: //p' "$f"); L=; all=1
       for s in $(sed -n 's|^source: \(.*/pull/.*\)|\1|p' "$f"); do   # every PR of the task; done only when all are
-        v=$(gh pr view "$s" --json state,reviewDecision,headRefOid,reviews -q '"\(.state) \(.reviewDecision | if . == "" then "-" else . end) mine:\(.headRefOid as $h | [.reviews[] | select(.author.login == "OWNER_GITHUB" and .commit.oid == $h)][-1].state // "-")"') || continue 2
+        v=$(gh pr view "$s" --json state,reviewDecision,headRefOid,reviews -q '"\(.state) \(.reviewDecision | if . == "" then "-" else . end) mine:\(.headRefOid as $h | [.reviews[] | select(.author.login == "'"$OWNER_GITHUB"'" and .commit.oid == $h)][-1].state // "-")"') || continue 2
         L+="${L:+ · }#${s##*/} $v"; [[ $v == MERGED* || $v == CLOSED* ]] || { [ "$w" = reviewed ] && [[ $v != *mine:- ]]; } || all=
       done; [ -n "$L" ] || continue
       grep -qxF "live: $L" "$f" || { sed -i '/^live:/d' "$f"; sed -i "0,/^source:/{/^source:/a live: $L
@@ -79,7 +79,7 @@ case "${1:-}" in
   ask)   # ask <id> "<question>": task-specific work runs in the task's own session (new one if none)
     d=tasks/$2; [ -f "$d/task.md" ] || { echo "no $d/task.md" >&2; exit 1; }
     s=$(cat "$d/session" 2>/dev/null) && export RESUME=resume || { s=$(uuidgen); echo "$s" > "$d/session"; }
-    run "Task $2 (read $d/task.md, rules in CLAUDE.md). the owner asks: $3 Write the answer to $d/answer.md and add one ## Updates line." "$s"; render ;;
+    run "Task $2 (read $d/task.md, rules in CLAUDE.md). $OWNER_NAME asks: $3 Write the answer to $d/answer.md and add one ## Updates line." "$s"; render ;;
   status) render; cat TASKS.md ;;
   *) sed -n 3p "$0"; exit 1 ;;
 esac

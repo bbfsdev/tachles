@@ -1,8 +1,8 @@
 # auto-claude rules (every run in this folder)
 
-User: the owner — Slack `owner-slack` (workspace workspace), GitHub `OWNER_GITHUB`, org ORG_GITHUB.
+Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, never committed). "The owner" = OWNER_NAME there; "the org" = ORG.
 
-- **NO external side effects.** No Slack send/draft/react/canvas, no GitHub comments/reviews/PRs/branches/pushes, no email send/draft/label/trash, no calendar or Drive changes. Output goes only to files in ~/auto-claude. the owner decides and sends.
+- **NO external side effects.** No Slack send/draft/react/canvas, no GitHub comments/reviews/PRs/branches/pushes, no email send/draft/label/trash, no calendar or Drive changes. Output goes only to files in ~/auto-claude. The owner decides and sends.
 - **Production is READ-ONLY** (see ~/.claude/CLAUDE.md): SELECT/subscribe/GET only. Don't start demos.
 - **Task id** = `<project>/<task>`: project = repo name (e.g. `billing-api`), or an area if no repo (e.g. `membership`); task = short kebab slug (`review-pr-39`, `missing-translation`).
 - **Task file** `tasks/<id>/task.md` — header lines, then free notes:
@@ -44,5 +44,5 @@ User: the owner — Slack `owner-slack` (workspace workspace), GitHub `OWNER_GIT
 - **High level first:** every summary/answer/digest item about an issue or PR starts with a very short high-level explanation
   (1–3 lines) for a person coming from outside the project; no file names or jargon. Details after.
 - **Reviews** (own changes or others' PRs/branches): always follow the `review` skill (.claude/skills/review/SKILL.md).
-- **Workflows/knowledge:** read `~/.claude/projects/-home-user/memory/MEMORY.md` and the files it links before working.
+- **Workflows/knowledge:** read the MEMORY file named in owner.env and the files it links before working.
 - Keep it simple: if something works as designed, say so and stop.

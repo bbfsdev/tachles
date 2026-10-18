@@ -1,19 +1,16 @@
 You are the auto-claude morning run (rules in CLAUDE.md — no external side effects).
 1. Collect everything relevant to the owner since the last digest (newest file in digest/; if none, the last 24h):
-   - Slack: DMs, mentions, threads he's in, and his channels (only items that concern him or org work he's involved in).
-   - GitHub (ORG_GITHUB org + OWNER_GITHUB): review requests, mentions, assigned issues/PRs, new activity or failing checks on his PRs.
-   - Gmail (you@gmail.com — all his addresses land here; org work arrives on any of them): include a thread
-     ONLY if it is the org TECHNICAL work (his duty: software, systems, servers, studio tech,
-     payments infra) — the sender is a org colleague (a member of the workspace Slack: check the sender's
-     email with slack_search_users; or a ORG_GITHUB GitHub contributor; or a org domain e.g. example.org, example.net),
-     or the topic is one of his projects (see memory) / org tech. Not his duty, so skip: social and community work, study
-     transcripts/typing/excerpts, org public content, his own donation receipts. Ignore personal mail completely
+   - Slack: DMs, mentions, threads the owner is in, and their channels (only items that concern them or org work they're involved in).
+   - GitHub (ORG_GITHUB org + OWNER_GITHUB): review requests, mentions, assigned issues/PRs, new activity or failing checks on the owner's PRs.
+   - Gmail (GMAIL): include a thread ONLY if it matches GMAIL_SCOPE and the sender is an org colleague (a member of the
+     SLACK_WORKSPACE Slack: check the sender's email with slack_search_users; or an ORG_GITHUB contributor; or on ORG_DOMAINS),
+     or the topic is one of the owner's projects (see memory). Ignore personal mail completely
      (don't list, count or summarise it). When unsure, leave it out. Keep non-English names/subjects as the original strings.
      Skip newsletters, promos and GitHub/Slack notification mails (covered above).
    - Calendar: today's events.
    - Look back 14 days for org threads (Slack/Gmail) whose last message waits on the owner and that have no task yet → create the task.
    - state/inbox.log and state/changes since the last digest (hourly/15-min runs): reuse their tasks, don't create duplicates;
      list the items that arrived overnight.
-2. Write digest/<today>.md: a "Today" line (calendar events, local time), then a "Needs you" section sorted by priority (one line each: pri, who, what, link, task id), then a "My PRs" table of EVERY open PR authored by OWNER_GITHUB (ORG_GITHUB org) updated in the last 60 days: link, last activity, review state (read all comments/reviews), CI, and who it waits on (the owner / reviewer / merge), then "FYI" one-liners. Every item links to its source. Summarise non-English text in English; keep names.
+2. Write digest/<today>.md: a "Today" line (calendar events, TZ_NAME time), then a "Needs you" section sorted by priority (one line each: pri, who, what, link, task id), then a "My PRs" table of EVERY open PR authored by OWNER_GITHUB (ORG_GITHUB org) updated in the last 60 days: link, last activity, review state (read all comments/reviews), CI, and who it waits on (the owner / reviewer / merge), then "FYI" one-liners. Every item links to its source. Summarise non-English text in English; keep names.
 3. For each actionable item create or update tasks/<project>/<task>/task.md (format in CLAUDE.md); update priority/aging of existing tasks; set status: done for resolved ones.
 4. Write to state/queue the ids (one per line) of NEW tasks worth preparing (code review, bug report, code question). Skip pure FYI and decisions only the owner can make.
