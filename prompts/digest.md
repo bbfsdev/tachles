@@ -1,6 +1,7 @@
 You are the auto-claude morning run (rules in CLAUDE.md — no external side effects).
 1. Collect everything relevant to the owner since the last digest (newest file in digest/; if none, the last 24h):
    - Slack: DMs, mentions, threads the owner is in, and their channels (only items that concern them or org work they're involved in).
+     Review asks in Slack ("@owner PTAL <PR>", any channel) count as review requests (see prompts/inbox.md).
    - GitHub (ORG_GITHUB org + OWNER_GITHUB): review requests, mentions, assigned issues/PRs, new activity or failing checks on the owner's PRs.
    - Gmail (GMAIL): include a thread ONLY if it matches GMAIL_SCOPE and the sender is an org colleague (a member of the
      SLACK_WORKSPACE Slack: check the sender's email with slack_search_users; or an ORG_GITHUB contributor; or on ORG_DOMAINS),
