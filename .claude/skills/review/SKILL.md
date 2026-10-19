@@ -22,14 +22,17 @@ session classifies (confirms or overrides severity), fixes, commits, and writes 
 3. This session classifies every finding: **blocking** (wrong behaviour, data loss, security, broken build or
    tests, a regression vs BASE) or **optional** (robustness, clarity, style, pre-existing issues). Double-check
    each against the code and the discussion; drop false ones with a one-line reason.
-4. If there are no blocking findings → stop. Else fix ALL findings (blocking and optional), add or adjust
-   tests, commit `review round N: <summary>`, go to round N+1.
+   **Simplify** findings (a smaller, shorter or more readable version that does the same) are reported as
+   optional, but they keep the loop going like blocking ones.
+4. If there are no blocking and no simplify findings → stop. Else fix ALL findings (blocking and optional),
+   add or adjust tests, commit `review round N: <summary>`, go to round N+1.
 5. Stop after 5 rounds even if blocking findings remain; report them as unresolved.
 
 ## Checklist for the sub-agent
 Correctness and edge cases · regressions vs BASE · security (injection, authz, leaks) · data and migrations
 (locking, reversibility, data loss) · concurrency · error handling · API/event contracts with other services ·
-tests (cover the change? would they fail without it?) · simplicity (smaller, readable code).
+tests (cover the change? would they fail without it?) · simplicity: ALWAYS look for smaller, shorter, more
+readable code doing the same, and give the shorter version as the suggested fix.
 Output per finding: proposed severity, file:line, concrete failure scenario, suggested fix.
 
 ## Output
