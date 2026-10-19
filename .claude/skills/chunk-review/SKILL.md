@@ -1,0 +1,14 @@
+---
+name: chunk-review
+description: Interactive PR review with the owner, one diff chunk at a time — plain explanation + assessment per chunk, the owner approves or comments, approved comments go to a local draft, posted only at the end.
+---
+# Chunk review
+Use when the owner wants to go through a PR's diff with you ("show me the diffs one by one").
+1. Split the diff at H0 into chunks by importance: migrations/schema → core logic → callers/handlers → wiring.
+   Group tiny related files. Skip tests and generated files unless asked, and say what was skipped. Label "chunk k of N".
+2. Per chunk (~40 lines): 1–2 plain lines on what it does, the real code (trimmed), then ✅ fine / ⚠️ blocking /
+   💡 optional (always offer shorter or more readable code) / ❓ question, and a recommendation. Wait for the owner.
+3. Answer the owner's questions plainly. Record only the comments they approve in `tasks/<id>/review-draft.md`,
+   anchored file:line at H0 (check with `git show H0:<file>`), with their severity.
+4. At the end: a table of all comments, the proposed verdict and the exact Slack note. Post (pending review →
+   inline comments → submit) only after the owner approves that verdict and text verbatim.
