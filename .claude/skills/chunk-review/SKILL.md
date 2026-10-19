@@ -4,7 +4,9 @@ description: Interactive PR review with the owner, one diff chunk at a time — 
 ---
 # Chunk review
 Use when the owner wants to go through a PR's diff with you ("show me the diffs one by one").
-1. Split the diff at H0 into chunks by importance: migrations/schema → core logic → callers/handlers → wiring.
+1. Split the diff at H0 into chunks and **start where the meaning changes**: first the chunk that defines what the
+   change is (data structures/types, schema or migration, interfaces/headers e.g. C++ `.h`, API contracts), then the
+   code that implements it, then callers, handlers and wiring, so each chunk reads as a consequence of earlier ones.
    Group tiny related files. Skip tests and generated files unless asked, and say what was skipped. Label "chunk k of N".
 2. Per chunk (~40 lines): 1–2 plain lines on what it does, the real code (trimmed), then ✅ fine / ⚠️ blocking /
    💡 optional (always offer shorter or more readable code) / ❓ question, and a recommendation. Wait for the owner.
