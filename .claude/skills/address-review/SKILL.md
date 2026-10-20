@@ -15,7 +15,8 @@ Use when the owner wants to go through review comments on their own PR ("go over
 2. Per item (~40 lines), always these four parts:
    - **Comment(s):** the reviewer's words verbatim (original language) with file:line, plus 1 plain line on what they mean.
    - **Code:** the lines they point at (trimmed).
-   - **Suggested fix:** the smallest diff (offer a shorter or more readable version); or, if you disagree, why and no diff.
+   - **Suggested fix:** the smallest change as a regular git diff (```diff block, `-` old / `+` new lines, file:line
+     header; offer a shorter or more readable version); or, if you disagree, why and no diff.
      If a fix commit already exists, show the part of it that answers this comment.
    - **Suggested reply:** 1–3 lines for the thread, ready to post.
    End with a recommendation and wait for the owner.
