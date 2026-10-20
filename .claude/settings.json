@@ -4,6 +4,7 @@
       "Bash(git push:*)",
       "Bash(gh:*)",
       "mcp__gitlab",
+      "mcp__wa__get_new_messages",
       "mcp__claude_ai_Slack__slack_send_message",
       "mcp__claude_ai_Slack__slack_send_message_draft",
       "mcp__claude_ai_Slack__slack_schedule_message",
