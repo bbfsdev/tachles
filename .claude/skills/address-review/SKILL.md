@@ -4,6 +4,8 @@ description: Interactive pass over reviewer comments on the owner's PR, one item
 ---
 # Address review
 Use when the owner wants to go through review comments on their own PR ("go over X's comments").
+0. Start with the PR in 2–3 plain lines (what it does for users, why), then how many comments and items. If the
+   fixes change what the PR does, propose the updated PR description now; it is posted with the replies at the end.
 1. Collect every unresolved review comment, inline thread and review body (`pull_request_read` get_review_comments,
    get_reviews, get_comments). **Order by meaning, most prominent first**: the comments that question the design,
    the data/contract or correctness come before local code issues, and nits come last; file order doesn't matter.

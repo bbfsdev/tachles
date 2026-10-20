@@ -4,6 +4,7 @@ description: Interactive PR review with the owner, one diff chunk at a time — 
 ---
 # Chunk review
 Use when the owner wants to go through a PR's diff with you ("show me the diffs one by one").
+0. Start with the PR in 2–3 plain lines (what it does for users, why) and whether its description matches the code.
 1. Split the diff at H0 into chunks and **start where the meaning changes**: first the chunk that defines what the
    change is (data structures/types, schema or migration, interfaces/headers e.g. C++ `.h`, API contracts), then the
    code that implements it, then callers, handlers and wiring, so each chunk reads as a consequence of earlier ones.
