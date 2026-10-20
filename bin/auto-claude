@@ -51,14 +51,15 @@ case "${1:-}" in
   refresh)   # every 15 min, no Claude: live PR state of open tasks (auto-close merged/reviewed) + new GitHub notifications → task stubs
     exec 9>state/lock.refresh; flock -n 9 || exit 0
     now=$(date -u +%FT%TZ); since=$(cat state/gh-since 2>/dev/null || date -u -d -1day +%FT%TZ)
-    for f in tasks/*/*/task.md; do grep -q '^status: done' "$f" && continue; w=$(sed -n 's/^done-when: //p' "$f"); L=; all=1
+    for f in tasks/*/*/task.md; do grep -q '^status: done' "$f" && continue; w=$(sed -n 's/^done-when: //p' "$f"); L=; all=1; c=
       for s in $(sed -n 's|^source: \(.*/pull/.*\)|\1|p' "$f"); do   # every PR of the task; done only when all are
         v=$(gh pr view "$s" --json state,reviewDecision,headRefOid,reviews -q '"\(.state) \(.reviewDecision | if . == "" then "-" else . end) mine:\(.headRefOid as $h | [.reviews[] | select(.author.login == "'"$OWNER_GITHUB"'" and .commit.oid == $h)][-1].state // "-")"') || continue 2
         L+="${L:+ · }#${s##*/} $v"; [[ $v == MERGED* || $v == CLOSED* ]] || { [ "$w" = reviewed ] && [[ $v != *mine:- ]]; } || all=
-      done; [ -n "$L" ] || continue
+      done; [ -n "$L" ] || continue   # free-text done-when: never auto-close; flag it for the hourly inbox run
+      [[ ${w:-merged} =~ ^(merged|reviewed)$ ]] || { c=${all:+ — all PRs done; done-when \"$w\" needs check}; all=; }
       grep -qxF "live: $L" "$f" || { sed -i '/^live:/d' "$f"; sed -i "0,/^source:/{/^source:/a live: $L
-}" "$f"; echo "$now $f: $L"; }
-      [ -z "$all" ] || { sed -i "s/^status: .*/status: done\nclosed: $(date +%F) done${w:+ ($w)}/" "$f"; echo "$now $f: done ($w)"; }
+}" "$f"; echo "$now $f: $L$c"; }
+      [ -z "$all" ] || { sed -i "s/^status: .*/status: done\nclosed: $(date +%F) done ($L)/" "$f"; echo "$now $f: done ($L)"; }
     done >> state/changes
     gh api "notifications?all=true&since=$since" -q '.[] | [.reason, .repository.name, (.subject.url // ""), .subject.title] | @tsv' |
     while IFS=$'\t' read -r why repo url title; do

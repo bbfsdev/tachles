@@ -13,6 +13,8 @@ You are the auto-claude hourly inbox run (rules in CLAUDE.md — no external sid
    - Calendar: new invites waiting for their answer; changed or cancelled events today or tomorrow.
    - state/changes lines newer than the last check (written by `bin/auto-claude refresh` from GitHub): refine each
      "new stub" task (title, pri, size, done-when, notes from the PR/issue), and treat `gh` lines on the owner's PRs as updates.
+     Lines ending in "needs check": verify that task's done-when against live sources (prod deploy, Slack/Gmail/WhatsApp);
+     if met, close it with the evidence in `closed:`; otherwise add one Updates line saying what is still missing.
    For each new stub: if its PR is linked to a PR that already has a task, copy its `source:` line there and close the stub (`closed: <date> merged-into <task>`).
 2. Per item, find its task (source link / thread first, then person + topic):
    - found → append `- MM-DD HH:MM <who>: <what> (<link>)` under `## Updates` in task.md; if the person the owner waited on

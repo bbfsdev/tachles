@@ -13,11 +13,13 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
   status: new | preparing | ready-for-review | waiting | done
   source: link to the Slack message / GitHub PR / issue
   size: XS | S | M | L | XL + detail   (the owner's effort: XS<15m, S<1h, M≈½day, L≈1-2d, XL more)
-  done-when: merged | reviewed | short free text   (success criterion)
+  done-when: merged | reviewed | short free text   (success criterion; only merged/reviewed auto-close on PR state.
+             If users only get the change after a release, write "deployed to prod …", not "merged")
   ```
   Priority: P0 = production broken or member blocked now; P1 = someone waits on the owner today; P2 = this week; P3 = FYI/someday. Waiting > 2 days → bump one level (not to P0 unless production is broken).
   Size detail: code (PR, branch, fix) → diff LOC, e.g. `S +109/-10` (refresh when the code changes); non-code → a few words of what to do, e.g. `XS create a test user`.
-  Status: set `done` ONLY when done-when is met, checked against the live source (PR / thread state), never from memory.
+  Status: set `done` ONLY when done-when is met, checked against the live source (PR / thread / deploy), never from
+  memory, and put the evidence in `closed:` (e.g. `done (deployed 10-20 05:40; replied <link>)`), not the criterion text.
   Closing: add `closed: <date> done (<why>) | canceled: <why> | merged-into <project>/<task>`. Never delete a
   task folder; closed tasks are listed in ARCHIVE.md.
   `merged` / `reviewed` (the owner reviewed the current PR head) are auto-checked every 15 min by `bin/auto-claude refresh`,
