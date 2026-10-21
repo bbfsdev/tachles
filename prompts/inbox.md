@@ -3,8 +3,11 @@ You are the auto-claude hourly inbox run (rules in CLAUDE.md — no external sid
    - Slack: DMs, group DMs, @mentions of the owner, new replies in threads they're in, channel messages that concern them. org work only.
      A "@owner PTAL <PR>" (or any review ask) in any channel or WhatsApp chat is a review request, the same as a GitHub
      request or a DM: create/update the `review-pr-N` task with that Slack link as a second `source:`.
-     The owner's own messages only update existing tasks (e.g. "X is handling it" may meet done-when); they never create tasks.
+     The owner's own messages are always items (never chit-chat). Related to open task(s) → an Updates line in each
+     (incl. every task with a matching `blocked-by:`). An ask to someone with no related task → a `waiting` task
+     (who, what, since = today, done-when "X answered"); the >2-day bump then pings the owner if X stays silent.
    - Gmail: the same filter as prompts/digest.md (GMAIL_SCOPE; ignore personal mail completely).
+     A dev thread where the owner is only cc'd: an Updates line on its related task, or a P3 task if none (never ignore).
    - WhatsApp (wa MCP, read-only; only list_chats, get_messages, search_messages): read every chat of a dev
      person (CLAUDE.md "Relevance"; match Slack display names, in any of OWNER_LANGS, to WA names) and treat it
      like Slack: a 1:1 chat = a DM, a group = a channel (its scope groups the task). Other chats: only explicitly
@@ -16,6 +19,9 @@ You are the auto-claude hourly inbox run (rules in CLAUDE.md — no external sid
      if met, close it with the evidence in `closed:`; otherwise add one Updates line saying what is still missing.
    For each new stub: if its PR is linked to a PR that already has a task, copy its `source:` line there and close the stub (`closed: <date> merged-into <task>`).
 2. Per item, find its task (source link / thread first, then person + topic):
+   - "Already tracked" means THIS message's link is already in that task.md. A new message, reply or review round on a
+     tracked topic is new: add an Updates line.
+   - A message about a blocker updates EVERY open task with that `blocked-by:` (grep `^blocked-by:` in tasks/).
    - found → append `- MM-DD HH:MM <who>: <what> (<link>)` under `## Updates` in task.md; if the person the owner waited on
      answered, set `status: new`; if done-when is now met (check the live source), set `status: done`.
    - none and actionable → create the task (CLAUDE.md format). Code review / bug report / code question → add its id to state/queue-inbox.

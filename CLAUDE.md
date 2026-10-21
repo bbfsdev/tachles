@@ -15,6 +15,7 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
   size: XS | S | M | L | XL + detail   (the owner's effort: XS<15m, S<1h, M≈½day, L≈1-2d, XL more)
   done-when: merged | reviewed | short free text   (success criterion; only merged/reviewed auto-close on PR state.
              If users only get the change after a release, write "deployed to prod …", not "merged")
+  blocked-by: <key — words that identify it, e.g. <repo>-deploy (CI/CD fails: missing secrets)>   (tasks with the same blocker share it)
   ```
   Priority: P0 = production broken or member blocked now; P1 = someone waits on the owner today; P2 = this week; P3 = FYI/someday. Waiting > 2 days → bump one level (not to P0 unless production is broken).
   Size detail: code (PR, branch, fix) → diff LOC, e.g. `S +109/-10` (refresh when the code changes); non-code → a few words of what to do, e.g. `XS create a test user`.
