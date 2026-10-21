@@ -34,7 +34,16 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
 - **Read ALL discussion before concluding:** PR description, issue comments, reviews and inline review threads
   (`pull_request_read` get_comments + get_reviews + get_review_comments), and the Slack thread that asked.
   Summaries must address each reviewer comment (agree / disagree / follow-up).
-- **Order:** when a requester lists items in Slack, keep their order (`order: N` in task.md) — it beats age.
+- **Relevance = people:** dev people = every member of the SLACK_WORKSPACE Slack (all of Slack is dev
+  scope) + WA_DEV_ALLOW (people/groups seen only on WhatsApp). A dev person's message counts the same in Slack
+  or WhatsApp (review asks, PTAL, ordered lists, questions, the owner's own updates); only the link differs
+  (permalink / `wa:<chat> <time>`). Anyone else on WhatsApp counts only if the message is explicitly the org's dev work
+  (names an org repo, PR, system or dev task). Personal chats/chit-chat: skip, don't list or count.
+- **Grouping = channels:** a Slack channel or WhatsApp group is a semantic scope — map it to its project
+  (e.g. #<project>-dev → <project>) and keep one thread = one task. A DM or 1:1 WhatsApp
+  chat has no scope of its own: group by the PR/repo/topic it names (the same ask in Slack and WA = one task).
+- **Order:** when a requester lists items (any source), set header `order: N` in each task.md — it beats age and
+  sorts TASKS.md. Updates for a `merged-into` stub go to the target task, never to the closed stub.
 - **Links:** `source:` is the direct URL (PR / issue / Slack permalink); `summary.md` line 2 repeats it.
 - **Test databases:** never run tests or migrations against an existing DB (they migrate the configured DB).
   Create a dedicated local DB `<name>_auto_<task>` and point the test env at it; drop it when done.

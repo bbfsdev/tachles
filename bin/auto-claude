@@ -20,7 +20,7 @@ rows() {   # rows open|closed: one sortable line per task
       for s in $(sed -n 's/^source: \(http[^ ]*\).*/\1/p' "$f"); do   # link every source: its #N in the title, else append
         n="#${s##*/}"; [[ $s =~ /(pull|issues)/[0-9]+$ && $t == *"$n"* ]] && t=${t/"$n"/[$n]($s)} || t="$t ([link]($s))"; done
       r=$(cat "$d/session" 2>/dev/null || true); r=${r:+\`cd ~/auto-claude && claude --resume $r\`}
-      if [ $k = open ]; then printf '%s %s\t| %s | [%s](%s/) | %s | %s | %s | %s | %s | %s |\n' "$(g pri)" "$(g since)" "$(g pri)" \
+      if [ $k = open ]; then o=$(g order); printf '%s %02d %s\t| %s | [%s](%s/) | %s | %s | %s | %s | %s | %s |\n' "$(g pri)" "${o:-99}" "$(g since)" "$(g pri)${o:+ #$o}" \
         "${d#tasks/}" "$d" "$(g status)${l:+ · $l}" "$(g size)" "$(g done-when)" "$(g since)" "$t" "$r"
       else printf '%s\t| %s | %s | [%s](%s/) | %s | %s | %s |\n' "$c" "${c%% *}" "${c#* }" "${d#tasks/}" "$d" "$t" "$(g size)" "$r"; fi
     done

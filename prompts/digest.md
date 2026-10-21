@@ -8,7 +8,7 @@ You are the auto-claude morning run (rules in CLAUDE.md — no external side eff
      or the topic is one of the owner's projects (see memory). Ignore personal mail completely
      (don't list, count or summarise it). When unsure, leave it out. Keep non-English names/subjects as the original strings.
      Skip newsletters, promos and GitHub/Slack notification mails (covered above).
-   - WhatsApp: the same filter as prompts/inbox.md (org dev work only; ignore personal chats completely).
+   - WhatsApp: the same as prompts/inbox.md (CLAUDE.md "Relevance"/"Grouping": dev people count like in Slack).
    - Calendar: today's events.
    - Look back 14 days for org threads (Slack/Gmail/WhatsApp) whose last message waits on the owner and that have no task yet → create the task.
    - state/inbox.log and state/changes since the last digest (hourly/15-min runs): reuse their tasks, don't create duplicates;
