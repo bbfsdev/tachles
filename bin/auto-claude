@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # auto-claude — morning digest + task prep, no external side effects (rules: CLAUDE.md)
-# Usage: auto-claude init [home-session] | morning | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | status
+# Usage: auto-claude init [home-session] | morning | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | ack all|<n>... | status
 set -euo pipefail
 AC=~/auto-claude; O=~/.config/auto-claude/owner.env; cd "$AC"; [ -f $O ] || { mkdir -p ${O%/*}; cp owner.env.example $O; }; source $O
 set +eu; source ~/.gvm/environments/default 2>/dev/null; set -eu   # gvm's default Go; its env isn't -u safe
@@ -81,6 +81,10 @@ case "${1:-}" in
     d=tasks/$2; [ -f "$d/task.md" ] || { echo "no $d/task.md" >&2; exit 1; }
     s=$(cat "$d/session" 2>/dev/null) && export RESUME=resume || { s=$(uuidgen); echo "$s" > "$d/session"; }
     run "Task $2 (read $d/task.md, rules in CLAUDE.md). $OWNER_NAME asks: $3 Write the answer to $d/answer.md and add one ## Updates line." "$s"; render ;;
-  status) render; cat TASKS.md ;;
+  ack)   # ack all | ack <n>...: move items (numbered as in `status`) from state/unacked.md to state/acked.log
+    f=state/unacked.md; shift; touch $f; [ "${1:-}" = all ] && set -- $(seq "$(wc -l < $f)")
+    for n; do sed -n "${n}p" $f; done | sed "s/^/$(date +%F) /" >> state/acked.log
+    for n in $(printf '%s\n' "$@" | sort -rn); do sed -i "${n}d" $f; done ;;
+  status) render; cat TASKS.md; [ ! -s state/unacked.md ] || { echo; echo "Unacked:"; cat -n state/unacked.md; } ;;
   *) sed -n 3p "$0"; exit 1 ;;
 esac

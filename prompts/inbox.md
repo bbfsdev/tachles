@@ -24,6 +24,8 @@ You are the auto-claude hourly inbox run (rules in CLAUDE.md — no external sid
    - A message about a blocker updates EVERY open task with that `blocked-by:` (grep `^blocked-by:` in tasks/).
    - found → append `- MM-DD HH:MM <who>: <what> (<link>)` under `## Updates` in task.md; if the person the owner waited on
      answered, set `status: new`; if done-when is now met (check the live source), set `status: done`.
+   - An Updates line that doesn't change the task's status (FYI, cc'd thread, news) → also append it to state/unacked.md
+     as `- MM-DD <who>: <what> (<link>) → <task id>` (skip if that link is already there). The owner acks it there.
    - none and actionable → create the task (CLAUDE.md format). Code review / bug report / code question → add its id to state/queue-inbox.
 3. Append one line per item to state/inbox.log: `<UTC time>\t<link>\t<task id or ->\t<new|updated|done|ignored>\t<few words>`.
 4. If a P0/P1 task was created or changed and the notify session isn't `none`: SendMessage to it:

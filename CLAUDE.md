@@ -46,6 +46,8 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
 - **Order:** when a requester lists items (any source), set header `order: N` in each task.md — it beats age and
   sorts TASKS.md. Updates for a `merged-into` stub go to the target task, never to the closed stub.
 - **Links:** `source:` is the direct URL (PR / issue / Slack permalink); `summary.md` line 2 repeats it.
+- **Ack:** state/unacked.md lists news the owner hasn't seen yet (FYI, cc'd threads, status-neutral updates); each digest
+  shows it first. The owner acks by number or "all"; the home session runs `bin/auto-claude ack <n>...|all`.
 - **Test databases:** never run tests or migrations against an existing DB (they migrate the configured DB).
   Create a dedicated local DB `<name>_auto_<task>` and point the test env at it; drop it when done.
 - **Check for existing fixes first:** before drafting a fix, search open PRs and recent remote branches

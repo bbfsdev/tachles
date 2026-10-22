@@ -13,6 +13,9 @@ You are the auto-claude morning run (rules in CLAUDE.md — no external side eff
    - Look back 14 days for org threads (Slack/Gmail/WhatsApp) whose last message waits on the owner and that have no task yet → create the task.
    - state/inbox.log and state/changes since the last digest (hourly/15-min runs): reuse their tasks, don't create duplicates;
      list the items that arrived overnight.
-2. Write digest/<today>.md: a "Today" line (calendar events, TZ_NAME time), then a "Needs you" section sorted by priority (one line each: pri, who, what, link, task id), then a "My PRs" table of EVERY open PR authored by OWNER_GITHUB (ORG_GITHUB org) updated in the last 60 days: link, last activity, review state (read all comments/reviews), CI, and who it waits on (the owner / reviewer / merge), then "FYI" one-liners. Every item links to its source. Summarise non-English text in English; keep names.
+2. Write digest/<today>.md: a "Today" line (calendar events, TZ_NAME time), then "Unacked (N)": state/unacked.md numbered
+   as-is (oldest first; `bin/auto-claude ack` numbers), then a "Needs you" section sorted by priority (one line each: pri, who, what, link, task id), then a "My PRs" table of EVERY open PR authored by OWNER_GITHUB (ORG_GITHUB org) updated in the last 60 days: link, last activity, review state (read all comments/reviews), CI, and who it waits on (the owner / reviewer / merge), then "FYI" one-liners. Every item links to its source. Summarise non-English text in English; keep names.
 3. For each actionable item create or update tasks/<project>/<task>/task.md (format in CLAUDE.md); update priority/aging of existing tasks; set status: done for resolved ones.
+   Every FYI item, and every Updates line you add without changing that task's status, is also appended to
+   state/unacked.md as `- MM-DD <who>: <what> (<link>) → <task id or ->` (skip if that link is already there).
 4. Write to state/queue the ids (one per line) of NEW tasks worth preparing (code review, bug report, code question). Skip pure FYI and decisions only the owner can make.
