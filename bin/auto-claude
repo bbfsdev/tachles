@@ -42,7 +42,7 @@ case "${1:-}" in
     run "$(cat prompts/digest.md) Today is $d." "$sid"
     echo -e "\n_Session: \`claude --resume $sid\`_" >> "digest/$d.md"
     xargs -r -P "${PARALLEL:-3}" -n1 "$0" prepare < state/queue; render
-    [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude: $AC/digest/$d.md and TASKS.md are ready — show $OWNER_NAME the top items and push-notify them.' Do nothing else." "$(uuidgen)" ;;
+    [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude [$(date +'%F %H:%M')]: $AC/digest/$d.md and TASKS.md are ready — show $OWNER_NAME the top items and push-notify them.' Do nothing else." "$(uuidgen)" ;;
   inbox)   # hourly 07-23: Slack, Gmail, Calendar + state/changes since the last check → task updates (Sonnet)
     exec 9>state/lock.inbox; flock -n 9 || exit 0
     now=$(date -u +%FT%TZ); : > state/queue-inbox; n=$HOME_SESSION; [ "${NOTIFY:-1}" = 0 ] && n=none
