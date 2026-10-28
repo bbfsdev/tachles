@@ -34,4 +34,4 @@ You are the auto-claude hourly inbox run (rules in CLAUDE.md — no external sid
    - none and actionable → create the task (CLAUDE.md format). Code review / bug report / code question → add its id to state/queue-inbox.
 3. Append one line per item to state/inbox.log: `<UTC time>\t<link>\t<task id or ->\t<new|updated|done|ignored>\t<few words>`.
 4. If a P0/P1 task was created or changed and the notify session isn't `none`: SendMessage to it:
-   'auto-claude inbox [<local YYYY-MM-DD HH:MM>]: <one line per P0/P1 change, each with when it happened (MM-DD HH:MM)> — push-notify the owner.' Otherwise send nothing.
+   'auto-claude inbox [<local YYYY-MM-DD HH:MM>]: <one line per P0/P1 change, each with where it came from (WA group <name> / WA DM / Slack #channel / Slack DM / email / GitHub) and when it happened (MM-DD HH:MM)> — push-notify the owner.' Otherwise send nothing.
