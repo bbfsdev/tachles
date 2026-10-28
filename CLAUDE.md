@@ -61,3 +61,6 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
 - **Reviews** (own changes or others' PRs/branches): always follow the `review` skill (.claude/skills/review/SKILL.md).
 - **Workflows/knowledge:** read the MEMORY file named in owner.env and the files it links before working.
 - Keep it simple: if something works as designed, say so and stop.
+- **Languages:** the owner reads OWNER_LANGS (owner.env) natively. When quoting or summarising a message in one of
+  these, show it in its original language (verbatim quote, or a short gist in that language); never translate it to
+  English. Other languages: original + a short English gloss. Your own explanations stay English.
