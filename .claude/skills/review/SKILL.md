@@ -38,7 +38,8 @@ readable code doing the same, and give the shorter version as the suggested fix.
 Output per finding: proposed severity, file:line, concrete failure scenario, suggested fix.
 
 ## Output
-- summary.md: a rounds table (round, sha, blocking/optional counts, verdict), final verdict, and remaining
+- summary.md starts with a header: **`org/repo#N — title`** (bold, with the PR link), **Author** (login and known
+  name), and **Earlier discussion** in ONE short sentence (whether any, and who). Then a rounds table (round, sha, blocking/optional counts, verdict), final verdict, and remaining
   findings.
 - **Self-review:** the commits stay on the task branch. Push or open a PR only with the owner's approval.
 - **External review:** the draft review comments must match the ORIGINAL code (H0), not our final iteration:
