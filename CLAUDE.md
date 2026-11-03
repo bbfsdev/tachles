@@ -41,6 +41,9 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
   or WhatsApp (review asks, PTAL, ordered lists, questions, the owner's own updates); only the link differs
   (permalink / `wa:<chat> <time>`). Anyone else on WhatsApp counts only if the message is explicitly the org's dev work
   (names an org repo, PR, system or dev task). Personal chats/chit-chat: skip, don't list or count.
+- **ACK-only groups** (WA_ACK_GROUPS in owner.env): keep scanning, items can concern the owner, but most are
+  ACK-only. Default: an FYI line in state/unacked.md, not a task. Create a task only if the owner is mentioned or
+  replied to, he answered there himself, or it names his projects (PROJECTS in owner.env).
 - **Grouping = channels:** a Slack channel or WhatsApp group is a semantic scope — map it to its project
   (e.g. #<project>-dev → <project>) and keep one thread = one task. A DM or 1:1 WhatsApp
   chat has no scope of its own: group by the PR/repo/topic it names (the same ask in Slack and WA = one task).
