@@ -33,7 +33,7 @@ case "${1:-}" in
       printf '[Service]\nType=oneshot\nEnvironment=PATH=%s:%s:/usr/bin:/bin\nExecStart=%s/bin/auto-claude %s\n' \
         ~/.local/bin "$(dirname "$(command -v claude)")" "$AC" "$3" > $u/$1.service
       printf '[Timer]\nOnCalendar=%s\nPersistent=true\n[Install]\nWantedBy=timers.target\n' "$2" > $u/$1.timer; }
-    unit auto-claude "*-*-* 05:30 $TZ_NAME" morning
+    unit auto-claude "*-*-* 02:00 $TZ_NAME" morning
     unit auto-claude-inbox "*-*-* 07..23:00 $TZ_NAME" inbox
     unit auto-claude-refresh '*:0/15' refresh
     systemctl --user daemon-reload && systemctl --user enable --now auto-claude{,-inbox,-refresh}.timer ;;
