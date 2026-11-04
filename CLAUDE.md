@@ -33,6 +33,9 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
 - **One task per change, not per PR:** PRs that ship together (cross-repo pairs, follow-ups, "merge/deploy together
   with X", same Slack ask) share ONE task with one `source:` line per PR. Before creating a task for a PR, check its
   description and Slack thread for linked PRs that already have a task; if so, add a `source:` line there instead.
+  When a PR joins a task, update the `title:` to name the change and list every PR as `repo#N` (open ones first),
+  e.g. `Require an email on signup: api#57 + admin#11 (open); #53, admin#10 merged`, and add an
+  Updates line `<PR> joined this task`, so the table and the task session both show it covers several PRs.
 - **Read ALL discussion before concluding:** PR description, issue comments, reviews and inline review threads
   (`pull_request_read` get_comments + get_reviews + get_review_comments), and the Slack thread that asked.
   Summaries must address each reviewer comment (agree / disagree / follow-up).
