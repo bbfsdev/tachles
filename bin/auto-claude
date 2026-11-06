@@ -54,7 +54,7 @@ case "${1:-}" in
     for f in $(grep -l '^remind: ' tasks/*/*/task.md); do r=$(sed -n 's/^remind: //p' "$f")   # due reminders: notify once
       [ "$(TZ=$TZ_NAME date -d "$r" +%s)" -le "$(date +%s)" ] 2>/dev/null || continue
       sed -i 's/^remind: /reminded: /' "$f"; t=$(sed -n 's/^title: //p' "$f")
-      [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude reminder [$r]: $t (${f%/task.md}) — push-notify the owner.' Do nothing else." "$(uuidgen)" haiku || true
+      [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude reminder [$r]: $t (${f%/task.md}) — send it to ${ASSISTANT:-the assistant} (mailbox_send kind task: remind the owner now).' Do nothing else." "$(uuidgen)" haiku || true
     done
     for f in tasks/*/*/task.md; do grep -q '^status: done' "$f" && continue; w=$(sed -n 's/^done-when: //p' "$f"); L=; all=1; c=
       for s in $(sed -n 's|^source: \(.*/pull/.*\)|\1|p' "$f"); do   # every PR of the task; done only when all are
