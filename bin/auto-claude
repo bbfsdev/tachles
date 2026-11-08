@@ -71,7 +71,9 @@ case "${1:-}" in
       s=$(sed 's|api.github.com/repos|github.com|; s|/pulls/|/pull/|' <<<"$url"); n=${s##*/}
       echo "$now gh $why $s $title"   # inbox run reads these
       [[ $why =~ ^(review_requested|mention|team_mention|assign)$ && -n $url ]] && ! grep -rqsxF "source: $s" tasks || continue
-      [ "$why" = review_requested ] && k=review-pr || { [[ $s == */pull/* ]] && k=pr || k=issue; }; d=tasks/$repo/$k-$n
+      [ "$why" = review_requested ] && k=review-pr || { [[ $s == */pull/* ]] && k=pr || k=issue; }
+      slug=$(sed -E 's/^[a-z]+(\([^)]*\))?!?: *//; s/[^A-Za-z0-9]+/-/g; s/^-|-$//g' <<<"$title" | tr A-Z a-z | cut -d- -f1-6)
+      d=tasks/$repo/${slug:-$k-$n}   # name = what the PR/issue does, e.g. "fix(accounts): keep specials…" → keep-specials-…
       [ -e "$d/task.md" ] && continue; mkdir -p "$d"
       printf 'title: %s #%s\npri: P2\nsince: %s\nstatus: new\nsource: %s\nsize: ?\ndone-when: %s\n\nStub from GitHub notification (%s); the inbox run refines it.\n' \
         "$title" "$n" "$(date +%F)" "$s" "$([ $k = review-pr ] && echo reviewed || echo '?')" "$why" > "$d/task.md"
