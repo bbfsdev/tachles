@@ -20,11 +20,12 @@ Use when the owner wants to go through a PR's diff with you ("show me the diffs 
    Group tiny related files. Skip tests and generated files unless asked, and say what was skipped. Label "chunk k of N".
 2. Per chunk (~40 lines): 1–2 plain lines on what it does, the code, then ✅ fine / ⚠️ blocking /
    💡 optional (always offer shorter or more readable code) / ❓ question, and a recommendation. Wait for the owner.
-   **Code snippets are copy-paste from H0, NEVER changed**: no inlined constants, renamed or merged lines,
-   paraphrased calls or pseudo-code. Show each block with its file and start line (e.g. `ai_tools.go:1186`).
-   To shorten, skip whole lines only and mark the gap with `// ✂ … N lines skipped (what they do)`.
+   **Code is the chunk's diff, as a ```diff block**: the hunk copied from `git diff BASE..H0` with its `-` removed,
+   `+` added and ` ` context lines, NEVER changed (no inlined constants, renamed or merged lines, paraphrased calls
+   or pseudo-code). Head each block with its file and the hunk's H0 start line (e.g. `ai_tools.go:1186`).
+   To shorten, skip whole lines only and mark the gap with `  ✂ … N lines skipped (what they do)`.
    Reviewer notes go only on separate lines or after the code as `// ◀ NOTE: …`, so it's clear they're not in the code.
-   Proposed code (fixes, shorter versions) goes in a separate block labelled "suggested, not in the PR".
+   Proposed code (fixes, shorter versions) goes in a separate ```diff block against H0, labelled "suggested, not in the PR".
 3. Answer the owner's questions plainly. Record only the comments they approve in `tasks/<id>/review-draft.md`,
    anchored file:line at H0 (check with `git show H0:<file>`), with their severity.
 4. At the end: a table of all comments, the proposed verdict and the exact Slack note. Post (pending review →
