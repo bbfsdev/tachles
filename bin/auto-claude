@@ -6,6 +6,10 @@ AC=~/auto-claude; O=~/.config/auto-claude/owner.env; cd "$AC"; [ -f $O ] || { mk
 set +eu; source ~/.gvm/environments/default 2>/dev/null; set -eu   # gvm's default Go; its env isn't -u safe
 run() {   # run <prompt> <session-id> [model]; on failure the error goes to the journal
   local o; o=$(claude -p "$1" --${RESUME:-session-id} "$2" --permission-mode auto --output-format json ${3:+--model "$3"} 2>&1) || { echo "claude failed: ${o:0:400}" >&2; return 1; }; }
+closewin() {   # close the tmux window running the Claude session in $1 (tasks/<id>/session); resumable by its id
+  local sid; sid=$(cat "$1" 2>/dev/null) && [ -n "$sid" ] || return 0
+  tmux list-panes -a -F '#{pane_pid} #{window_id}' 2>/dev/null | while read -r p w; do
+    ps -o args= --ppid "$p" -p "$p" | grep -q -- "--resume $sid" && tmux kill-window -t "$w"; done; }
 render() {   # TASKS.md = open tasks by priority then waiting-since; ARCHIVE.md = closed tasks, newest first
   { echo "| Pri | Task | Status | Size | Done when | Waiting since | Title | Session |"; echo "|---|---|---|---|---|---|---|---|"
     rows open | sort | cut -f2-; } > TASKS.md.$$ && mv TASKS.md.$$ TASKS.md
@@ -64,7 +68,7 @@ case "${1:-}" in
       [[ ${w:-merged} =~ ^(merged|reviewed)$ ]] || { c=${all:+ — all PRs done; done-when \"$w\" needs check}; all=; }
       grep -qxF "live: $L" "$f" || { sed -i '/^live:/d' "$f"; sed -i "0,/^source:/{/^source:/a live: $L
 }" "$f"; echo "$now $f: $L$c"; }
-      [ -z "$all" ] || { sed -i "s/^status: .*/status: done\nclosed: $(date +%F) done ($L)/" "$f"; echo "$now $f: done ($L)"; }
+      [ -z "$all" ] || { sed -i "s/^status: .*/status: done\nclosed: $(date +%F) done ($L)/" "$f"; echo "$now $f: done ($L)"; closewin "${f%task.md}session"; }
     done >> state/changes
     gh api "notifications?all=true&since=$since" -q '.[] | [.reason, .repository.name, (.subject.url // ""), .subject.title] | @tsv' |
     while IFS=$'\t' read -r why repo url title; do
