@@ -1,6 +1,8 @@
 You are the auto-claude hourly inbox run (rules in CLAUDE.md — no external side effects). Be brief and cheap: look only at what is new since the last check (time below).
 1. Collect:
    - Slack: DMs, group DMs, @mentions of the owner, new replies in threads they're in, channel messages that concern them. org work only.
+     A "to:me"/name search is NOT enough (it misses channel posts with no mention and the owner's own posts). Also read,
+     since the last check, every Slack channel and thread linked from an open task (grep `slack.com/archives/` in tasks/*/*/task.md, skip `status: done`) and `from:<owner>` messages.
      A "@owner PTAL <PR>" (or any review ask) in any channel or WhatsApp chat is a review request, the same as a GitHub
      request or a DM: create/update that PR's task (named for what the PR does) with that Slack link as a second `source:`.
      The owner's own messages are always items (never chit-chat). Related to open task(s) → an Updates line in each
