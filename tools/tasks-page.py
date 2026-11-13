@@ -28,7 +28,7 @@ for r in rows:
     tasks.append(dict(pri=pri, id=tid, st=st, status=md(status), size=md(size), done=md(done), since=since, title=md(title),
                       last=ups[-1][:11] if ups else "", ups=[md(u) for u in ups[-3:]], tldr=md(tldr)))
 page = open(os.path.join(AC, "tools", "tasks-page.html")).read()
-page = page.replace("__DATA__", json.dumps(tasks, ensure_ascii=False).replace("</", "<\\/")).replace("__TITLE__", os.environ.get("TASKS_PAGE_TITLE", "Task Board"))
+page = page.replace("__DATA__", json.dumps(tasks, ensure_ascii=False).replace("</", "<\\/")).replace("__TITLE__", os.environ.get("TASKS_PAGE_TITLE", "Task Board")).replace("__AREAS__", json.dumps([a.split("=", 1) for a in os.environ.get("TASKS_AREAS", "").split(";") if "=" in a]))
 HASH = OUT + ".sha"   # content hash: TASKS.md is rewritten (new mtime) on every render, so compare content, not time
 h = hashlib.sha256(page.encode()).hexdigest()
 if os.path.exists(OUT) and os.path.exists(HASH) and open(HASH).read() == h: print("same"); sys.exit()

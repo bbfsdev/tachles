@@ -10,13 +10,15 @@ You are the auto-claude morning run (rules in CLAUDE.md — no external side eff
      Skip newsletters, promos and GitHub/Slack notification mails (covered above).
    - WhatsApp: the same as prompts/inbox.md (CLAUDE.md "Relevance"/"Grouping": dev people count like in Slack).
    - Calendar: today's events, except CAL_SKIP (out of scope).
-   - Look back 14 days for org threads (Slack/Gmail/WhatsApp) whose last message waits on the owner and that have no task yet → create the task.
+   - Look back 14 days for org threads (Slack/Gmail/WhatsApp) whose last message waits on the owner and that have no task yet → an event (step 2).
    - state/inbox.log and state/changes since the last digest (hourly/15-min runs): reuse their tasks, don't create duplicates;
      list the items that arrived overnight.
-2. Write digest/<today>.md: a "Today" line (calendar events, TZ_NAME time), then "Unacked: G groups": state/unacked.md
+2. Do steps 1–2 now and stop; the script then runs triage and asks you for step 3.
+   - Every actionable item → one event line in state/events (format and types: prompts/inbox.md step 2); skip links in
+     state/events.done. Triage creates/updates the tasks; don't do it here.
+   - Yourself: update priority/aging of existing tasks (CLAUDE.md "Priority"), and set status: done for resolved ones
+     (done-when checked live). Every FYI item → state/unacked.md as `- MM-DD HH:MM <who>: <what> (<link>) → <task id or ->`
+     (skip if that link is already there).
+3. (Only when asked to do step 3.) Write digest/<today>.md: a "Today" line (calendar events, TZ_NAME time), then "Unacked: G groups": state/unacked.md
    grouped by meaning (task/topic, e.g. "Billing / review", "Captions", "Infra"), one line per group with its item numbers
    (`bin/auto-claude ack` numbers); never lead with the raw item count. Then a "Needs you" section sorted by priority (one line each: pri, who, what, where + when, link, task id; where = `WA group <name>` / `WA DM` / `Slack #channel` / `Slack DM` / `Slack thread in #channel` / `email` / `GitHub PR|issue` (+ "fwd via <where>" when forwarded), when = `MM-DD HH:MM` of the original ask, plus its age in days if > 1), then a "My PRs" table of EVERY open PR authored by OWNER_GITHUB (ORG_GITHUB org) updated in the last 60 days: link, last activity, review state (read all comments/reviews), CI, and who it waits on (the owner / reviewer / merge), then "FYI" one-liners. Every item links to its source. Quote text in OWNER_LANGS in its original language (CLAUDE.md "Languages").
-3. For each actionable item create or update tasks/<project>/<task>/task.md (format in CLAUDE.md); update priority/aging of existing tasks; set status: done for resolved ones.
-   Every FYI item, and every Updates line you add without changing that task's status, is also appended to
-   state/unacked.md as `- MM-DD HH:MM <who>: <what> (<link>) → <task id or ->` (skip if that link is already there).
-4. Write to state/queue the ids (one per line) of NEW tasks worth preparing (code review, bug report, code question). Skip pure FYI and decisions only the owner can make.

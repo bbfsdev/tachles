@@ -30,6 +30,7 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
   keeps TASKS.md, relays answers and posts what the owner approved; any task-specific question (code check, trace, draft)
   goes to the task's session: `bin/auto-claude ask <id> "<question>"` (resumes it, or starts one if none).
   That session writes `tasks/<id>/answer.md` and one `## Updates` line.
+  A task may hold several PRs and branches; still one session. Only one run per task at a time (tasks/<id>/.lock).
 - **One task per change, not per PR:** PRs that ship together (cross-repo pairs, follow-ups, "merge/deploy together
   with X", same Slack ask) share ONE task with one `source:` line per PR. Before creating a task for a PR, check its
   description and Slack thread for linked PRs that already have a task; if so, add a `source:` line there instead.
@@ -63,7 +64,27 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
   When the task is closed, delete its clone, but only if it has no unpushed commits or changes (else keep it and say so).
   Also close its tmux windows: the Claude session from `tasks/<id>/session` and its demo windows, but only when idle
   (no running process besides an idle shell or Claude at its prompt); the session id stays, so it can be resumed.
-- **Prepare** a task: set `status: preparing`, understand it, reproduce if cheap, draft a fix. Write `tasks/<id>/summary.md`: TL;DR, findings, proposed reply (draft text — NOT sent), branch/commit if any, open questions. Then set `status: ready-for-review`.
+- **Events** (each one is triaged in its own session, prompts/triage.md; only personal/chit-chat is ignored):
+  ask (DM/mention/reply/mail/WA to the owner) · thread-msg (new message on a task's thread) · own-post (the owner wrote)
+  · review-request · pr-push (new commits on a PR the owner reviewed) · pr-comment (review/comment on the owner's PR)
+  · ci-fail (owner's PR or default branch) · merged / closed · deploy (done or failed) · alert (prod alert / Sentry on
+  the owner's systems) · answered (someone the owner waits on replied) · stale (waiting > 2 days) · meeting (invite, or
+  a meeting within 24h) · issue (assigned / mentioned) · ASSISTANT (owner.env; mailbox task) · reminder (remind: due).
+- **Prepare** (in the task's own session, with its full history; `status: preparing`, then `ready-for-review`). Do
+  everything possible locally; never send, post, push, open PRs or change a remote. Per event:
+  - ask / thread-msg / answered: draft the reply; check facts against code and read-only prod.
+  - bug (any source): reproduce in a local demo, fix on `auto/<task>`, test edge cases, then re-run the SAME demo
+    with the fix; draft the reply.
+  - review-request: full review (review skill), run tests and a demo locally, write review-draft.md.
+  - pr-push: delta re-review; check each earlier comment is addressed.
+  - pr-comment: per comment agree / disagree + draft reply; fixes on `<branch>-comment-fixes`, never the PR branch.
+  - ci-fail: repo in CI_REPOS → reproduce and fix on `<branch>-ci-fix`; other repos → notify + task only, no fix.
+  - merged / deploy: verify on prod (read-only), draft the "deployed" reply, close when done-when is met, clean up.
+  - alert: find the cause (logs, Sentry, read-only queries), link the related task/PR, draft the report.
+  - stale: draft a short nudge. meeting: a brief from the related tasks (open items, decisions needed).
+  - always: check related PRs for conflicts (same files, same migration number) and ship-together pairs; self
+    code-review the owner's local branches.
+  Write `tasks/<id>/summary.md`: TL;DR, findings, drafts (NOT sent), branches/commits, open questions.
 - **High level first:** every summary/answer/digest item about an issue or PR starts with a very short high-level explanation
   (1–3 lines) for a person coming from outside the project; no file names or jargon. Details after.
 - **Short answer first:** reply to the owner with ONE short, coherent, high-level sentence. Add details, tables,

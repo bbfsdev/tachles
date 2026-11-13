@@ -25,15 +25,7 @@ You are the auto-claude hourly inbox run (rules in CLAUDE.md — no external sid
      Lines ending in "needs check": verify that task's done-when against live sources (prod deploy, Slack/Gmail/WhatsApp);
      if met, close it with the evidence in `closed:`; otherwise add one Updates line saying what is still missing.
    For each new stub: if its PR is linked to a PR that already has a task, copy its `source:` line there and close the stub (`closed: <date> merged-into <task>`).
-2. Per item, find its task (source link / thread first, then person + topic):
-   - "Already tracked" means THIS message's link is already in that task.md. A new message, reply or review round on a
-     tracked topic is new: add an Updates line.
-   - A message about a blocker updates EVERY open task with that `blocked-by:` (grep `^blocked-by:` in tasks/).
-   - found → append `- MM-DD HH:MM <who>: <what> (<link>)` under `## Updates` in task.md; if the person the owner waited on
-     answered, set `status: new`; if done-when is now met (check the live source), set `status: done`.
-   - An Updates line that doesn't change the task's status (FYI, cc'd thread, news) → also append it to state/unacked.md
-     as `- MM-DD HH:MM <who>: <what> (<link>) → <task id>` (skip if that link is already there). The owner acks it there.
-   - none and actionable → create the task (CLAUDE.md format). Code review / bug report / code question → add its id to state/queue-inbox.
-3. Append one line per item to state/inbox.log: `<UTC time>\t<link>\t<task id or ->\t<new|updated|done|ignored>\t<few words>`.
-4. If a P0/P1 task was created or changed and the notify session isn't `none`: SendMessage to it:
-   'auto-claude inbox [<local YYYY-MM-DD HH:MM>]: <one line per P0/P1 change, each with where it came from (WA group <name> / WA DM / Slack #channel / Slack DM / email / GitHub) and when it happened (MM-DD HH:MM)> — push-notify the owner.' Otherwise send nothing.
+2. Do NOT match or create tasks here (triage does it, one session per event). Write one line per item to state/events:
+   `<link>\t<MM-DD HH:MM>\t<where>\t<who>\t<event type>\t<gist>` (event types: CLAUDE.md "Events"; where = WA group <name> /
+   WA DM / Slack #channel / Slack DM / email / GitHub). Skip a link already in state/events.done. Personal/chit-chat: skip.
+3. Items you skip: one line each to state/inbox.log: `<UTC time>\t<link or ->\t-\tignored\t<few words>`.

@@ -80,12 +80,17 @@ const S = (k, d) => { try { return localStorage.getItem(k) ?? d } catch (e) { re
 const W = (k, v) => { try { localStorage.setItem(k, v) } catch (e) {} };
 let pri = S("pri", ""), st = S("st", ""), proj = S("proj", ""), q = "", sortK = S("sortK", ""), sortDir = +S("sortDir", 1), open = new Set();
 const fill = (id, vals) => { const s = document.getElementById(id); [...new Set(vals)].sort().forEach(v => s.add(new Option(v, v))) };
-fill("f-status", TASKS.map(t => t.st)); fill("f-project", TASKS.map(t => t.project));
+fill("f-status", TASKS.map(t => t.st));
+const AREAS = __AREAS__.map(([a, r]) => [a, new RegExp(r)]);   // owner.env TASKS_AREAS; unmatched → Other
+TASKS.forEach(t => t.area = (AREAS.find(([, r]) => r.test(t.project)) || ["Other"])[0]);
+[...AREAS.map(([a]) => a), "Other"].forEach(a => { const ps = [...new Set(TASKS.filter(t => t.area === a).map(t => t.project))].sort();
+  if (!ps.length) return; const g = document.createElement("optgroup"); g.label = a;
+  g.append(new Option(`All ${a}`, "@" + a), ...ps.map(p => new Option(p, p))); document.getElementById("f-project").append(g) });
 document.getElementById("f-status").value = st; document.getElementById("f-project").value = proj;
 const strip = h => h.replace(/<[^>]+>/g, "");
 function render() {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  let ts = TASKS.filter(t => (!pri || t.pri === pri) && (!st || t.st === st) && (!proj || t.project === proj) &&
+  let ts = TASKS.filter(t => (!pri || t.pri === pri) && (!st || t.st === st) && (!proj || t.project === proj || proj === "@" + t.area) &&
     words.every(w => strip(t.id + " " + t.title + " " + t.status + " " + t.size + " " + t.done + " " + t.ups.join(" ")).toLowerCase().includes(w)));
   if (sortK) ts = [...ts].sort((a, b) => { const x = a[sortK], y = b[sortK];
     return (typeof x === "number" ? x - y : strip(String(x)).localeCompare(strip(String(y)))) * sortDir || a.i - b.i });

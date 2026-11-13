@@ -16,10 +16,17 @@ render() {   # TASKS.md = open tasks by priority then waiting-since; ARCHIVE.md 
   { echo "| Closed | Reason | Task | Title | Size | Session |"; echo "|---|---|---|---|---|---|"
     rows closed | sort -r | cut -f2-; } > ARCHIVE.md.$$ && mv ARCHIVE.md.$$ ARCHIVE.md
   [ -z "${TASKS_PAGE_URL:-}" ] || { exec 8>state/lock.page; flock -n 8 || return 0   # web view of TASKS.md (private page)
-    [ "$(TASKS_PAGE_TITLE=${TASKS_PAGE_TITLE:-} python3 -I tools/tasks-page.py)" = changed ] || return 0
+    [ "$(TASKS_PAGE_TITLE=${TASKS_PAGE_TITLE:-} TASKS_AREAS=${TASKS_AREAS:-} python3 -I tools/tasks-page.py)" = changed ] || return 0
     run "Use SendMessage to '$HOME_SESSION': 'auto-claude page: republish $AC/state/tasks.html to $TASKS_PAGE_URL (Artifact tool, url param).' Do nothing else." \
       "$(uuidgen)" haiku || rm -f state/tasks.html.sha; }   # failed: retry on the next render
 }
+triage_all() {   # each new event → its own triage session (serial: no duplicate tasks); results queue in state/queue
+  touch state/events state/events.done state/queue; local e l
+  while IFS= read -r e; do l=${e%%$'\t'*}; [ -n "$l" ] && ! grep -qxF "$l" state/events.done || continue
+    echo "$l" >> state/events.done; "$0" triage "$e" || true; done < <(sort -u state/events); : > state/events; }
+work_queue() {   # prepare every queued "<id>\t<event>" in its task's session; parallel across tasks, locked per task
+  local f=state/queue.$$; mv state/queue "$f" 2>/dev/null || return 0; touch state/queue
+  tr '\t\n' '\0\0' < "$f" | xargs -0 -r -n2 -P "${PARALLEL:-3}" "$0" work; rm -f "$f"; }
 rows() {   # rows open|closed: one sortable line per task
     for f in tasks/*/*/task.md; do
       [ -e "$f" ] || continue; d=${f%/task.md}; g() { sed -n "s/^$1: //p" "$f" | head -1; }
@@ -46,16 +53,31 @@ case "${1:-}" in
     unit auto-claude-refresh '*:0/15' refresh
     systemctl --user daemon-reload && systemctl --user enable --now auto-claude{,-inbox,-refresh}.timer ;;
   morning)
-    d=$(date +%F); sid=$(uuidgen); : > state/queue
-    run "$(cat prompts/digest.md) Today is $d." "$sid"
-    echo -e "\n_Session: \`claude --resume $sid\`_" >> "digest/$d.md"
-    xargs -r -P "${PARALLEL:-3}" -n1 "$0" prepare < state/queue; render
-    [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude [$(TZ=$TZ_NAME date +'%F %H:%M')]: $AC/digest/$d.md and TASKS.md are ready — show $OWNER_NAME the top items and push-notify them.' Do nothing else." "$(uuidgen)" ;;
+    d=$(date +%F); sid=$(uuidgen); n=$HOME_SESSION; [ "${NOTIFY:-1}" = 0 ] && n=none
+    run "$(cat prompts/digest.md) Today is $d. Do steps 1-2 only." "$sid"
+    NOTIFY_SESSION=$n triage_all
+    RESUME=resume run "Triage is done (tasks updated). Now do step 3: write digest/$d.md." "$sid"
+    echo -e "\n_Session: \`claude --resume $sid\`_" >> "digest/$d.md"; render
+    [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude [$(TZ=$TZ_NAME date +'%F %H:%M')]: $AC/digest/$d.md and TASKS.md are ready — show $OWNER_NAME the top items and push-notify them.' Do nothing else." "$(uuidgen)"; work_queue; render ;;
   inbox)   # hourly 07-23: Slack, Gmail, Calendar + state/changes since the last check → task updates (Sonnet)
     exec 9>state/lock.inbox; flock -n 9 || exit 0
-    now=$(date -u +%FT%TZ); : > state/queue-inbox; n=$HOME_SESSION; [ "${NOTIFY:-1}" = 0 ] && n=none
+    now=$(date -u +%FT%TZ); n=$HOME_SESSION; [ "${NOTIFY:-1}" = 0 ] && n=none
     run "$(cat prompts/inbox.md) Last check: $(cat state/inbox-since 2>/dev/null || echo 'the last digest'). Now: $now. Notify session: $n." "$(uuidgen)" sonnet
-    echo "$now" > state/inbox-since; xargs -r -P "${PARALLEL:-3}" -n1 "$0" prepare < state/queue-inbox; render ;;
+    echo "$now" > state/inbox-since; NOTIFY_SESSION=$n triage_all; render; work_queue; render ;;
+  triage)   # triage "<event line>": reconcile one event in a new session (prompts/triage.md), then queue the work
+    s=$(uuidgen); o=state/triage.$$; : > "$o"
+    run "$(cat prompts/triage.md) OUT=$AC/$o. Notify session: ${NOTIFY_SESSION:-none}. Event: $2" "$s" sonnet || true
+    IFS=$'\t' read -r k id < "$o" || true; rm -f "$o"
+    case ${k:-} in
+      new) [ -f "tasks/$id/task.md" ] && echo "$s" > "tasks/$id/session" && printf '%s\t%s\n' "$id" "Prepare this new task (event: $2)." >> state/queue ;;
+      existing|reopened) [ -f "tasks/$id/task.md" ] && printf '%s\t%s\n' "$id" "New event: $2" >> state/queue ;;
+    esac ;;
+  work)   # work <id> "<event>": prepare it in the task's own session (resume; a new one seeded from the files if gone)
+    d=tasks/$2; [ -f "$d/task.md" ] || { echo "no $d/task.md" >&2; exit 1; }; exec 7>"$d/.lock"; flock 7
+    s=$(cat "$d/session" 2>/dev/null || true)
+    [ -n "$s" ] && pgrep -f -- "$s" >/dev/null && { printf '%s\t%s\n' "$2" "$3" >> state/queue; exit 0; }   # open elsewhere: retry next run
+    if [ -n "$s" ] && ls ~/.claude/projects/*/"$s".jsonl >/dev/null 2>&1; then export RESUME=resume; else s=$(uuidgen); echo "$s" > "$d/session"; fi
+    run "Task $2 (read $d/task.md and summary.md if any; rules in CLAUDE.md). $3 Prepare it per CLAUDE.md \"Prepare\"." "$s"; render ;;
   refresh)   # every 15 min, no Claude: live PR state of open tasks (auto-close merged/reviewed) + new GitHub notifications → task stubs
     exec 9>state/lock.refresh; flock -n 9 || exit 0
     now=$(date -u +%FT%TZ); since=$(cat state/gh-since 2>/dev/null || date -u -d -1day +%FT%TZ)
@@ -90,11 +112,10 @@ case "${1:-}" in
     echo "$now" > state/gh-since; render ;;
   prepare)
     d=tasks/$2; [ -f "$d/task.md" ] || { echo "no $d/task.md" >&2; exit 1; }
-    sid=$(uuidgen); echo "$sid" > "$d/session"
-    run "Prepare task $2 following CLAUDE.md. Start by reading $d/task.md." "$sid"; render ;;
+    exec "$0" work "$2" "Prepare this task." ;;
   ask)   # ask <id> "<question>": task-specific work runs in the task's own session (new one if none)
     d=tasks/$2; [ -f "$d/task.md" ] || { echo "no $d/task.md" >&2; exit 1; }
-    s=$(cat "$d/session" 2>/dev/null) && export RESUME=resume || { s=$(uuidgen); echo "$s" > "$d/session"; }
+    exec 7>"$d/.lock"; flock 7; s=$(cat "$d/session" 2>/dev/null) && export RESUME=resume || { s=$(uuidgen); echo "$s" > "$d/session"; }
     run "Task $2 (read $d/task.md, rules in CLAUDE.md). $OWNER_NAME asks: $3 Write the answer to $d/answer.md and add one ## Updates line." "$s"; render ;;
   ack)   # ack all | ack <n>...: move items (numbered as in `status`) from state/unacked.md to state/acked.log
     f=state/unacked.md; shift; touch $f; [ "${1:-}" = all ] && set -- $(seq "$(wc -l < $f)")
