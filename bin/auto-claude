@@ -15,6 +15,10 @@ render() {   # TASKS.md = open tasks by priority then waiting-since; ARCHIVE.md 
     rows open | sort | cut -f2-; } > TASKS.md.$$ && mv TASKS.md.$$ TASKS.md
   { echo "| Closed | Reason | Task | Title | Size | Session |"; echo "|---|---|---|---|---|---|"
     rows closed | sort -r | cut -f2-; } > ARCHIVE.md.$$ && mv ARCHIVE.md.$$ ARCHIVE.md
+  [ -z "${TASKS_PAGE_URL:-}" ] || { exec 8>state/lock.page; flock -n 8 || return 0   # web view of TASKS.md (private page)
+    [ "$(TASKS_PAGE_TITLE=${TASKS_PAGE_TITLE:-} python3 -I tools/tasks-page.py)" = changed ] || return 0
+    run "Use SendMessage to '$HOME_SESSION': 'auto-claude page: republish $AC/state/tasks.html to $TASKS_PAGE_URL (Artifact tool, url param).' Do nothing else." \
+      "$(uuidgen)" haiku || rm -f state/tasks.html.sha; }   # failed: retry on the next render
 }
 rows() {   # rows open|closed: one sortable line per task
     for f in tasks/*/*/task.md; do
