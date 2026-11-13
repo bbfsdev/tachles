@@ -21,7 +21,12 @@ for r in rows:
     pri, tid, status, size, done, since, title = r[:7]
     tid = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", tid)
     st = status.split("·")[0].strip()
-    tasks.append(dict(pri=pri, id=tid, st=st, status=md(status), size=md(size), done=md(done), since=since, title=md(title)))
+    tf = os.path.join(AC, "tasks", tid, "task.md"); body = open(tf).read() if os.path.exists(tf) else ""
+    ups = [l[2:] for l in body.split("## Updates", 1)[-1].splitlines() if l.startswith("- ")] if "## Updates" in body else []
+    sm = os.path.join(AC, "tasks", tid, "summary.md")
+    tldr = " ".join(open(sm).read().split("\n\n")[1].split())[:600] if os.path.exists(sm) and "\n\n" in open(sm).read() else ""
+    tasks.append(dict(pri=pri, id=tid, st=st, status=md(status), size=md(size), done=md(done), since=since, title=md(title),
+                      last=ups[-1][:11] if ups else "", ups=[md(u) for u in ups[-3:]], tldr=md(tldr)))
 page = open(os.path.join(AC, "tools", "tasks-page.html")).read()
 page = page.replace("__DATA__", json.dumps(tasks, ensure_ascii=False).replace("</", "<\\/")).replace("__TITLE__", os.environ.get("TASKS_PAGE_TITLE", "Task Board"))
 HASH = OUT + ".sha"   # content hash: TASKS.md is rewritten (new mtime) on every render, so compare content, not time
