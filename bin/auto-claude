@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # auto-claude — morning digest + task prep, no external side effects (rules: CLAUDE.md)
-# Usage: auto-claude init [home-session] | morning | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | ack all|<n>... | status
+# Usage: auto-claude init [home-session] | morning | watch | sweep | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | ack all|<n>... | status
 set -euo pipefail
-AC=~/auto-claude; O=~/.config/auto-claude/owner.env; cd "$AC"; [ -f $O ] || { mkdir -p ${O%/*}; cp owner.env.example $O; }; source $O
+AC=~/auto-claude; O=~/.config/auto-claude/owner.env; cd "$AC"; [ -f $O ] || { mkdir -p ${O%/*}; cp owner.env.example $O; }; set -a; source $O; set +a   # exported: tools/watch.py reads ORG_DOMAINS, GMAIL, WATCH_*, WA_*, MAIL_ALLOW
+EV=state/events; CAND=state/candidates; [ -z "${SHADOW:-}" ] || { EV=state/shadow-events; CAND=state/shadow-candidates; }   # SHADOW=1: watch/sweep only log
 set +eu; source ~/.gvm/environments/default 2>/dev/null; set -eu   # gvm's default Go; its env isn't -u safe
 run() {   # run <prompt> <session-id> [model]; on failure the error goes to the journal
   local o; o=$(claude -p "$1" --${RESUME:-session-id} "$2" --permission-mode auto --output-format json ${3:+--model "$3"} 2>&1) || { echo "claude failed: ${o:0:400}" >&2; return 1; }; }
@@ -27,6 +28,9 @@ triage_all() {   # each new event → its own triage session (serial: no duplica
 work_queue() {   # prepare every queued "<id>\t<event>" in its task's session; parallel across tasks, locked per task
   local f=state/queue.$$; mv state/queue "$f" 2>/dev/null || return 0; touch state/queue
   tr '\t\n' '\0\0' < "$f" | xargs -0 -r -n2 -P "${PARALLEL:-3}" "$0" work; rm -f "$f"; }
+react() {   # new events → triage (serial, under the caller's lock 9) → prepare in task sessions (parallel, lock released)
+  [ -z "${SHADOW:-}" ] && [ -s state/events ] || return 0; local n=$HOME_SESSION; [ "${NOTIFY:-1}" = 0 ] && n=none
+  NOTIFY_SESSION=$n triage_all; render; flock -u 9; work_queue; render; }
 rows() {   # rows open|closed: one sortable line per task
     for f in tasks/*/*/task.md; do
       [ -e "$f" ] || continue; d=${f%/task.md}; g() { sed -n "s/^$1: //p" "$f" | head -1; }
@@ -49,9 +53,12 @@ case "${1:-}" in
         ~/.local/bin "$(dirname "$(command -v claude)")" "$AC" "$3" > $u/$1.service
       printf '[Timer]\nOnCalendar=%s\nPersistent=true\n[Install]\nWantedBy=timers.target\n' "$2" > $u/$1.timer; }
     unit auto-claude "*-*-* 02:00 $TZ_NAME" morning
-    unit auto-claude-inbox "*-*-* 07..23:00 $TZ_NAME" inbox
+    unit auto-claude-inbox "*-*-* 07..23:00 $TZ_NAME" inbox   # replaced by watch + sweep; runs only in SHADOW mode (for comparison)
+    unit auto-claude-watch "*-*-* 07..23:00/3 $TZ_NAME" watch
+    unit auto-claude-sweep "*-*-* 07..23:30 $TZ_NAME" sweep
     unit auto-claude-refresh '*:0/15' refresh
-    systemctl --user daemon-reload && systemctl --user enable --now auto-claude{,-inbox,-refresh}.timer ;;
+    systemctl --user daemon-reload && systemctl --user enable --now auto-claude{,-watch,-sweep,-refresh}.timer
+    systemctl --user $([ -n "${SHADOW:-}" ] && echo enable || echo disable) --now auto-claude-inbox.timer ;;
   morning)
     d=$(date +%F); sid=$(uuidgen); n=$HOME_SESSION; [ "${NOTIFY:-1}" = 0 ] && n=none
     run "$(cat prompts/digest.md) Today is $d. Do steps 1-2 only." "$sid"
@@ -59,6 +66,14 @@ case "${1:-}" in
     RESUME=resume run "Triage is done (tasks updated). Now do step 3: write digest/$d.md." "$sid"
     echo -e "\n_Session: \`claude --resume $sid\`_" >> "digest/$d.md"; render
     [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude [$(TZ=$TZ_NAME date +'%F %H:%M')]: $AC/digest/$d.md and TASKS.md are ready — show $OWNER_NAME the top items and push-notify them.' Do nothing else." "$(uuidgen)"; work_queue; render ;;
+  watch)   # every 3 min 07-23, no AI: rules route new items → state/events (pass) / state/candidates (unsure); then react
+    exec 9>state/lock.inbox; flock -n 9 || exit 0
+    WATCH_CANDIDATES=$CAND WATCH_DONE=$([ -n "${SHADOW:-}" ] && echo /dev/null || echo state/events.done) python3 -I tools/watch.py >> $EV; react ;;
+  sweep)   # hourly 07-23, only if the watcher left unsure items: Haiku with no tools/MCP keeps the dev-work lines → events
+    exec 9>state/lock.inbox; flock -n 9 || exit 0; [ -s $CAND ] || exit 0; f=$CAND.$$; mv $CAND $f
+    claude -p "$(cat prompts/sweep.md)" --model haiku --tools "" --strict-mcp-config < $f |
+      awk -F'\t' 'NR==FNR{ok[$1];next} NF==6 && ($1 in ok)' $f - >> $EV   # only lines it was given
+    cat $f >> $CAND.log; rm $f; react ;;
   inbox)   # hourly 07-23: Slack, Gmail, Calendar + state/changes since the last check → task updates (Sonnet)
     exec 9>state/lock.inbox; flock -n 9 || exit 0
     now=$(date -u +%FT%TZ); n=$HOME_SESSION; [ "${NOTIFY:-1}" = 0 ] && n=none
@@ -93,13 +108,18 @@ case "${1:-}" in
       done; [ -n "$L" ] || continue   # free-text done-when: never auto-close; flag it for the hourly inbox run
       [[ ${w:-merged} =~ ^(merged|reviewed)$ ]] || { c=${all:+ — all PRs done; done-when \"$w\" needs check}; all=; }
       grep -qxF "live: $L" "$f" || { sed -i '/^live:/d' "$f"; sed -i "0,/^source:/{/^source:/a live: $L
-}" "$f"; echo "$now $f: $L$c"; }
+}" "$f"; echo "$now $f: $L$c"; [ -z "$c" ] || printf '%s\t%s\tGitHub\t-\tmerged/closed\t%s: %s\n' \
+        "${f%/task.md}#$(date +%F)" "$(TZ=$TZ_NAME date +'%m-%d %H:%M')" "${f%/task.md}" "$L$c" >> $EV; }
       [ -z "$all" ] || { sed -i "s/^status: .*/status: done\nclosed: $(date +%F) done ($L)/" "$f"; echo "$now $f: done ($L)"; closewin "${f%task.md}session"; }
     done >> state/changes
-    gh api "notifications?all=true&since=$since" -q '.[] | [.reason, .repository.name, (.subject.url // ""), .subject.title] | @tsv' |
-    while IFS=$'\t' read -r why repo url title; do
+    gh api "notifications?all=true&since=$since" -q '.[] | [.reason, .repository.full_name, (.subject.url // ""), .subject.title, .updated_at] | @tsv' |
+    while IFS=$'\t' read -r why full url title upd; do repo=${full#*/}
       s=$(sed 's|api.github.com/repos|github.com|; s|/pulls/|/pull/|' <<<"$url"); n=${s##*/}
       echo "$now gh $why $s $title"   # inbox run reads these
+      case $why in review_requested) k=review-request;; mention|team_mention) k=ask;; author|comment) k=pr-comment;;
+        ci_activity) k=ci-fail;; assign) k=issue;; state_change) k=merged/closed;; *) k=;; esac   # → an event for triage
+      [ -z "$k" ] || printf '%s#%s\t%s\tGitHub %s\t-\t%s\t%s\n' "${s:-https://github.com/$full/actions}" "$upd" \
+        "$(TZ=$TZ_NAME date -d "$upd" +'%m-%d %H:%M')" "$repo" "$k" "$title" >> $EV
       [[ $why =~ ^(review_requested|mention|team_mention|assign)$ && -n $url ]] && ! grep -rqsxF "source: $s" tasks || continue
       [ "$why" = review_requested ] && k=review-pr || { [[ $s == */pull/* ]] && k=pr || k=issue; }
       slug=$(sed -E 's/^[a-z]+(\([^)]*\))?!?: *//; s/[^A-Za-z0-9]+/-/g; s/^-|-$//g' <<<"$title" | tr A-Z a-z | cut -d- -f1-6)
