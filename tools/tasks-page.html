@@ -2,85 +2,118 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
-/* Layout: one column of task rows grouped by priority; a sticky filter bar on top. */
+/* Layout: filter bar, then one dense sortable table; a row click opens its latest updates and summary. */
 :root {
-  --bg: #f5f6f8; --surface: #ffffff; --fg: #1b2230; --muted: #5d6779; --line: #dde1e8; --accent: #2457a6;
-  --p0: #c62828; --p1: #b86e00; --p2: #2457a6; --p3: #6b7280;
-  --chip: #eef1f6; --ok: #2e7d4f;
+  --bg: #f5f6f8; --surface: #ffffff; --fg: #1b2230; --muted: #5d6779; --line: #dde1e8; --accent: #2457a6; --hover: #f0f3f8;
+  --p0: #c62828; --p1: #b86e00; --p2: #2457a6; --p3: #6b7280; --chip: #eef1f6; --ok: #2e7d4f; --warn: #b86e00; --bad: #c62828;
   --font-body: "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
 }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
-  --bg: #12151c; --surface: #1a1f29; --fg: #e4e8f0; --muted: #98a2b5; --line: #2b3240; --accent: #7aa7ec;
-  --p0: #ef6b6b; --p1: #e0a24a; --p2: #7aa7ec; --p3: #9aa3b2; --chip: #232a37; --ok: #6cc290; color-scheme: dark } }
+  --bg: #12151c; --surface: #1a1f29; --fg: #e4e8f0; --muted: #98a2b5; --line: #2b3240; --accent: #7aa7ec; --hover: #212836;
+  --p0: #ef6b6b; --p1: #e0a24a; --p2: #7aa7ec; --p3: #9aa3b2; --chip: #232a37; --ok: #6cc290; --warn: #e0a24a; --bad: #ef6b6b; color-scheme: dark } }
 :root[data-theme="dark"] {
-  --bg: #12151c; --surface: #1a1f29; --fg: #e4e8f0; --muted: #98a2b5; --line: #2b3240; --accent: #7aa7ec;
-  --p0: #ef6b6b; --p1: #e0a24a; --p2: #7aa7ec; --p3: #9aa3b2; --chip: #232a37; --ok: #6cc290; color-scheme: dark }
+  --bg: #12151c; --surface: #1a1f29; --fg: #e4e8f0; --muted: #98a2b5; --line: #2b3240; --accent: #7aa7ec; --hover: #212836;
+  --p0: #ef6b6b; --p1: #e0a24a; --p2: #7aa7ec; --p3: #9aa3b2; --chip: #232a37; --ok: #6cc290; --warn: #e0a24a; --bad: #ef6b6b; color-scheme: dark }
 * { box-sizing: border-box }
-body { background: var(--bg); color: var(--fg); font: 15px/1.5 var(--font-body); padding-inline: 16px; padding-block: 0 48px }
-main { max-width: 1040px; margin: 0 auto }
-header { padding-block: 24px 8px; display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; justify-content: space-between }
-h1 { font-size: 1.5rem; margin: 0; text-wrap: balance }
-.updated { color: var(--muted); font-size: .85rem; font-variant-numeric: tabular-nums }
-.bar { position: sticky; top: env(safe-area-inset-top, 0px); background: var(--bg); padding-block: 10px; display: flex; flex-wrap: wrap; gap: 8px; z-index: 2; border-bottom: 1px solid var(--line) }
-.bar input { flex: 1 1 220px; min-width: 0; font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--fg) }
-.bar button { font: inherit; font-size: .85rem; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--fg); cursor: pointer }
+body { background: var(--bg); color: var(--fg); font: 14px/1.45 var(--font-body); padding-inline: 16px; padding-block: 0 48px }
+main { max-width: 1500px; margin: 0 auto }
+header { padding-block: 20px 6px; display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; justify-content: space-between }
+h1 { font-size: 1.35rem; margin: 0 }
+.updated, .count { color: var(--muted); font-size: .85rem; font-variant-numeric: tabular-nums }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-block: 8px }
+.bar input, .bar select { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--fg); min-width: 0 }
+.bar input { flex: 1 1 220px }
+.bar button { font: inherit; font-size: .85rem; padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--fg); cursor: pointer }
 .bar button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg) }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
-section { margin-top: 24px }
-h2 { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; display: flex; gap: 8px; align-items: center }
-h2 .n { font-variant-numeric: tabular-nums }
-ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px }
-li { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--pc); border-radius: 6px; padding: 10px 14px; display: grid; gap: 4px; min-width: 0 }
-.top { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline }
-.id { font: 600 .8rem var(--font-mono); color: var(--muted); overflow-wrap: anywhere }
-.title { font-weight: 700; overflow-wrap: anywhere; unicode-bidi: plaintext }
-.chip { font-size: .75rem; padding: 1px 8px; border-radius: 999px; background: var(--chip); color: var(--fg); white-space: nowrap }
-.chip.ready { color: var(--ok); font-weight: 700 }
-.chip.waiting { color: var(--p1) }
-.meta { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; font-size: .85rem; color: var(--muted) }
-.meta dt { font-weight: 700 }
-.meta dd { margin: 0; overflow-wrap: anywhere; min-width: 0; unicode-bidi: plaintext }
-a { color: var(--accent) }
-code { font: .8rem var(--font-mono) }
-.empty { color: var(--muted); padding: 24px 0 }
-@media (prefers-reduced-motion: no-preference) { li { transition: border-color .15s } }
+.wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface) }
+table { border-collapse: collapse; width: 100%; min-width: 1100px; font-variant-numeric: tabular-nums }
+th { position: sticky; top: 0; background: var(--surface); text-align: left; font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--line); cursor: pointer; white-space: nowrap; user-select: none }
+th[aria-sort="ascending"]::after { content: " ▲" } th[aria-sort="descending"]::after { content: " ▼" }
+td { padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; unicode-bidi: plaintext }
+tr.row { cursor: pointer } tr.row:hover td { background: var(--hover) }
+tr.row td:first-child { border-left: 4px solid var(--pc); font-weight: 700; color: var(--pc); white-space: nowrap }
+.slug { font: 600 .78rem var(--font-mono); color: var(--muted); white-space: nowrap }
+.title { font-weight: 700 }
+.chip { display: inline-block; font-size: .75rem; padding: 1px 8px; border-radius: 999px; background: var(--chip); white-space: nowrap }
+.chip.ready-for-review { color: var(--ok); font-weight: 700 } .chip.waiting { color: var(--warn) }
+.prs { display: block; font-size: .75rem; color: var(--muted); margin-top: 2px }
+.age { white-space: nowrap; text-align: right } .age.w { color: var(--warn); font-weight: 700 } .age.b { color: var(--bad); font-weight: 700 }
+.small { font-size: .82rem; color: var(--muted) }
+tr.detail td { background: var(--bg); font-size: .85rem; padding: 10px 14px 14px 24px }
+tr.detail h3 { font-size: .72rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 6px 0 4px }
+tr.detail ul { margin: 0; padding-left: 18px; display: grid; gap: 3px }
+a { color: var(--accent) } code { font: .8rem var(--font-mono) }
+.empty { color: var(--muted); padding: 24px; text-align: center }
 </style>
 <main>
   <header><h1>Task board</h1><span class="updated">From TASKS.md · updated __UPDATED__</span></header>
   <div class="bar">
-    <input id="q" type="search" placeholder="Filter by name, person, repo…" aria-label="Filter tasks">
+    <input id="q" type="search" placeholder="Search title, person, repo, PR…" aria-label="Search tasks">
     <button id="f-all" data-p="" aria-pressed="true">All</button>
     <button id="f-p0" data-p="P0" aria-pressed="false">P0</button>
     <button id="f-p1" data-p="P1" aria-pressed="false">P1</button>
     <button id="f-p2" data-p="P2" aria-pressed="false">P2</button>
     <button id="f-p3" data-p="P3" aria-pressed="false">P3</button>
+    <select id="f-status" aria-label="Status"><option value="">Any status</option></select>
+    <select id="f-project" aria-label="Project"><option value="">Any project</option></select>
+    <span class="count" id="count"></span>
   </div>
-  <div id="list"></div>
+  <div class="wrap"><table>
+    <thead><tr>
+      <th data-k="pri">Pri</th><th data-k="id">Slug</th><th data-k="title">Task</th><th data-k="st">Status</th>
+      <th data-k="age">Age</th><th data-k="last">Last update</th><th data-k="size">Effort</th><th data-k="done">Done when</th>
+    </tr></thead>
+    <tbody id="rows"></tbody>
+  </table></div>
 </main>
 <script>
 const TASKS = __DATA__;
-const NAMES = {P0: "P0 · production broken", P1: "P1 · someone waits today", P2: "P2 · this week", P3: "P3 · FYI / someday"};
-let pri = "", q = "";
-try { pri = localStorage.getItem("pri") || "" } catch (e) {}
+const today = new Date(new Date().toISOString().slice(0, 10));
+TASKS.forEach((t, i) => {
+  t.i = i; t.project = t.id.split("/")[0];
+  t.age = t.since ? Math.round((today - new Date(t.since)) / 864e5) : -1;
+  const m = t.status.split("·").slice(1).join(" · ").trim(); t.prs = m;
+});
+const S = (k, d) => { try { return localStorage.getItem(k) ?? d } catch (e) { return d } };
+const W = (k, v) => { try { localStorage.setItem(k, v) } catch (e) {} };
+let pri = S("pri", ""), st = S("st", ""), proj = S("proj", ""), q = "", sortK = S("sortK", ""), sortDir = +S("sortDir", 1), open = new Set();
+const fill = (id, vals) => { const s = document.getElementById(id); [...new Set(vals)].sort().forEach(v => s.add(new Option(v, v))) };
+fill("f-status", TASKS.map(t => t.st)); fill("f-project", TASKS.map(t => t.project));
+document.getElementById("f-status").value = st; document.getElementById("f-project").value = proj;
+const strip = h => h.replace(/<[^>]+>/g, "");
 function render() {
-  const list = document.getElementById("list"), words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const hit = t => (!pri || t.pri === pri) && words.every(w => (t.id + " " + t.title + " " + t.status + " " + t.size + " " + t.done).toLowerCase().includes(w));
-  let out = "";
-  for (const p of ["P0", "P1", "P2", "P3"]) {
-    const ts = TASKS.filter(t => t.pri === p && hit(t));
-    if (!ts.length) continue;
-    out += `<section><h2 style="color:var(--${p.toLowerCase()})">${NAMES[p]} <span class="n">${ts.length}</span></h2><ol>` + ts.map(t => `
-      <li style="--pc:var(--${p.toLowerCase()})">
-        <div class="top"><span class="title">${t.title}</span></div>
-        <div class="top"><span class="id">${t.id}</span><span class="chip ${t.st}">${t.status}</span>${t.since ? `<span class="chip">since ${t.since}</span>` : ""}</div>
-        <dl class="meta">${t.size ? `<dt>Effort</dt><dd>${t.size}</dd>` : ""}${t.done ? `<dt>Done when</dt><dd>${t.done}</dd>` : ""}</dl>
-      </li>`).join("") + "</ol></section>";
-  }
-  list.innerHTML = out || '<p class="empty">No tasks match this filter.</p>';
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  let ts = TASKS.filter(t => (!pri || t.pri === pri) && (!st || t.st === st) && (!proj || t.project === proj) &&
+    words.every(w => strip(t.id + " " + t.title + " " + t.status + " " + t.size + " " + t.done + " " + t.ups.join(" ")).toLowerCase().includes(w)));
+  if (sortK) ts = [...ts].sort((a, b) => { const x = a[sortK], y = b[sortK];
+    return (typeof x === "number" ? x - y : strip(String(x)).localeCompare(strip(String(y)))) * sortDir || a.i - b.i });
+  document.getElementById("rows").innerHTML = ts.map(t => {
+    const pc = `var(--${t.pri.toLowerCase()})`, ageC = t.age > 7 ? "b" : t.age > 2 ? "w" : "";
+    const row = `<tr class="row" data-id="${t.id}" tabindex="0" aria-expanded="${open.has(t.id)}" style="--pc:${pc}">
+      <td>${t.pri}</td><td class="slug">${t.id}</td><td><span class="title">${t.title}</span></td>
+      <td><span class="chip ${t.st}">${t.st}</span>${t.prs ? `<span class="prs">${t.prs}</span>` : ""}</td>
+      <td class="age ${ageC}">${t.age >= 0 ? t.age + "d" : ""}</td><td class="small">${t.last}</td>
+      <td class="small">${t.size}</td><td class="small">${t.done}</td></tr>`;
+    const det = open.has(t.id) ? `<tr class="detail"><td colspan="8">
+      ${t.tldr ? `<h3>Summary</h3><div>${t.tldr}</div>` : ""}
+      <h3>Latest updates</h3>${t.ups.length ? `<ul>${t.ups.map(u => `<li>${u}</li>`).join("")}</ul>` : "<div>None yet.</div>"}
+      <h3>Since</h3><div>${t.since || "—"}</div></td></tr>` : "";
+    return row + det;
+  }).join("") || '<tr><td colspan="8" class="empty">No tasks match these filters.</td></tr>';
+  document.getElementById("count").textContent = `${ts.length} of ${TASKS.length} tasks`;
   document.querySelectorAll(".bar button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.p === pri)));
+  document.querySelectorAll("th").forEach(h => h.setAttribute("aria-sort", h.dataset.k === sortK ? (sortDir > 0 ? "ascending" : "descending") : "none"));
 }
-document.querySelectorAll(".bar button").forEach(b => b.onclick = () => { pri = b.dataset.p; try { localStorage.setItem("pri", pri) } catch (e) {} render() });
+document.querySelectorAll(".bar button").forEach(b => b.onclick = () => { pri = b.dataset.p; W("pri", pri); render() });
+document.getElementById("f-status").onchange = e => { st = e.target.value; W("st", st); render() };
+document.getElementById("f-project").onchange = e => { proj = e.target.value; W("proj", proj); render() };
 document.getElementById("q").oninput = e => { q = e.target.value; render() };
+document.querySelectorAll("th").forEach(h => h.onclick = () => {
+  sortDir = sortK === h.dataset.k ? -sortDir : (h.dataset.k === "age" ? -1 : 1); sortK = h.dataset.k; W("sortK", sortK); W("sortDir", sortDir); render() });
+const toggle = tr => { if (!tr) return; const id = tr.dataset.id; open.has(id) ? open.delete(id) : open.add(id); render() };
+document.getElementById("rows").onclick = e => { if (!e.target.closest("a")) toggle(e.target.closest("tr.row")) };
+document.getElementById("rows").onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(e.target.closest("tr.row")) } };
 render();
 </script>
