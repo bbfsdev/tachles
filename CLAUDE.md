@@ -62,8 +62,11 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
   for the same files or failure; if one exists, point to it instead of duplicating.
 - **Clones:** `~/auto-claude/<repo>-<task>` over HTTPS (no SSH key), local branch `auto/<task>`. Commit OK, never push.
   When the task is closed, delete its clone, but only if it has no unpushed commits or changes (else keep it and say so).
-  Also close its tmux windows: the Claude session from `tasks/<id>/session` and its demo windows, but only when idle
+  Also close its tmux window (the Claude session from `tasks/<id>/session` and its panes), but only when idle
   (no running process besides an idle shell or Claude at its prompt); the session id stays, so it can be resumed.
+- **One tmux window per task:** never open a new tmux window for a demo, server or shell. Split your own window and
+  keep Claude on the left, extra panes stacked on the right:
+  `tmux split-window -d -t "$TMUX_PANE" -c <dir> '<cmd>' && tmux select-layout -t "$TMUX_PANE" main-vertical`
 - **Events** (each one is triaged in its own session, prompts/triage.md; only personal/chit-chat is ignored):
   ask (DM/mention/reply/mail/WA to the owner) · thread-msg (new message on a task's thread) · own-post (the owner wrote)
   · review-request · pr-push (new commits on a PR the owner reviewed) · pr-comment (review/comment on the owner's PR)
