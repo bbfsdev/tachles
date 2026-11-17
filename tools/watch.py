@@ -57,7 +57,7 @@ for e in gg('https://www.googleapis.com/calendar/v3/calendars/primary/events', u
 # WhatsApp (wa MCP over HTTP, its own read-only access in wa.env; skipped until that file exists). Chat routing:
 # WA_SKIP → drop; WA_DEV_ALLOW / WA_ACK_GROUPS / linked from an open task (wa:<chat>) / WATCH_KEYWORDS → pass; else → candidate
 if os.path.exists(H('~/.config/auto-claude/wa.env')):
-    w = env('~/.config/auto-claude/wa.env'); wh = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
+    w = env('~/.config/auto-claude/wa.env'); wh = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream', 'User-Agent': 'auto-claude-watch/1',
         'CF-Access-Client-Id': w['WA_CF_ID'], 'CF-Access-Client-Secret': w['WA_CF_SECRET']}; n = iter(range(1, 10**6))
     def rpc(method, params=None):
         r = R.urlopen(R.Request(w['WA_MCP_URL'], json.dumps({'jsonrpc': '2.0', 'id': next(n), 'method': method, 'params': params or {}}).encode(), wh), timeout=30)
