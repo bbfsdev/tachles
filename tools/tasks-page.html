@@ -47,6 +47,8 @@ tr.detail ul { margin: 0; padding-left: 18px; display: grid; gap: 3px }
 a { color: var(--accent) } code { font: .8rem var(--font-mono) }
 .empty { color: var(--muted); padding: 24px; text-align: center }
 tr.area td { background: var(--bg); cursor: pointer; font-size: .9rem }
+#draft { position: sticky; bottom: 0; display: none; gap: 6px; padding: 8px; background: var(--bg); border-top: 1px solid var(--muted) }
+#draft.on { display: flex } #draft textarea { flex: 1; min-height: 4em; font: inherit } .acts button { margin: 6px 4px 0 0 }
 </style>
 <main>
   <header><h1>Task board</h1><span class="updated">From TASKS.md · updated __UPDATED__</span></header>
@@ -68,6 +70,7 @@ tr.area td { background: var(--bg); cursor: pointer; font-size: .9rem }
     </tr></thead>
     <tbody id="rows"></tbody>
   </table></div>
+  <div id="draft"><textarea id="dt" aria-label="Prompt for the home session"></textarea><button id="dc">Copy</button><button id="dx">Clear</button></div>
 </main>
 <script>
 const TASKS = __DATA__;
@@ -111,7 +114,8 @@ function taskRow(t) {
       <td><span class="chip ${t.st}">${t.st}</span>${t.prs ? `<span class="prs">${t.prs}</span>` : ""}</td>
       <td class="age ${ageC}">${t.age >= 0 ? t.age + "d" : ""}</td><td class="small">${t.last}</td>
       <td class="small">${t.size}</td><td class="small">${t.done}</td></tr>`;
-    const det = open.has(t.id) ? `<tr class="detail"><td colspan="8">
+    const det = open.has(t.id) ? `<tr class="detail" data-for="${t.id}"><td colspan="8">
+      <div class="acts">${["P0","P1","P2","P3"].map(p => `<button data-a="set to ${p}">${p}</button>`).join("")}<button data-a="close">Close…</button><button data-a="hide">Hide</button></div>
       ${t.tldr ? `<h3>Summary</h3><div>${t.tldr}</div>` : ""}
       <h3>Latest updates</h3>${t.ups.length ? `<ul>${t.ups.map(u => `<li>${u}</li>`).join("")}</ul>` : "<div>None yet.</div>"}
       <h3>Since</h3><div>${t.since || "—"}</div></td></tr>` : "";
@@ -125,7 +129,13 @@ document.querySelectorAll("th").forEach(h => h.onclick = () => {
   sortDir = sortK === h.dataset.k ? -sortDir : (h.dataset.k === "age" ? -1 : 1); sortK = h.dataset.k; W("sortK", sortK); W("sortDir", sortDir); render() });
 const flip = (s, k) => s.has(k) ? s.delete(k) : s.add(k);
 const toggle = tr => { if (!tr) return; tr.dataset.area ? (flip(areas, tr.dataset.area), W("areas", JSON.stringify([...areas]))) : flip(open, tr.dataset.id); render() };
-document.getElementById("rows").onclick = e => { if (!e.target.closest("a")) toggle(e.target.closest("tr.row")) };
+const dt = document.getElementById("dt"), dr = document.getElementById("draft");
+const add = (a, id) => { dt.value += a === "close" ? `close ${id}: \n` : a === "hide" ? `hide ${id}\n` : `set ${id} ${a.slice(4)}\n`;
+  dr.classList.add("on"); if (a === "close") { dt.focus(); dt.selectionStart = dt.selectionEnd = dt.value.length - 1 } };
+document.getElementById("rows").onclick = e => { const b = e.target.closest("button[data-a]");
+  if (b) return add(b.dataset.a, b.closest("tr").dataset.for); if (!e.target.closest("a")) toggle(e.target.closest("tr.row")) };
+document.getElementById("dc").onclick = () => { dt.select(); navigator.clipboard?.writeText(dt.value).catch(() => document.execCommand("copy")) };
+document.getElementById("dx").onclick = () => { dt.value = ""; dr.classList.remove("on") };
 document.getElementById("rows").onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(e.target.closest("tr.row")) } };
 render();
 </script>
