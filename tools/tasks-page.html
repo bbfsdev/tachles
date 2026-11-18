@@ -48,7 +48,7 @@ a { color: var(--accent) } code { font: .8rem var(--font-mono) }
 .empty { color: var(--muted); padding: 24px; text-align: center }
 tr.area td { background: var(--bg); cursor: pointer; font-size: .9rem }
 #draft { position: sticky; bottom: 0; display: none; gap: 6px; padding: 8px; background: var(--bg); border-top: 1px solid var(--muted) }
-#draft.on { display: flex } #draft textarea { flex: 1; min-height: 4em; font: inherit } .acts button, .acts select { margin: 6px 4px 0 0; min-height: 36px; min-width: 36px; font: inherit } .ask { display: inline-flex; gap: 4px } .ask[hidden] { display: none } .ask input { width: 18em; max-width: 55vw; padding: 6px; font: inherit } #msg { padding: 6px 0; color: var(--muted) }
+#draft.on { display: flex } #draft textarea { flex: 1; min-height: 4em; font: inherit } .acts, .ask { display: flex; flex-wrap: wrap; gap: 4px; align-items: center } .acts { margin-top: 6px } .ask[hidden] { display: none } .acts :is(button, select, input) { height: 36px; min-width: 36px; font: inherit } .ask input { width: 18em; max-width: 55vw; padding: 0 6px } #msg { padding: 6px 0; color: var(--muted) }
 </style>
 <main>
   <header><h1>Task board</h1><span class="updated">From TASKS.md · updated __UPDATED__</span></header>
@@ -143,7 +143,7 @@ rows.onclick = e => { const b = e.target.closest("button[data-a]");
 rows.onchange = e => e.target.matches("select[data-a]") && ask(e.target.closest(".acts"), `set ${e.target.closest("tr").dataset.for} ${e.target.value}`);
 document.getElementById("dc").onclick = () => { dt.select(); navigator.clipboard?.writeText(dt.value).catch(() => document.execCommand("copy")) };
 document.getElementById("dx").onclick = () => { dt.value = ""; dr.classList.remove("on") };
-rows.onkeydown = e => { if (e.target.matches("input")) return e.key === "Enter" ? go(e.target.closest(".acts")) : e.key === "Escape" && render();
+rows.onkeydown = e => { if (e.target.matches("input")) { if (e.key === "Enter") go(e.target.closest(".acts")); else if (e.key === "Escape") render(); return }
   if (e.target.matches("tr.row") && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggle(e.target.closest("tr.row")) } };
 render();
 </script>
