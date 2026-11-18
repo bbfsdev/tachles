@@ -115,7 +115,7 @@ function taskRow(t) {
       <td class="age ${ageC}">${t.age >= 0 ? t.age + "d" : ""}</td><td class="small">${t.last}</td>
       <td class="small">${t.size}</td><td class="small">${t.done}</td></tr>`;
     const det = open.has(t.id) ? `<tr class="detail" data-for="${t.id}"><td colspan="8">
-      <div class="acts"><select data-a="set" aria-label="Priority">${["P0","P1","P2","P3"].map(p => `<option${p === t.pri ? " selected" : ""}>${p}</option>`).join("")}</select><button data-a="archive">Archive</button><button data-a="hide">Hide</button>
+      <div class="acts"><select data-a="set" aria-label="Priority">${["P0","P1","P2","P3"].map(p => `<option${p === t.pri ? " selected" : ""}>${p}</option>`).join("")}</select><button data-a="archive">Archive</button><button data-a="hide">Hide</button><button data-a="re">Re:</button>
         <span class="ask" hidden><input placeholder="Reason (optional)" aria-label="Reason"><button data-a="go" aria-label="Send">✓</button><button data-a="no" aria-label="Cancel">✕</button></span></div>
       ${t.tldr ? `<h3>Summary</h3><div>${t.tldr}</div>` : ""}
       <h3>Latest updates</h3>${t.ups.length ? `<ul>${t.ups.map(u => `<li>${u}</li>`).join("")}</ul>` : "<div>None yet.</div>"}
@@ -133,7 +133,8 @@ const toggle = tr => { if (!tr) return; tr.dataset.area ? (flip(areas, tr.datase
 const dt = document.getElementById("dt"), dr = document.getElementById("draft");
 // An action asks for an optional reason, then goes to the home session as a "send to Claude" comment; if that fails, into the copyable prompt
 const CM = window.claude?.use?.("comments") ?? Promise.resolve(null), msg = document.getElementById("msg"), rows = document.getElementById("rows");
-const ask = (acts, cmd) => { acts.dataset.cmd = cmd; acts.querySelector(".ask").hidden = false; acts.querySelector("input").focus() };
+const ask = (acts, cmd) => { acts.dataset.cmd = cmd; acts.querySelector(".ask").hidden = false;
+  const i = acts.querySelector("input"); i.placeholder = cmd.startsWith("re ") ? "Message about this task" : "Reason (optional)"; i.focus() };
 async function go(acts) { const r = acts.querySelector("input").value.trim(), text = acts.dataset.cmd + (r ? ": " + r : "");
   try { const c = await CM; await c.sendToClaude({anchor: await c.anchorFor(acts), text}); msg.textContent = "✓ Sent: " + text }
   catch (e) { dt.value += text + "\n"; dr.classList.add("on"); msg.textContent = `Not sent (${e?.code || "unavailable"}): added to the prompt below` } render() }
