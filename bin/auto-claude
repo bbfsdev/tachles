@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # auto-claude — morning digest + task prep, no external side effects (rules: CLAUDE.md)
-# Usage: auto-claude init [home-session] | morning | watch | sweep | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | ack all|<n>... | status
+# Usage: auto-claude init [home-session] | morning | watch | sweep | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | ack all|<n>... | hide <id>... | status
 set -euo pipefail
 AC=~/auto-claude; O=~/.config/auto-claude/owner.env; cd "$AC"; [ -f $O ] || { mkdir -p ${O%/*}; cp owner.env.example $O; }; set -a; source $O; set +a   # exported: tools/watch.py reads ORG_DOMAINS, GMAIL, WATCH_*, WA_*, MAIL_ALLOW
 EV=state/events; CAND=state/candidates; [ -z "${SHADOW:-}" ] || { EV=state/shadow-events; CAND=state/shadow-candidates; }   # SHADOW=1: watch/sweep only log
@@ -10,7 +10,7 @@ run() {   # run <prompt> <session-id> [model]; on failure the error goes to the 
 closewin() {   # close the tmux window running the Claude session in $1 (tasks/<id>/session); resumable by its id
   local sid; sid=$(cat "$1" 2>/dev/null) && [ -n "$sid" ] || return 0
   tmux list-panes -a -F '#{pane_pid} #{window_id}' 2>/dev/null | while read -r p w; do
-    ps -o args= --ppid "$p" -p "$p" | grep -q -- "--resume $sid" && tmux kill-window -t "$w"; done; }
+    ps -o args= --ppid "$p" -p "$p" | grep -qE -- "--(resume|session-id) $sid" && tmux kill-window -t "$w"; done || true; }
 render() {   # TASKS.md = open tasks by priority then waiting-since; ARCHIVE.md = closed tasks, newest first
   { echo "| Pri | Task | Status | Size | Done when | Waiting since | Title | Session |"; echo "|---|---|---|---|---|---|---|---|"
     rows open | sort | cut -f2-; } > TASKS.md.$$ && mv TASKS.md.$$ TASKS.md
@@ -141,6 +141,10 @@ case "${1:-}" in
     f=state/unacked.md; shift; touch $f; [ "${1:-}" = all ] && set -- $(seq "$(wc -l < $f)")
     for n; do sed -n "${n}p" $f; done | sed "s/^/$(date +%F) /" >> state/acked.log
     for n in $(printf '%s\n' "$@" | sort -rn); do sed -i "${n}d" $f; done ;;
+  hide)   # hide <id>...: pending → status waiting + close its tmux window (the session stays resumable)
+    for i in "${@:2}"; do f=tasks/$i/task.md; [ -f "$f" ] || { echo "no task $i" >&2; continue; }
+      sed -i 's/^status: .*/status: waiting/' "$f"; echo "- $(TZ=$TZ_NAME date +'%m-%d %H:%M') owner: hidden" >> "$f"
+      closewin "tasks/$i/session"; done; render ;;
   status) render; cat TASKS.md; [ ! -s state/unacked.md ] || { echo; echo "Unacked:"; cat -n state/unacked.md; } ;;
   *) sed -n 3p "$0"; exit 1 ;;
 esac
