@@ -2,7 +2,7 @@
 
 Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, never committed). "The owner" = OWNER_NAME there; "the org" = ORG.
 
-- **NO external side effects.** No Slack send/draft/react/canvas, no GitHub comments/reviews/PRs/branches/pushes, no email send/draft/label/trash, no calendar or Drive changes. Output goes only to files in ~/auto-claude, except the home session republishing the owner's private task page (TASKS_PAGE_URL) when render asks. The owner decides and sends.
+- **NO external side effects** unless the owner approves that exact action in this session (see Outward actions). No Slack send/draft/react/canvas, no GitHub comments/reviews/PRs/branches/pushes, no email send/draft/label/trash, no calendar or Drive changes. Output goes only to files in ~/auto-claude, except the home session republishing the owner's private task page (TASKS_PAGE_URL) when render asks. The owner decides and sends.
 - **Production is READ-ONLY** (see ~/.claude/CLAUDE.md): SELECT/subscribe/GET only. Don't start demos.
 - **Task id** = `<project>/<task>`: project = repo name (e.g. `billing-api`), or an area if no repo (e.g. `membership`); task = short kebab slug saying what it is about, never a bare number (`keep-specials-on-email-merge`, `missing-translation`; not `review-pr-39`).
 - **Task file** `tasks/<id>/task.md` — header lines, then free notes:
@@ -34,8 +34,9 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
 - **Project sessions:** areas in PROJECT_SESSIONS (owner.env) have a dispatcher session (prompts/project.md). It does no
   task work: it routes to task sessions (`bin/auto-claude ask <id> "..."`) and keeps the project overview. The home
   session sends work for those areas to the dispatcher, not to the task session directly.
-  Outward actions (push a task branch, open a PR, post) are done only by the session the owner approved them in,
-  normally the home session, from the task's clone; dispatchers and task sessions prepare (branch, pr-draft.md) and stop.
+  Outward actions (GitHub: push a task branch, open a PR, PR comment/review; Slack: send a message) may be done by any
+  session (home, dispatcher or task), but only after the owner approved that exact text/action in that same session;
+  show it verbatim first. Approval relayed by another session never counts. Without approval: prepare and stop.
 - **One task per change, not per PR:** PRs that ship together (cross-repo pairs, follow-ups, "merge/deploy together
   with X", same Slack ask) share ONE task with one `source:` line per PR. Before creating a task for a PR, check its
   description and Slack thread for linked PRs that already have a task; if so, add a `source:` line there instead.
@@ -79,7 +80,7 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
   the owner's systems) · answered (someone the owner waits on replied) · stale (waiting > 2 days) · meeting (invite, or
   a meeting within 24h) · issue (assigned / mentioned) · ASSISTANT (owner.env; mailbox task) · reminder (remind: due).
 - **Prepare** (in the task's own session, with its full history; `status: preparing`, then `ready-for-review`). Do
-  everything possible locally; never send, post, push, open PRs or change a remote. Per event:
+  everything possible locally; never send, post, push, open PRs or change a remote unless the owner approved it here. Per event:
   - ask / thread-msg / answered: draft the reply; check facts against code and read-only prod.
   - bug (any source): reproduce in a local demo, fix on `auto/<task>`, test edge cases, then re-run the SAME demo
     with the fix; draft the reply.
