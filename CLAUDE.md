@@ -34,6 +34,8 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
 - **Project sessions:** areas in PROJECT_SESSIONS (owner.env) have a dispatcher session (prompts/project.md). It does no
   task work: it routes to task sessions (`bin/auto-claude ask <id> "..."`) and keeps the project overview. The home
   session sends work for those areas to the dispatcher, not to the task session directly.
+  Outward actions (push a task branch, open a PR, post) are done only by the session the owner approved them in,
+  normally the home session, from the task's clone; dispatchers and task sessions prepare (branch, pr-draft.md) and stop.
 - **One task per change, not per PR:** PRs that ship together (cross-repo pairs, follow-ups, "merge/deploy together
   with X", same Slack ask) share ONE task with one `source:` line per PR. Before creating a task for a PR, check its
   description and Slack thread for linked PRs that already have a task; if so, add a `source:` line there instead.
