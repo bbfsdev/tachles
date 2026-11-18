@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # auto-claude — morning digest + task prep, no external side effects (rules: CLAUDE.md)
-# Usage: auto-claude init [home-session] | morning | watch | sweep | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | ack all|<n>... | hide <id>... | status
+# Usage: auto-claude init [home-session] | morning | watch | sweep | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | ack all|<n>... | hide [--keep-demos] <id>... | status
 set -euo pipefail
 AC=~/auto-claude; O=~/.config/auto-claude/owner.env; cd "$AC"; [ -f $O ] || { mkdir -p ${O%/*}; cp owner.env.example $O; }; set -a; source $O; set +a   # exported: tools/watch.py reads ORG_DOMAINS, GMAIL, WATCH_*, WA_*, MAIL_ALLOW
 EV=state/events; CAND=state/candidates; [ -z "${SHADOW:-}" ] || { EV=state/shadow-events; CAND=state/shadow-candidates; }   # SHADOW=1: watch/sweep only log
@@ -141,10 +141,12 @@ case "${1:-}" in
     f=state/unacked.md; shift; touch $f; [ "${1:-}" = all ] && set -- $(seq "$(wc -l < $f)")
     for n; do sed -n "${n}p" $f; done | sed "s/^/$(date +%F) /" >> state/acked.log
     for n in $(printf '%s\n' "$@" | sort -rn); do sed -i "${n}d" $f; done ;;
-  hide)   # hide <id>...: pending → status waiting + close its tmux window (the session stays resumable)
+  hide)   # hide [--keep-demos] <id>...: pending → status waiting + close its tmux window (session stays resumable)
+    k=; [ "${2:-}" = --keep-demos ] && { k=1; shift; }   # and its demos: every tmux pane running in its clones
     for i in "${@:2}"; do f=tasks/$i/task.md; [ -f "$f" ] || { echo "no task $i" >&2; continue; }
       sed -i 's/^status: .*/status: waiting/' "$f"; echo "- $(TZ=$TZ_NAME date +'%m-%d %H:%M') owner: hidden" >> "$f"
-      closewin "tasks/$i/session"; done; render ;;
+      closewin "tasks/$i/session"; [ -n "$k" ] || tmux list-panes -a -F '#{pane_id} #{pane_current_path}' |
+        awk -v d="$AC/${i/\//-}" 'index($2, d) == 1 {print $1}' | xargs -r -n1 tmux kill-pane -t; done; render ;;
   status) render; cat TASKS.md; [ ! -s state/unacked.md ] || { echo; echo "Unacked:"; cat -n state/unacked.md; } ;;
   *) sed -n 3p "$0"; exit 1 ;;
 esac
