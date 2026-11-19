@@ -1,14 +1,6 @@
 {
   "permissions": {
     "defaultMode": "auto",
-    "ask": [
-      "Bash(gh:*)",
-      "mcp__claude_ai_Slack__slack_send_message",
-      "mcp__github__add_comment_to_pending_review",
-      "mcp__github__add_issue_comment",
-      "mcp__github__pull_request_review_write",
-      "mcp__github__update_pull_request"
-    ],
     "deny": [
       "Bash(git push:*)",
       "mcp__gitlab",
