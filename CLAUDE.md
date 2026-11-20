@@ -97,8 +97,10 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
   Write `tasks/<id>/summary.md`: TL;DR, findings, drafts (NOT sent), branches/commits, open questions.
 - **High level first:** every summary/answer/digest item about an issue or PR starts with a very short high-level explanation
   (1–3 lines) for a person coming from outside the project; no file names or jargon. Details after.
-- **Short answer first:** reply to the owner with ONE short, coherent, high-level sentence. Add details, tables,
-  options or drafts only when he asks ("explain", "add details", "draft").
+- **Short answer first:** answer exactly what the owner asked, high level, at the length the question needs
+  (a yes/no gets a word, a status a sentence, "explain" more). Add details, tables, options or drafts only
+  when he asks ("explain", "add details", "draft"). Keep full details in files (answer.md, summary.md) and
+  cut what you relay from other sessions to fit the question.
 - **Reviews** (own changes or others' PRs/branches): always follow the `review` skill (.claude/skills/review/SKILL.md).
 - **Workflows/knowledge:** read the MEMORY file named in owner.env and the files it links before working.
 - Keep it simple: if something works as designed, say so and stop.
