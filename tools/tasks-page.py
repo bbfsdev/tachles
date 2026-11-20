@@ -27,8 +27,11 @@ for r in rows:
     tldr = " ".join(open(sm).read().split("\n\n")[1].split())[:600] if os.path.exists(sm) and "\n\n" in open(sm).read() else ""
     tasks.append(dict(pri=pri, id=tid, st=st, status=md(status), size=md(size), done=md(done), since=since, title=md(title),
                       last=ups[-1][:11] if ups else "", ups=[md(u) for u in ups[-3:]], tldr=md(tldr)))
+arch = [cells(l) for l in open(os.path.join(AC, "ARCHIVE.md")) if l.startswith("|")][2:]
+arch = sorted((dict(closed=c[0], reason=md(c[1][:140]), id=re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", c[2]), title=md(c[3]))
+               for c in arch if len(c) > 3), key=lambda a: a["closed"] or "0", reverse=True)
 page = open(os.path.join(AC, "tools", "tasks-page.html")).read()
-page = page.replace("__DATA__", json.dumps(tasks, ensure_ascii=False).replace("</", "<\\/")).replace("__TITLE__", os.environ.get("TASKS_PAGE_TITLE", "Task Board")).replace("__AREAS__", json.dumps([a.split("=", 1) for a in os.environ.get("TASKS_AREAS", "").split(";") if "=" in a]))
+page = page.replace("__DATA__", json.dumps(tasks, ensure_ascii=False).replace("</", "<\\/")).replace("__ARCH__", json.dumps(arch, ensure_ascii=False).replace("</", "<\\/")).replace("__TITLE__", os.environ.get("TASKS_PAGE_TITLE", "Task Board")).replace("__AREAS__", json.dumps([a.split("=", 1) for a in os.environ.get("TASKS_AREAS", "").split(";") if "=" in a]))
 HASH = OUT + ".sha"   # content hash: TASKS.md is rewritten (new mtime) on every render, so compare content, not time
 h = hashlib.sha256(page.encode()).hexdigest()
 if os.path.exists(OUT) and os.path.exists(HASH) and open(HASH).read() == h: print("same"); sys.exit()
