@@ -73,7 +73,7 @@ tr.area td { background: var(--bg); cursor: pointer; font-size: .9rem }
   <div id="draft"><textarea id="dt" aria-label="Prompt for the home session"></textarea><button id="dc">Copy</button><button id="dx">Clear</button></div><div id="msg" role="status"></div>
 </main>
 <script>
-const TASKS = __DATA__;
+const TASKS = __DATA__, ARCH = __ARCH__;
 const today = new Date(new Date().toISOString().slice(0, 10));
 TASKS.forEach((t, i) => {
   t.i = i; t.project = t.id.split("/")[0];
@@ -103,6 +103,9 @@ function render() {
     .map(([a, g]) => `<tr class="row area" data-area="${a}" tabindex="0" aria-expanded="${!!on(a)}"><td colspan="8">${on(a) ? "▾" : "▸"} <b>${a}</b> · ${g.length} tasks · top ${g.map(t => t.pri).sort()[0]}
       · ${g.filter(t => t.st === "ready-for-review").length} ready · oldest ${Math.max(...g.map(t => t.age))}d</td></tr>` + (on(a) ? g.map(taskRow).join("") : "")).join("")
     || '<tr><td colspan="8" class="empty">No tasks match these filters.</td></tr>';
+  const as = ARCH.filter(a => words.every(w => strip(a.id + " " + a.title + " " + a.reason).toLowerCase().includes(w))), ao = q || areas.has("Archived");
+  if (as.length) document.getElementById("rows").insertAdjacentHTML("beforeend", `<tr class="row area" data-area="Archived" tabindex="0" aria-expanded="${!!ao}"><td colspan="8">${ao ? "▾" : "▸"} <b>Archived</b> · ${as.length} closed tasks</td></tr>` +
+    (ao ? as.map(a => `<tr><td class="small">${a.closed}</td><td><span class="slug">${a.id.replace("/", "/<wbr>")}</span></td><td colspan="4"><span class="title">${a.title}</span></td><td colspan="2" class="small">${a.reason}</td></tr>`).join("") : ""));
   document.getElementById("count").textContent = `${ts.length} of ${TASKS.length} tasks`;
   document.querySelectorAll(".bar button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.p === pri)));
   document.querySelectorAll("th").forEach(h => h.setAttribute("aria-sort", h.dataset.k === sortK ? (sortDir > 0 ? "ascending" : "descending") : "none"));
