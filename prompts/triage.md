@@ -8,7 +8,7 @@ it with the existing tasks; do NOT prepare anything here (the task's session doe
    - existing (open task): append `- MM-DD HH:MM <who>: <what> (<link>)` under `## Updates`; if it answers the person the
      owner waited on, set `status: new`. A blocker event updates EVERY open task with that `blocked-by:` (one line each;
      OUT names the main one). An Updates line that doesn't change the task's status (FYI, cc'd, news) → also append to
-     state/unacked.md as `- MM-DD HH:MM <who>: <what> (<link>) → <task id>` (skip if that link is already there).
+     state/updates.md as `- MM-DD HH:MM <who>: <what> (<link>) → <task id>` (skip if that link is already there).
    - reopened (closed task): set `status: new`, turn its `closed:` line into an Updates line `- <date> reopened: <why>`,
      then add the event's Updates line.
    - new: create tasks/<project>/<task>/task.md (CLAUDE.md format, `source:` = the event link). You become this task's
