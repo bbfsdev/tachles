@@ -140,7 +140,7 @@ case "${1:-}" in
   ask)   # ask <id> "<question>": task-specific work runs in the task's own session (new one if none)
     d=tasks/$2; [ -f "$d/task.md" ] || { echo "no $d/task.md" >&2; exit 1; }
     exec 7>"$d/.lock"; flock 7; s=$(cat "$d/session" 2>/dev/null) && export RESUME=resume || { s=$(uuidgen); echo "$s" > "$d/session"; }
-    run "Task $2 (read $d/task.md, rules in CLAUDE.md). $OWNER_NAME asks: $3 Write the answer to $d/answer.md and add one ## Updates line." "$s"; render ;;
+    run "Task $2 (read $d/task.md, rules in CLAUDE.md). $OWNER_NAME asks: $3 Write the full answer to $d/answer.md, starting with a one-line TL;DR that answers the question, and add one ## Updates line." "$s"; render ;;
   ack)   # ack all | ack <group slug>... | ack <n>...: move items from state/updates.md to state/acked.log
     f=state/updates.md; shift; touch $f state/update-groups.tsv; [ "${1:-}" = all ] && set -- $(seq "$(wc -l < $f)")
     set -- $(for a; do if [[ $a = *[!0-9]* ]]; then awk -F'\t' -v s="$a" '$1 == s {print $2}' state/update-groups.tsv |
