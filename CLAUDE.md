@@ -52,7 +52,7 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
   (permalink / `wa:<chat> <time>`). Anyone else on WhatsApp counts only if the message is explicitly the org's dev work
   (names an org repo, PR, system or dev task). Personal chats/chit-chat: skip, don't list or count.
 - **ACK-only groups** (WA_ACK_GROUPS in owner.env): keep scanning, items can concern the owner, but most are
-  ACK-only. Default: an FYI line in state/unacked.md, not a task. Create a task only if the owner is mentioned or
+  ACK-only. Default: an FYI line in state/updates.md, not a task. Create a task only if the owner is mentioned or
   replied to, he answered there himself, or it names his projects (PROJECTS in owner.env).
 - **Grouping = channels:** a Slack channel or WhatsApp group is a semantic scope — map it to its project
   (e.g. #<project>-dev → <project>) and keep one thread = one task. A DM or 1:1 WhatsApp
@@ -60,16 +60,17 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
 - **Order:** when a requester lists items (any source), set header `order: N` in each task.md — it beats age and
   sorts TASKS.md. Updates for a `merged-into` stub go to the target task, never to the closed stub.
 - **Links:** `source:` is the direct URL (PR / issue / Slack permalink); `summary.md` line 2 repeats it.
-- **Ack:** state/unacked.md lists news the owner hasn't seen yet (FYI, cc'd threads, status-neutral updates); each digest
-  shows it first. The owner acks by number or "all"; the home session runs `bin/auto-claude ack <n>...|all`.
+- **Updates:** state/updates.md lists news the owner hasn't seen yet (FYI, cc'd threads, status-neutral updates); each digest
+  shows it first, by group slug. The owner acks by slug or "all"; the home session runs `bin/auto-claude ack <slug>...|all`.
 - **Test databases:** never run tests or migrations against an existing DB (they migrate the configured DB).
   Create a dedicated local DB `<name>_auto_<task>` and point the test env at it; drop it when done.
 - **Check for existing fixes first:** before drafting a fix, search open PRs and recent remote branches
   for the same files or failure; if one exists, point to it instead of duplicating.
 - **Clones:** `~/auto-claude/<repo>-<task>` over HTTPS (no SSH key), local branch `auto/<task>`. Commit OK, never push.
   When the task is closed, delete its clone, but only if it has no unpushed commits or changes (else keep it and say so).
-  Also close its tmux window (the Claude session from `tasks/<id>/session` and its panes), but only when idle
-  (no running process besides an idle shell or Claude at its prompt); the session id stays, so it can be resumed.
+  Also close its session: `bin/auto-claude close <id>` (from the task's own session: `CLOSE_DELAY=60 bin/auto-claude close <id>`
+  as its last step). It closes the tmux window (session id kept, resumable) and lists the claude.ai link in updates:
+  archiving a Remote Control session can't be scripted, the owner archives it there and acks.
 - **One tmux window per task:** never open a new tmux window for a demo, server or shell. Split your own window and
   keep Claude on the left, extra panes stacked on the right:
   `tmux split-window -d -t "$TMUX_PANE" -c <dir> '<cmd>' && tmux select-layout -t "$TMUX_PANE" main-vertical`
