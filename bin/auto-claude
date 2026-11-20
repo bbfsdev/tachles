@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 # auto-claude — morning digest + task prep, no external side effects (rules: CLAUDE.md)
-# Usage: auto-claude init [home-session] | morning | watch | sweep | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | ack all|<n>... | hide [--keep-demos] <id>... | status
+# Usage: auto-claude init [home-session] | morning | watch | sweep | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | ack all|<n>... | close <id>... | hide [--keep-demos] <id>... | status
 set -euo pipefail
 AC=~/auto-claude; O=~/.config/auto-claude/owner.env; cd "$AC"; [ -f $O ] || { mkdir -p ${O%/*}; cp owner.env.example $O; }; set -a; source $O; set +a   # exported: tools/watch.py reads ORG_DOMAINS, GMAIL, WATCH_*, WA_*, MAIL_ALLOW
 EV=state/events; CAND=state/candidates; [ -z "${SHADOW:-}" ] || { EV=state/shadow-events; CAND=state/shadow-candidates; }   # SHADOW=1: watch/sweep only log
 set +eu; source ~/.gvm/environments/default 2>/dev/null; set -eu   # gvm's default Go; its env isn't -u safe
 run() {   # run <prompt> <session-id> [model]; on failure the error goes to the journal
   local o; o=$(claude -p "$1" --${RESUME:-session-id} "$2" --permission-mode auto --output-format json ${3:+--model "$3"} 2>&1) || { echo "claude failed: ${o:0:400}" >&2; return 1; }; }
-closewin() {   # close the tmux window running the Claude session in $1 (tasks/<id>/session); resumable by its id
-  local sid; sid=$(cat "$1" 2>/dev/null) && [ -n "$sid" ] || return 0
+closewin() {   # close the tmux window running the Claude session in $1 (tasks/<id>/session); resumable by its id.
+  # Its Remote Control twin on claude.ai can't be archived by a script (undocumented): its link goes to updates.
+  local sid r; sid=$(cat "$1" 2>/dev/null) && [ -n "$sid" ] || return 0
+  r=$(grep -ho '"bridgeSessionId":"cse_[A-Za-z0-9]*' ~/.claude/projects/*/"$sid".jsonl 2>/dev/null | tail -1) || true
+  [ -z "$r" ] || echo "${1%/session}: closed, archive on claude.ai: https://claude.ai/code/session_${r##*cse_}" >> state/updates.md
   tmux list-panes -a -F '#{pane_pid} #{window_id}' 2>/dev/null | while read -r p w; do
-    ps -o args= --ppid "$p" -p "$p" | grep -qE -- "--(resume|session-id) $sid" && tmux kill-window -t "$w"; done || true; }
+    ps -o args= --ppid "$p" -p "$p" | grep -qE -- "--(resume|session-id) $sid" &&   # its own session: after its last reply
+      tmux run-shell -b "sleep ${CLOSE_DELAY:-0}; tmux kill-window -t $w"; done || true; }
 render() {   # TASKS.md = open tasks by priority then waiting-since; ARCHIVE.md = closed tasks, newest first
   { echo "| Pri | Task | Status | Size | Done when | Waiting since | Title | Session |"; echo "|---|---|---|---|---|---|---|---|"
     rows open | sort | cut -f2-; } > TASKS.md.$$ && mv TASKS.md.$$ TASKS.md
@@ -137,16 +141,20 @@ case "${1:-}" in
     d=tasks/$2; [ -f "$d/task.md" ] || { echo "no $d/task.md" >&2; exit 1; }
     exec 7>"$d/.lock"; flock 7; s=$(cat "$d/session" 2>/dev/null) && export RESUME=resume || { s=$(uuidgen); echo "$s" > "$d/session"; }
     run "Task $2 (read $d/task.md, rules in CLAUDE.md). $OWNER_NAME asks: $3 Write the answer to $d/answer.md and add one ## Updates line." "$s"; render ;;
-  ack)   # ack all | ack <n>...: move items (numbered as in `status`) from state/unacked.md to state/acked.log
-    f=state/unacked.md; shift; touch $f; [ "${1:-}" = all ] && set -- $(seq "$(wc -l < $f)")
+  ack)   # ack all | ack <group slug>... | ack <n>...: move items from state/updates.md to state/acked.log
+    f=state/updates.md; shift; touch $f state/update-groups.tsv; [ "${1:-}" = all ] && set -- $(seq "$(wc -l < $f)")
+    set -- $(for a; do if [[ $a = *[!0-9]* ]]; then awk -F'\t' -v s="$a" '$1 == s {print $2}' state/update-groups.tsv |
+      grep -nxFf - $f | cut -d: -f1; else echo "$a"; fi; done | sort -u)
     for n; do sed -n "${n}p" $f; done | sed "s/^/$(date +%F) /" >> state/acked.log
     for n in $(printf '%s\n' "$@" | sort -rn); do sed -i "${n}d" $f; done ;;
+  close)   # close <id>...: after task.md is closed: close its session window (from inside it: CLOSE_DELAY=60) + queue its claude.ai link
+    for i in "${@:2}"; do closewin "tasks/$i/session"; done; render ;;
   hide)   # hide [--keep-demos] <id>...: pending → status waiting + close its tmux window (session stays resumable)
     k=; [ "${2:-}" = --keep-demos ] && { k=1; shift; }   # and its demos: every tmux pane running in its clones
     for i in "${@:2}"; do f=tasks/$i/task.md; [ -f "$f" ] || { echo "no task $i" >&2; continue; }
       sed -i 's/^status: .*/status: waiting/' "$f"; echo "- $(TZ=$TZ_NAME date +'%m-%d %H:%M') owner: hidden" >> "$f"
       closewin "tasks/$i/session"; [ -n "$k" ] || tmux list-panes -a -F '#{pane_id} #{pane_current_path}' |
         awk -v d="$AC/${i/\//-}" 'index($2, d) == 1 {print $1}' | xargs -r -n1 tmux kill-pane -t; done; render ;;
-  status) render; cat TASKS.md; [ ! -s state/unacked.md ] || { echo; echo "Unacked:"; cat -n state/unacked.md; } ;;
+  status) render; cat TASKS.md; [ ! -s state/updates.md ] || { echo; echo "Updates:"; cat -n state/updates.md; } ;;
   *) sed -n 3p "$0"; exit 1 ;;
 esac
