@@ -66,7 +66,7 @@ case "${1:-}" in
   publisher)   # (re)start the small Publisher session that republishes the pages (interactive: only it has the Artifact tool)
     tmux kill-window -t "${PUBLISH_SESSION:-Publisher}" 2>/dev/null || true
     tmux new-window -d -n "${PUBLISH_SESSION:-Publisher}" -c "$AC" "claude --session-id $(uuidgen) -n ${PUBLISH_SESSION:-Publisher} --model haiku \
-      --permission-mode auto --allowedTools Artifact --strict-mcp-config --setting-sources '' \"\$(cat $AC/prompts/publisher.md)\"" ;;
+      --permission-mode auto --allowedTools Artifact --strict-mcp-config --setting-sources '' --settings '{\"remoteControlAtStartup\":false}' \"\$(cat $AC/prompts/publisher.md)\"" ;;
   morning)
     "$0" publisher   # fresh Publisher each day: its context stays small
     d=$(date +%F); sid=$(uuidgen); n=$HOME_SESSION; [ "${NOTIFY:-1}" = 0 ] && n=none
