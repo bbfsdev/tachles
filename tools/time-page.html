@@ -33,6 +33,8 @@ section.card { background: var(--surface); border: 1px solid var(--line); border
 .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: .85rem }
 .legend button { font: inherit; background: none; border: 0; color: var(--fg); cursor: pointer; padding: 2px 0; display: inline-flex; gap: 6px; align-items: center }
 .legend button[aria-pressed="false"] { opacity: .4 }
+.key { list-style: none; padding: 0; margin: 8px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 4px 16px; font-size: .82rem; color: var(--muted) }
+.key b { color: var(--fg); font-weight: 700; margin-right: 4px } svg text.in { fill: var(--surface); font-weight: 600; font-size: 10px }
 .sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block }
 table { border-collapse: collapse; width: 100%; font-size: .9rem }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top }
@@ -61,7 +63,10 @@ tr.t { cursor: pointer } tr.n td { color: var(--muted); font-size: .82rem; backg
 const D = __DATA__;
 const AREAS = ["Home","Billing","Archive","Privacy","Video","Logins","Captions","Other"];
 const col = a => `var(--a-${(AREAS.includes(a) ? a : "Other").toLowerCase()})`;
-const WD = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+const WD = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];   // data weekday: Mon=0 .. Sun=6
+const DESC = { Home: "Home session: triage, digest, routing, auto-claude itself", Billing: "Billing: payments, pricing, coupons, membership",
+  Archive: "Media archive: search, feed, SEO", Privacy: "Cookies, consents, privacy policy", Video: "Video rooms",
+  Logins: "Logins and users", Captions: "Captions broadcast", Other: "Other repos and sessions" };
 const st = { on: new Set(AREAS), per: "week" };
 try { Object.assign(st, JSON.parse(localStorage.getItem("hh") || "{}"), { on: new Set(JSON.parse(localStorage.getItem("hh-on") || "null") || AREAS) }) } catch (e) {}
 const save = () => { try { localStorage.setItem("hh", JSON.stringify({ per: st.per })); localStorage.setItem("hh-on", JSON.stringify([...st.on])) } catch (e) {} };
@@ -75,16 +80,18 @@ function bars(el, rows, keys, lab) {   // rows: [key, area, hours]
   const by = {}; rows.filter(r => st.on.has(r[1])).forEach(([k, a, h]) => ((by[k] ??= {})[a] = (by[k][a] || 0) + h));
   const tot = keys.map(k => Object.values(by[k] || {}).reduce((s, x) => s + x, 0)), max = Math.max(1, ...tot);
   const step = max > 12 ? 5 : max > 5 ? 2 : 1, top = Math.ceil(max / step) * step;
-  const W = Math.max(560, keys.length * 26 + 40), H = 190, x0 = 30, ch = H - 34, bw = (W - x0 - 6) / keys.length;
+  const W = Math.max(700, keys.length * 64 + 40), H = 190, x0 = 30, ch = H - 34, bw = (W - x0 - 6) / keys.length;
   let s = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="hours chart">`;
   for (let v = 0; v <= top; v += step) { const y = 8 + ch - v / top * ch;
     s += `<line x1="${x0}" x2="${W}" y1="${y}" y2="${y}" stroke="var(--line)" fill="none"/><text x="${x0 - 6}" y="${y + 4}" text-anchor="end">${v}h</text>` }
   keys.forEach((k, i) => { let y = 8 + ch; const x = x0 + i * bw + 3;
     AREAS.forEach(a => { const h = by[k]?.[a]; if (!h) return; const hh = h / top * ch; y -= hh;
-      s += `<rect x="${x}" y="${y}" width="${bw - 6}" height="${hh}" fill="${col(a)}"><title>${lab(k)} · ${a}: ${fmt(h)} h</title></rect>` });
+      s += `<rect x="${x}" y="${y}" width="${bw - 6}" height="${hh}" fill="${col(a)}"><title>${lab(k)} · ${a}: ${fmt(h)} h</title></rect>`;
+      if (hh >= 13 && a.length * 6 <= bw - 8) s += `<text class="in" x="${x + (bw - 6) / 2}" y="${y + hh / 2 + 4}" text-anchor="middle">${a}</text>` });
     if (tot[i]) s += `<text x="${x + (bw - 6) / 2}" y="${y - 3}" text-anchor="middle">${fmt(tot[i])}</text>`;
     if (keys.length < 20 || i % 2 === 0 || i === keys.length - 1) s += `<text x="${x + (bw - 6) / 2}" y="${H - 8}" text-anchor="middle">${lab(k)}</text>` });
-  el.innerHTML = s + "</svg>";
+  const used = AREAS.filter(a => keys.some(k => by[k]?.[a]));
+  el.innerHTML = s + "</svg>" + `<ul class="key">${used.map(a => `<li><span class="sw" style="background:${col(a)}"></span><b>${a}</b> ${DESC[a]}</li>`).join("")}</ul>`;
 }
 
 function render() {
@@ -104,7 +111,7 @@ function render() {
   bars(document.getElementById("weeks"), g.week, wks, k => label(k));
   const hm = {}; g.hour.forEach(([w, h, v]) => hm[w + "-" + h] = v); const mx = Math.max(.01, ...Object.values(hm));
   let s = "<span></span>" + [...Array(24)].map((_, h) => `<span>${h % 3 ? "" : h}</span>`).join("");
-  WD.forEach((n, w) => { s += `<span>${n}</span>` + [...Array(24)].map((_, h) => { const v = hm[w + "-" + h] || 0;
+  WD.forEach((n, i) => { const w = (i + 6) % 7; s += `<span>${n}</span>` + [...Array(24)].map((_, h) => { const v = hm[w + "-" + h] || 0;
     return `<div title="${n} ${h}:00 · ${fmt(v)} h" style="background:${v ? `color-mix(in srgb, var(--accent) ${15 + 85 * v / mx}%, var(--surface))` : "var(--chip)"}"></div>` }).join("") });
   document.getElementById("heat").innerHTML = s;
   const from = { day: today, week: wk, month: today.slice(0, 7) + "-01", all: "0" }[st.per];
