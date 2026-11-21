@@ -62,6 +62,9 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
 - **Order:** when a requester lists items (any source), set header `order: N` in each task.md — it beats age and
   sorts TASKS.md. Updates for a `merged-into` stub go to the target task, never to the closed stub.
 - **Links:** `source:` is the direct URL (PR / issue / Slack permalink); `summary.md` line 2 repeats it.
+- **Pages:** the task board (TASKS_PAGE_URL) and the hours page (TIME_PAGE_URL, tools/timelog.py every 15 min, no AI) are
+  republished by the small Publisher session (PUBLISH_SESSION; `bin/auto-claude publisher` (re)starts it, `morning` does
+  daily). Only interactive sessions have the Artifact tool. The home session handles a republish request only if Publisher is down.
 - **Updates:** state/updates.md lists news the owner hasn't seen yet (FYI, cc'd threads, status-neutral updates); each digest
   shows it first, by group slug. The owner acks by slug or "all"; the home session runs `bin/auto-claude ack <slug>...|all`.
 - **Test databases:** never run tests or migrations against an existing DB (they migrate the configured DB).
