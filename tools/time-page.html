@@ -24,7 +24,6 @@ h1 { font-size: 1.35rem; margin: 0 } h2 { font-size: 1rem; margin: 0 0 8px; text
 .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
 .bar button { font: inherit; font-size: .85rem; padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--fg); cursor: pointer }
 .bar button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg) }
-.bar button small { opacity: .75; margin-left: 4px }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px }
 .tile { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px }
@@ -46,9 +45,8 @@ tr.t { cursor: pointer } tr.n td { color: var(--muted); font-size: .82rem; backg
 <main>
   <header><h1>Hours</h1><span class="muted" id="upd"></span></header>
   <div>
-    <div class="bar" id="gaps" role="group" aria-label="Idle cutoff"></div>
-    <p class="muted" style="margin:6px 0 0">Your own time in all Claude sessions since <span id="since"></span>. Prompts and the replies you read
-      count as one working stretch while they are less than the chosen number of minutes apart.</p>
+    <p class="muted" style="margin:0">Your own time in all Claude sessions since <span id="since"></span>. Prompts and the replies you read
+      count as one working stretch while they are less than <span id="gap"></span> minutes apart.</p>
   </div>
   <div class="tiles" id="tiles"></div>
   <div class="legend" id="legend"></div>
@@ -64,9 +62,9 @@ const D = __DATA__;
 const AREAS = ["Home","Billing","Archive","Privacy","Video","Logins","Captions","Other"];
 const col = a => `var(--a-${(AREAS.includes(a) ? a : "Other").toLowerCase()})`;
 const WD = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
-const st = { gap: "10", on: new Set(AREAS), per: "week" };
+const st = { on: new Set(AREAS), per: "week" };
 try { Object.assign(st, JSON.parse(localStorage.getItem("hh") || "{}"), { on: new Set(JSON.parse(localStorage.getItem("hh-on") || "null") || AREAS) }) } catch (e) {}
-const save = () => { try { localStorage.setItem("hh", JSON.stringify({ gap: st.gap, per: st.per })); localStorage.setItem("hh-on", JSON.stringify([...st.on])) } catch (e) {} };
+const save = () => { try { localStorage.setItem("hh", JSON.stringify({ per: st.per })); localStorage.setItem("hh-on", JSON.stringify([...st.on])) } catch (e) {} };
 const fmt = h => h >= 10 ? h.toFixed(0) : h.toFixed(1);
 const iso = d => d.toISOString().slice(0, 10);
 const label = s => new Date(s + "T12:00").toLocaleDateString("en-US", { month: "short", day: "numeric" });
@@ -90,11 +88,9 @@ function bars(el, rows, keys, lab) {   // rows: [key, area, hours]
 }
 
 function render() {
-  const g = D.gaps[st.gap];
+  const g = D; document.getElementById("gap").textContent = D.gap;
   document.getElementById("since").textContent = label(D.since);
   document.getElementById("upd").textContent = "Updated " + D.updated;
-  document.getElementById("gaps").innerHTML = '<span class="muted">Idle cutoff:</span>' + Object.entries(D.gaps).map(([k, v]) =>
-    `<button aria-pressed="${k === st.gap}" data-gap="${k}">${k} min<small>${fmt(v.total)} h</small></button>`).join("");
   document.getElementById("legend").innerHTML = AREAS.map(a => `<button aria-pressed="${st.on.has(a)}" data-area="${a}"><span class="sw" style="background:${col(a)}"></span>${a}</button>`).join("");
   const day = g.day.filter(r => st.on.has(r[1])), sum = f => day.filter(f).reduce((s, r) => s + r[2], 0);
   const wk = wkStart(today), lw = iso(new Date(new Date(wk + "T12:00") - 7 * 864e5));
@@ -121,11 +117,10 @@ function render() {
 }
 document.addEventListener("click", e => {
   const b = e.target.closest("button, tr.t"); if (!b) return;
-  if (b.dataset.gap) st.gap = b.dataset.gap;
-  else if (b.dataset.per) st.per = b.dataset.per;
+  if (b.dataset.per) st.per = b.dataset.per;
   else if (b.dataset.area) st.on.has(b.dataset.area) ? st.on.delete(b.dataset.area) : st.on.add(b.dataset.area);
   else if (b.dataset.t) { const n = b.nextElementSibling; if (n?.classList.contains("n")) return n.remove();
-    const notes = D.gaps[st.gap].notes[b.dataset.t] || [];
+    const notes = D.notes[b.dataset.t] || [];
     b.insertAdjacentHTML("afterend", `<tr class="n"><td colspan="3">${notes.map(x => x.replace(/[<>&]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[c])).join("<br>") || "No prompts recorded."}</td></tr>`); return }
   save(); render();
 });
