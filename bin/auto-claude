@@ -42,7 +42,7 @@ rows() {   # rows open|closed: one sortable line per task
       t=$(g title); l=$(g live)
       for s in $(sed -n 's/^source: \(http[^ ]*\).*/\1/p' "$f"); do   # link every source: its #N in the title, else append
         n="#${s##*/}"; [[ $s =~ /(pull|issues)/[0-9]+$ && $t == *"$n"* ]] && t=${t/"$n"/[$n]($s)} || t="$t ([link]($s))"; done
-      r=$(cat "$d/session" 2>/dev/null || true); r=${r:+\`cd ~/auto-claude && claude --resume $r\`}
+      r=$(cat "$d/session" 2>/dev/null || true); r=${r:+\`cd ~/auto-claude && claude --resume $r --permission-mode auto\`}
       if [ $k = open ]; then o=$(g order); printf '%s %02d %s\t| %s | [%s](%s/) | %s | %s | %s | %s | %s | %s |\n' "$(g pri)" "${o:-99}" "$(g since)" "$(g pri)${o:+ #$o}" \
         "${d#tasks/}" "$d" "$(g status)${l:+ · $l}" "$(g size)" "$(g done-when)" "$(g since)" "$t" "$r"
       else printf '%s\t| %s | %s | [%s](%s/) | %s | %s | %s |\n' "$c" "${c%% *}" "${c#* }" "${d#tasks/}" "$d" "$t" "$(g size)" "$r"; fi
@@ -68,7 +68,7 @@ case "${1:-}" in
     run "$(cat prompts/digest.md) Today is $d. Do steps 1-2 only." "$sid"
     NOTIFY_SESSION=$n triage_all
     RESUME=resume run "Triage is done (tasks updated). Now do step 3: write digest/$d.md." "$sid"
-    echo -e "\n_Session: \`claude --resume $sid\`_" >> "digest/$d.md"; render
+    echo -e "\n_Session: \`claude --resume $sid --permission-mode auto\`_" >> "digest/$d.md"; render
     [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude [$(TZ=$TZ_NAME date +'%F %H:%M')]: $AC/digest/$d.md and TASKS.md are ready — show $OWNER_NAME the top items and push-notify them.' Do nothing else." "$(uuidgen)"; work_queue; render ;;
   watch)   # every 3 min 07-23, no AI: rules route new items → state/events (pass) / state/candidates (unsure); then react
     exec 9>state/lock.inbox; flock -n 9 || exit 0
