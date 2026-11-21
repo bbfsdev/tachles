@@ -2,14 +2,14 @@
 """Owner's working time from Claude Code session logs (no AI). Activity points = the owner's own prompts and the end
 of Claude's reply to each (he reads it then), across ALL sessions of this account. Points closer than GAP minutes,
 in any session, are one working stretch; the stretch's minutes go to the session of the later point.
-Writes state/timelog.json (per gap 5..10 min) and state/time.html (dashboard). Usage: timelog.py [--since YYYY-MM-DD]"""
+Writes state/timelog.json and state/time.html (dashboard). Usage: timelog.py [--since YYYY-MM-DD]"""
 import glob, json, os, re, sys
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 AC = os.path.expanduser("~/auto-claude"); TZ = timezone(timedelta(hours=2))   # local time
 SINCE = sys.argv[sys.argv.index("--since") + 1] if "--since" in sys.argv else "2026-11-01"
-GAPS = range(5, 11)
+GAP = 10   # idle cutoff, minutes (owner, Nov 21: 10)
 SKIP = re.compile(r"^(<task-notification|<local-command|<system-reminder|This session is being continued|\[mailbox\]"
                   r"|\[Cross-session|\[Your previous respons|Stop hook feedback)")
 
@@ -75,8 +75,8 @@ def agg(gap):
             "task": [[t, a, d, r(v)] for (t, a, d), v in task.items()], "hour": [[wd, h, r(v)] for (wd, h), v in hour.items()],
             "notes": notes, "total": r(sum(area.values()))}
 
-data = {"since": SINCE, "updated": datetime.now(TZ).strftime("%b %d, %H:%M"), "gaps": {g: agg(g) for g in GAPS}}
+data = {"since": SINCE, "gap": GAP, "updated": datetime.now(TZ).strftime("%b %d, %H:%M"), **agg(GAP)}
 json.dump(data, open(f"{AC}/state/timelog.json", "w"))
 tpl = open(f"{AC}/tools/time-page.html").read()
 open(f"{AC}/state/time.html", "w").write(tpl.replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")))
-print(" ".join(f"{g}m={d['total']}h" for g, d in data["gaps"].items()))
+print(f"{data['total']}h")
