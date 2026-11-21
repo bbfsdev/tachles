@@ -22,7 +22,7 @@ render() {   # TASKS.md = open tasks by priority then waiting-since; ARCHIVE.md 
     rows closed | sort -r | cut -f2-; } > ARCHIVE.md.$$ && mv ARCHIVE.md.$$ ARCHIVE.md
   [ -z "${TASKS_PAGE_URL:-}" ] || { exec 8>state/lock.page; flock -n 8 || return 0   # web view of TASKS.md (private page)
     [ "$(TASKS_PAGE_TITLE=${TASKS_PAGE_TITLE:-} TASKS_AREAS=${TASKS_AREAS:-} python3 -I tools/tasks-page.py)" = changed ] || return 0
-    run "Use SendMessage to '$HOME_SESSION': 'auto-claude page: republish $AC/state/tasks.html to $TASKS_PAGE_URL (Artifact tool, url param).' Do nothing else." \
+    run "Use SendMessage to '${PUBLISH_SESSION:-$HOME_SESSION}': 'auto-claude page: republish $AC/state/tasks.html to $TASKS_PAGE_URL (Artifact tool, url param).' Do nothing else." \
       "$(uuidgen)" haiku || rm -f state/tasks.html.sha; }   # failed: retry on the next render
 }
 triage_all() {   # each new event → its own triage session (serial: no duplicate tasks); results queue in state/queue
@@ -63,7 +63,12 @@ case "${1:-}" in
     unit auto-claude-refresh '*:0/15' refresh
     systemctl --user daemon-reload && systemctl --user enable --now auto-claude{,-watch,-sweep,-refresh}.timer
     systemctl --user $([ -n "${SHADOW:-}" ] && echo enable || echo disable) --now auto-claude-inbox.timer ;;
+  publisher)   # (re)start the small Publisher session that republishes the pages (interactive: only it has the Artifact tool)
+    tmux kill-window -t "${PUBLISH_SESSION:-Publisher}" 2>/dev/null || true
+    tmux new-window -d -n "${PUBLISH_SESSION:-Publisher}" -c "$AC" "claude --session-id $(uuidgen) -n ${PUBLISH_SESSION:-Publisher} --model haiku \
+      --permission-mode auto --allowedTools Artifact --strict-mcp-config --setting-sources '' \"\$(cat $AC/prompts/publisher.md)\"" ;;
   morning)
+    "$0" publisher   # fresh Publisher each day: its context stays small
     d=$(date +%F); sid=$(uuidgen); n=$HOME_SESSION; [ "${NOTIFY:-1}" = 0 ] && n=none
     run "$(cat prompts/digest.md) Today is $d. Do steps 1-2 only." "$sid"
     NOTIFY_SESSION=$n triage_all
@@ -101,7 +106,7 @@ case "${1:-}" in
     exec 9>state/lock.refresh; flock -n 9 || exit 0
     python3 -I tools/timelog.py >/dev/null || true   # owner's hours (no AI); the page is republished hourly
     [ -z "${TIME_PAGE_URL:-}" ] || [ -n "$(find state/time.published -mmin -55 2>/dev/null)" ] || { touch state/time.published
-      run "Use SendMessage to '$HOME_SESSION': 'auto-claude page: republish $AC/state/time.html to $TIME_PAGE_URL (Artifact tool, url param).' Do nothing else." "$(uuidgen)" haiku || true; }
+      run "Use SendMessage to '${PUBLISH_SESSION:-$HOME_SESSION}': 'auto-claude page: republish $AC/state/time.html to $TIME_PAGE_URL (Artifact tool, url param).' Do nothing else." "$(uuidgen)" haiku || true; }
     now=$(date -u +%FT%TZ); since=$(cat state/gh-since 2>/dev/null || date -u -d -1day +%FT%TZ)
     for f in $(grep -l '^remind: ' tasks/*/*/task.md); do r=$(sed -n 's/^remind: //p' "$f")   # due reminders: notify once
       [ "$(TZ=$TZ_NAME date -d "$r" +%s)" -le "$(date +%s)" ] 2>/dev/null || continue
