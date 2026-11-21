@@ -1,0 +1,133 @@
+<title>Hours</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: same family as the Task Board. Idle-gap switch + totals, then day bars, week bars, hour-of-day map, task table. */
+:root {
+  --bg: #f5f6f8; --surface: #ffffff; --fg: #1b2230; --muted: #5d6779; --line: #dde1e8; --accent: #2457a6; --chip: #eef1f6;
+  --a-home: #2457a6; --a-billing: #b86e00; --a-archive: #2e7d4f; --a-privacy: #8a3fa8; --a-video: #c62828; --a-logins: #0f7c86; --a-captions: #7a6a1f; --a-other: #8a93a3;
+  --font-body: "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12151c; --surface: #1a1f29; --fg: #e4e8f0; --muted: #98a2b5; --line: #2b3240; --accent: #7aa7ec; --chip: #232a37;
+  --a-home: #7aa7ec; --a-billing: #e0a24a; --a-archive: #6cc290; --a-privacy: #c58be0; --a-video: #ef6b6b; --a-logins: #5cc4cc; --a-captions: #cdb95a; --a-other: #8f98a8; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #12151c; --surface: #1a1f29; --fg: #e4e8f0; --muted: #98a2b5; --line: #2b3240; --accent: #7aa7ec; --chip: #232a37;
+  --a-home: #7aa7ec; --a-billing: #e0a24a; --a-archive: #6cc290; --a-privacy: #c58be0; --a-video: #ef6b6b; --a-logins: #5cc4cc; --a-captions: #cdb95a; --a-other: #8f98a8; color-scheme: dark }
+* { box-sizing: border-box }
+body { background: var(--bg); color: var(--fg); font: 14px/1.45 var(--font-body); padding-inline: 16px; padding-block: 0 48px }
+main { max-width: 1100px; margin: 0 auto; display: grid; gap: 18px }
+header { padding-block: 20px 0; display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; justify-content: space-between }
+h1 { font-size: 1.35rem; margin: 0 } h2 { font-size: 1rem; margin: 0 0 8px; text-wrap: balance }
+.muted { color: var(--muted); font-size: .85rem } .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
+.bar button { font: inherit; font-size: .85rem; padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--fg); cursor: pointer }
+.bar button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg) }
+.bar button small { opacity: .75; margin-left: 4px }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px }
+.tile b { display: block; font: 600 1.6rem var(--font-mono); font-variant-numeric: tabular-nums }
+section.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px; min-width: 0 }
+.chart { overflow-x: auto } svg text { fill: var(--muted); font: 11px var(--font-mono) }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: .85rem }
+.legend button { font: inherit; background: none; border: 0; color: var(--fg); cursor: pointer; padding: 2px 0; display: inline-flex; gap: 6px; align-items: center }
+.legend button[aria-pressed="false"] { opacity: .4 }
+.sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block }
+table { border-collapse: collapse; width: 100%; font-size: .9rem }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top }
+th { color: var(--muted); font-weight: 400; font-size: .8rem } td.h { text-align: right; white-space: nowrap }
+tr.t { cursor: pointer } tr.n td { color: var(--muted); font-size: .82rem; background: var(--chip) }
+.hm { display: grid; grid-template-columns: 34px repeat(24, minmax(14px, 1fr)); gap: 2px; min-width: 460px }
+.hm div { height: 16px; border-radius: 2px } .hm span { font: 10px var(--font-mono); color: var(--muted) }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+</style>
+<main>
+  <header><h1>Hours</h1><span class="muted" id="upd"></span></header>
+  <div>
+    <div class="bar" id="gaps" role="group" aria-label="Idle cutoff"></div>
+    <p class="muted" style="margin:6px 0 0">Your own time in all Claude sessions since <span id="since"></span>. Prompts and the replies you read
+      count as one working stretch while they are less than the chosen number of minutes apart.</p>
+  </div>
+  <div class="tiles" id="tiles"></div>
+  <div class="legend" id="legend"></div>
+  <section class="card"><h2>Hours per day</h2><div class="chart" id="days"></div></section>
+  <section class="card"><h2>Hours per week <span class="muted">(Sun–Sat)</span></h2><div class="chart" id="weeks"></div></section>
+  <section class="card"><h2>When you work <span class="muted">(hours by weekday and hour, local time)</span></h2><div class="chart"><div class="hm" id="heat"></div></div></section>
+  <section class="card"><h2>By task <span class="muted" id="range"></span></h2>
+    <div class="bar" id="per" style="margin-bottom:8px"></div>
+    <div class="chart"><table><thead><tr><th>Task or session</th><th>Area</th><th style="text-align:right">Hours</th></tr></thead><tbody id="tasks"></tbody></table></div></section>
+</main>
+<script>
+const D = __DATA__;
+const AREAS = ["Home","Billing","Archive","Privacy","Video","Logins","Captions","Other"];
+const col = a => `var(--a-${(AREAS.includes(a) ? a : "Other").toLowerCase()})`;
+const WD = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+const st = { gap: "10", on: new Set(AREAS), per: "week" };
+try { Object.assign(st, JSON.parse(localStorage.getItem("hh") || "{}"), { on: new Set(JSON.parse(localStorage.getItem("hh-on") || "null") || AREAS) }) } catch (e) {}
+const save = () => { try { localStorage.setItem("hh", JSON.stringify({ gap: st.gap, per: st.per })); localStorage.setItem("hh-on", JSON.stringify([...st.on])) } catch (e) {} };
+const fmt = h => h >= 10 ? h.toFixed(0) : h.toFixed(1);
+const iso = d => d.toISOString().slice(0, 10);
+const label = s => new Date(s + "T12:00").toLocaleDateString("en-US", { month: "short", day: "numeric" });
+const today = iso(new Date(Date.now() + 2 * 3600e3));
+const wkStart = s => { const d = new Date(s + "T12:00"); d.setDate(d.getDate() - d.getDay()); return iso(d) };
+
+function bars(el, rows, keys, lab) {   // rows: [key, area, hours]
+  const by = {}; rows.filter(r => st.on.has(r[1])).forEach(([k, a, h]) => ((by[k] ??= {})[a] = (by[k][a] || 0) + h));
+  const tot = keys.map(k => Object.values(by[k] || {}).reduce((s, x) => s + x, 0)), max = Math.max(1, ...tot);
+  const step = max > 12 ? 5 : max > 5 ? 2 : 1, top = Math.ceil(max / step) * step;
+  const W = Math.max(560, keys.length * 26 + 40), H = 190, x0 = 30, ch = H - 34, bw = (W - x0 - 6) / keys.length;
+  let s = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="hours chart">`;
+  for (let v = 0; v <= top; v += step) { const y = 8 + ch - v / top * ch;
+    s += `<line x1="${x0}" x2="${W}" y1="${y}" y2="${y}" stroke="var(--line)" fill="none"/><text x="${x0 - 6}" y="${y + 4}" text-anchor="end">${v}h</text>` }
+  keys.forEach((k, i) => { let y = 8 + ch; const x = x0 + i * bw + 3;
+    AREAS.forEach(a => { const h = by[k]?.[a]; if (!h) return; const hh = h / top * ch; y -= hh;
+      s += `<rect x="${x}" y="${y}" width="${bw - 6}" height="${hh}" fill="${col(a)}"><title>${lab(k)} · ${a}: ${fmt(h)} h</title></rect>` });
+    if (tot[i]) s += `<text x="${x + (bw - 6) / 2}" y="${y - 3}" text-anchor="middle">${fmt(tot[i])}</text>`;
+    if (keys.length < 20 || i % 2 === 0 || i === keys.length - 1) s += `<text x="${x + (bw - 6) / 2}" y="${H - 8}" text-anchor="middle">${lab(k)}</text>` });
+  el.innerHTML = s + "</svg>";
+}
+
+function render() {
+  const g = D.gaps[st.gap];
+  document.getElementById("since").textContent = label(D.since);
+  document.getElementById("upd").textContent = "Updated " + D.updated;
+  document.getElementById("gaps").innerHTML = '<span class="muted">Idle cutoff:</span>' + Object.entries(D.gaps).map(([k, v]) =>
+    `<button aria-pressed="${k === st.gap}" data-gap="${k}">${k} min<small>${fmt(v.total)} h</small></button>`).join("");
+  document.getElementById("legend").innerHTML = AREAS.map(a => `<button aria-pressed="${st.on.has(a)}" data-area="${a}"><span class="sw" style="background:${col(a)}"></span>${a}</button>`).join("");
+  const day = g.day.filter(r => st.on.has(r[1])), sum = f => day.filter(f).reduce((s, r) => s + r[2], 0);
+  const wk = wkStart(today), lw = iso(new Date(new Date(wk + "T12:00") - 7 * 864e5));
+  const days = [...new Set(day.map(r => r[0]))].length || 1;
+  document.getElementById("tiles").innerHTML = [["Today", sum(r => r[0] === today)], ["This week", sum(r => r[0] >= wk)],
+    ["Last week", sum(r => r[0] >= lw && r[0] < wk)], ["Avg per working day", sum(() => true) / days], ["Since " + label(D.since), sum(() => true)]]
+    .map(([t, v]) => `<div class="tile"><span class="muted">${t}</span><b>${fmt(v)} h</b></div>`).join("");
+  const dk = []; for (let d = new Date(Date.now() + 2 * 3600e3 - 13 * 864e5); iso(d) <= today; d = new Date(+d + 864e5)) if (iso(d) >= D.since) dk.push(iso(d));
+  bars(document.getElementById("days"), g.day, dk, k => label(k));
+  const wks = [...new Set(g.week.map(r => r[0]))].sort().slice(-8);
+  bars(document.getElementById("weeks"), g.week, wks, k => label(k));
+  const hm = {}; g.hour.forEach(([w, h, v]) => hm[w + "-" + h] = v); const mx = Math.max(.01, ...Object.values(hm));
+  let s = "<span></span>" + [...Array(24)].map((_, h) => `<span>${h % 3 ? "" : h}</span>`).join("");
+  WD.forEach((n, w) => { s += `<span>${n}</span>` + [...Array(24)].map((_, h) => { const v = hm[w + "-" + h] || 0;
+    return `<div title="${n} ${h}:00 · ${fmt(v)} h" style="background:${v ? `color-mix(in srgb, var(--accent) ${15 + 85 * v / mx}%, var(--surface))` : "var(--chip)"}"></div>` }).join("") });
+  document.getElementById("heat").innerHTML = s;
+  const from = { day: today, week: wk, month: today.slice(0, 7) + "-01", all: "0" }[st.per];
+  document.getElementById("per").innerHTML = [["day", "Today"], ["week", "This week"], ["month", "This month"], ["all", "All"]]
+    .map(([k, t]) => `<button aria-pressed="${k === st.per}" data-per="${k}">${t}</button>`).join("");
+  const tt = {}; g.task.filter(r => st.on.has(r[1]) && r[2] >= from).forEach(([t, a, d, h]) => { (tt[t] ??= { a, h: 0 }).h += h });
+  const rows = Object.entries(tt).sort((x, y) => y[1].h - x[1].h);
+  document.getElementById("tasks").innerHTML = rows.map(([t, { a, h }]) => `<tr class="t" data-t="${t}"><td>${t}</td><td><span class="sw" style="background:${col(a)}"></span> ${a}</td><td class="h num">${fmt(h)}</td></tr>`).join("")
+    || `<tr><td colspan="3" class="muted">No time recorded in this range.</td></tr>`;
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("button, tr.t"); if (!b) return;
+  if (b.dataset.gap) st.gap = b.dataset.gap;
+  else if (b.dataset.per) st.per = b.dataset.per;
+  else if (b.dataset.area) st.on.has(b.dataset.area) ? st.on.delete(b.dataset.area) : st.on.add(b.dataset.area);
+  else if (b.dataset.t) { const n = b.nextElementSibling; if (n?.classList.contains("n")) return n.remove();
+    const notes = D.gaps[st.gap].notes[b.dataset.t] || [];
+    b.insertAdjacentHTML("afterend", `<tr class="n"><td colspan="3">${notes.map(x => x.replace(/[<>&]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[c])).join("<br>") || "No prompts recorded."}</td></tr>`); return }
+  save(); render();
+});
+render();
+</script>
