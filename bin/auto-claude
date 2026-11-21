@@ -99,6 +99,9 @@ case "${1:-}" in
     run "Task $2 (read $d/task.md and summary.md if any; rules in CLAUDE.md). $3 Prepare it per CLAUDE.md \"Prepare\"." "$s"; render ;;
   refresh)   # every 15 min, no Claude: live PR state of open tasks (auto-close merged/reviewed) + new GitHub notifications → task stubs
     exec 9>state/lock.refresh; flock -n 9 || exit 0
+    python3 -I tools/timelog.py >/dev/null || true   # owner's hours (no AI); the page is republished hourly
+    [ -z "${TIME_PAGE_URL:-}" ] || [ -n "$(find state/time.published -mmin -55 2>/dev/null)" ] || { touch state/time.published
+      run "Use SendMessage to '$HOME_SESSION': 'auto-claude page: republish $AC/state/time.html to $TIME_PAGE_URL (Artifact tool, url param).' Do nothing else." "$(uuidgen)" haiku || true; }
     now=$(date -u +%FT%TZ); since=$(cat state/gh-since 2>/dev/null || date -u -d -1day +%FT%TZ)
     for f in $(grep -l '^remind: ' tasks/*/*/task.md); do r=$(sed -n 's/^remind: //p' "$f")   # due reminders: notify once
       [ "$(TZ=$TZ_NAME date -d "$r" +%s)" -le "$(date +%s)" ] 2>/dev/null || continue
