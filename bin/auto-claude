@@ -15,6 +15,9 @@ closewin() {   # close the tmux window running the Claude session in $1 (tasks/<
   tmux list-panes -a -F '#{pane_pid} #{window_id}' 2>/dev/null | while read -r p w; do
     ps -o args= --ppid "$p" -p "$p" | grep -qE -- "--(resume|session-id) $sid" &&   # its own session: after its last reply
       tmux run-shell -b "sleep ${CLOSE_DELAY:-0}; tmux kill-window -t $w"; done || true; }
+winid() {   # tmux window id of the open Claude session with id $1 (empty if none)
+  tmux list-panes -a -F '#{pane_pid} #{window_id}' 2>/dev/null | while read -r p n; do
+    ps -o args= --ppid "$p" -p "$p" | grep -qE -- "--(resume|session-id) $1" && echo "$n"; done | head -1; }
 render() {   # TASKS.md = open tasks by priority then waiting-since; ARCHIVE.md = closed tasks, newest first
   { echo "| Pri | Task | Status | Size | Done when | Waiting since | Title | Session |"; echo "|---|---|---|---|---|---|---|---|"
     rows open | sort | cut -f2-; } > TASKS.md.$$ && mv TASKS.md.$$ TASKS.md
@@ -94,12 +97,14 @@ case "${1:-}" in
     IFS=$'\t' read -r k id < "$o" || true; rm -f "$o"
     case ${k:-} in
       new) [ -f "tasks/$id/task.md" ] && echo "$s" > "tasks/$id/session" && printf '%s\t%s\n' "$id" "Prepare this new task (event: $2)." >> state/queue ;;
-      existing|reopened) [ -f "tasks/$id/task.md" ] && printf '%s\t%s\n' "$id" "New event: $2" >> state/queue ;;
+      existing|updated|reopened) [ -f "tasks/$id/task.md" ] && printf '%s\t%s\n' "$id" "New event: $2" >> state/queue ;;
     esac ;;
   work)   # work <id> "<event>": prepare it in the task's own session (resume; a new one seeded from the files if gone)
     d=tasks/$2; [ -f "$d/task.md" ] || { echo "no $d/task.md" >&2; exit 1; }; exec 7>"$d/.lock"; flock 7
     s=$(cat "$d/session" 2>/dev/null || true)
-    [ -n "$s" ] && pgrep -f -- "$s" >/dev/null && { printf '%s\t%s\n' "$2" "$3" >> state/queue; exit 0; }   # open elsewhere: retry next run
+    [ -n "$s" ] && pgrep -f -- "$s" >/dev/null && { w=$(winid "$s")   # open in a window: hand it the event live
+      [ -n "$w" ] && run "Use ListAgents, then SendMessage to the session in tmux window $w: 'auto-claude event for task $2: $3 Prepare it per CLAUDE.md \"Prepare\".' Do nothing else." "$(uuidgen)" haiku ||
+      printf '%s\t%s\n' "$2" "$3" >> state/queue; exit 0; }   # not reachable: retry next run
     if [ -n "$s" ] && ls ~/.claude/projects/*/"$s".jsonl >/dev/null 2>&1; then export RESUME=resume; else s=$(uuidgen); echo "$s" > "$d/session"; fi
     run "Task $2 (read $d/task.md and summary.md if any; rules in CLAUDE.md). $3 Prepare it per CLAUDE.md \"Prepare\"." "$s"; render ;;
   refresh)   # every 15 min, no Claude: live PR state of open tasks (auto-close merged/reviewed) + new GitHub notifications → task stubs
