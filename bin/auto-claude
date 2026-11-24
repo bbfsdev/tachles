@@ -173,6 +173,7 @@ case "${1:-}" in
     note() { grep -qxF "$1" state/updates.md 2>/dev/null || echo "$1" >> state/updates.md; }
     for i in $(grep -o '](tasks/[^)]*/)' ARCHIVE.md | sed 's,](tasks/,,;s,/)$,,'); do s=${i##*/}
       for c in "$AC"/*-"$s"/.git; do c=${c%/.git}; [ -d "$c" ] || continue
+        [ -z "$(grep -L '^closed:' tasks/*/"$s"/task.md)" ] || continue   # the slug is also an open task's
         [ -z "$(git -C "$c" ls-remote --heads origin "auto/$s" 2>/dev/null)" ] || note "$i: archived, branch auto/$s is still on origin (delete it?)"
         if [ -n "$(git -C "$c" status --porcelain)$(git -C "$c" log --oneline --branches --not --remotes)" ]; then note "$i: archived, clone ${c##*/} kept: local work"; continue; fi
         tmux list-panes -a -F '#{pane_id} #{pane_current_path}' | awk -v p="$c" 'index($2, p) == 1 {print $1}' | xargs -r -n1 tmux kill-pane -t   # its demos
