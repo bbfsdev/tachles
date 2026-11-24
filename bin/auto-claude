@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # auto-claude — morning digest + task prep, no external side effects (rules: CLAUDE.md)
-# Usage: auto-claude init [home-session] | morning | watch | sweep | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | ack all|<n>... | close <id>... | hide [--keep-demos] <id>... | status
+# Usage: auto-claude init [home-session] | morning | watch | sweep | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | ack all|<n>... | close <id>... | hide [--keep-demos] <id>... | gc | status
 set -euo pipefail
 AC=~/auto-claude; O=~/.config/auto-claude/owner.env; cd "$AC"; [ -f $O ] || { mkdir -p ${O%/*}; cp owner.env.example $O; }; set -a; source $O; set +a   # exported: tools/watch.py reads ORG_DOMAINS, GMAIL, WATCH_*, WA_*, MAIL_ALLOW
 EV=state/events; CAND=state/candidates; [ -z "${SHADOW:-}" ] || { EV=state/shadow-events; CAND=state/shadow-candidates; }   # SHADOW=1: watch/sweep only log
@@ -77,6 +77,7 @@ case "${1:-}" in
     NOTIFY_SESSION=$n triage_all
     RESUME=resume run "Triage is done (tasks updated). Now do step 3: write digest/$d.md." "$sid"
     echo -e "\n_Session: \`claude --resume $sid --permission-mode auto\`_" >> "digest/$d.md"; render
+    "$0" gc || true   # clean up after archived tasks
     [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude [$(TZ=$TZ_NAME date +'%F %H:%M')]: $AC/digest/$d.md and TASKS.md are ready — show $OWNER_NAME the top items and push-notify them.' Do nothing else." "$(uuidgen)"; work_queue; render ;;
   watch)   # every 3 min 07-23, no AI: rules route new items → state/events (pass) / state/candidates (unsure); then react
     exec 9>state/lock.inbox; flock -n 9 || exit 0
@@ -168,6 +169,16 @@ case "${1:-}" in
       sed -i 's/^status: .*/status: waiting/' "$f"; echo "- $(TZ=$TZ_NAME date +'%m-%d %H:%M') owner: hidden" >> "$f"
       closewin "tasks/$i/session"; [ -n "$k" ] || tmux list-panes -a -F '#{pane_id} #{pane_current_path}' |
         awk -v d="$AC/${i/\//-}" 'index($2, d) == 1 {print $1}' | xargs -r -n1 tmux kill-pane -t; done; render ;;
+  gc)   # leftovers of archived tasks, found by the task slug: local ones holding no unique work are removed, the rest listed in updates
+    note() { grep -qxF "$1" state/updates.md 2>/dev/null || echo "$1" >> state/updates.md; }
+    for i in $(grep -o '](tasks/[^)]*/)' ARCHIVE.md | sed 's,](tasks/,,;s,/)$,,'); do s=${i##*/}
+      for c in "$AC"/*-"$s"/.git; do c=${c%/.git}; [ -d "$c" ] || continue
+        [ -z "$(git -C "$c" ls-remote --heads origin "auto/$s" 2>/dev/null)" ] || note "$i: archived, branch auto/$s is still on origin (delete it?)"
+        if [ -n "$(git -C "$c" status --porcelain)$(git -C "$c" log --oneline --branches --not --remotes)" ]; then note "$i: archived, clone ${c##*/} kept: local work"; continue; fi
+        tmux list-panes -a -F '#{pane_id} #{pane_current_path}' | awk -v p="$c" 'index($2, p) == 1 {print $1}' | xargs -r -n1 tmux kill-pane -t   # its demos
+        rm -rf -- "$c"; echo "gc $i: clone ${c##*/}"; done
+      docker ps -a --format '{{.Names}}' | grep -E "[_-]$s\$" | while read -r n; do docker rm -f "$n" >/dev/null; echo "gc $i: container $n"; done || true   # no match is fine under pipefail
+    done ;;
   status) render; cat TASKS.md; [ ! -s state/updates.md ] || { echo; echo "Updates:"; cat -n state/updates.md; } ;;
   *) sed -n 3p "$0"; exit 1 ;;
 esac
