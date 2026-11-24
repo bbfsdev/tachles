@@ -13,8 +13,8 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
   status: new | preparing | ready-for-review | waiting | done
   source: link to the Slack message / GitHub PR / issue
   size: XS | S | M | L | XL + detail   (the owner's effort: XS<15m, S<1h, M≈½day, L≈1-2d, XL more)
-  done-when: merged | reviewed | short free text   (success criterion; only merged/reviewed auto-close on PR state.
-             If users only get the change after a release, write "deployed to prod …", not "merged")
+  done-when: deployed to prod … | reviewed | merged | short free text   (success criterion; only merged/reviewed auto-close on PR state.
+             The owner's own PR to a deployed service → "deployed to prod …"; "merged" only when merging is the whole goal)
   blocked-by: <key — words that identify it, e.g. <repo>-deploy (CI/CD fails: missing secrets)>   (tasks with the same blocker share it)
   remind: YYYY-MM-DD HH:MM   (owner's local time; when due, refresh has the home session send it once to ASSISTANT (owner.env), then renames it to reminded:)
   ```
@@ -72,8 +72,9 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
 - **Check for existing fixes first:** before drafting a fix, search open PRs and recent remote branches
   for the same files or failure; if one exists, point to it instead of duplicating.
 - **Clones:** `~/auto-claude/<repo>-<task>` over HTTPS (no SSH key), local branch `auto/<task>`. Commit OK, never push.
-  When the task is closed, delete its clone, but only if it has no unpushed commits or changes (else keep it and say so).
-  Also close its session: `bin/auto-claude close <id>` (from the task's own session: `CLOSE_DELAY=60 bin/auto-claude close <id>`
+  Name everything a task creates after its slug (clone `<repo>-<task>`, branch `auto/<task>`, containers and their
+  DBs `*_<task>`): the daily `bin/auto-claude gc` cleans up after archived tasks by that name. When the task is
+  closed, close its session: `bin/auto-claude close <id>` (from the task's own session: `CLOSE_DELAY=60 bin/auto-claude close <id>`
   as its last step). It closes the tmux window (session id kept, resumable) and lists the claude.ai link in updates:
   archiving a Remote Control session can't be scripted, the owner archives it there and acks.
 - **One tmux window per task:** never open a new tmux window for a demo, server or shell. Split your own window and
