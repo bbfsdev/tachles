@@ -69,7 +69,7 @@ if os.path.exists(H('~/.config/auto-claude/wa.env')):
     lst = lambda k: [x.strip() for x in E.get(k, '').split(',') if x.strip()]
     for ch in wa('list_chats', limit=100)['chats']:
         if ch['last_ts'] <= since: break   # most recently active first
-        name = ch['name']; base = False if name in lst('WA_SKIP') else True if name in lst('WA_DEV_ALLOW') + lst('WA_ACK_GROUPS') or f'wa:{name}' in tasks else None
+        name = ch['name'] or ch['chat_id']; base = False if name in lst('WA_SKIP') else True if name in lst('WA_DEV_ALLOW') + lst('WA_ACK_GROUPS') or f'wa:{name}' in tasks else None
         for m in wa('get_messages', chat_id=ch['chat_id'], limit=50)['messages']:
             if m['seq'] <= waseq.get(ch['chat_id'], 0): continue
             waseq[ch['chat_id']] = m['seq']; body = m.get('body') or m.get('transcript') or f"({m['type']} {m.get('duration') or ''} {m.get('filename') or ''})"
