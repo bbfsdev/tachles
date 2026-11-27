@@ -28,7 +28,7 @@ day = D.date.fromtimestamp(since - 86400)
 for q, typ in [('to:me', 'ask'), (f'<@{me}>', 'ask'), ('from:me', 'own-post'), ('is:thread with:me -from:me', 'thread-msg')] + \
               [(f'in:#{c} -from:me', 'thread-msg') for c in E.get('WATCH_CHANNELS', '').split()]:
     for m in sl('search.messages', query=f'{q} after:{day}', sort='timestamp', count=100)['messages']['matches']:
-        c = m['channel']; ev(True, url(c['id'], m['ts']), m['ts'], 'Slack DM' if c.get('is_im') or c.get('is_mpim') else f"Slack #{c.get('name')}", m.get('username', ''), typ, m.get('text', ''))
+        c = m['channel']; ev(True, url(c['id'], m['ts']), m['ts'], 'Slack DM' if c.get('is_im') or c.get('is_mpim') else f"Slack #{c.get('name')}", m.get('username', ''), typ, m.get('text') or ' '.join(a.get('fallback') or a.get('text', '') for a in m.get('attachments', [])))
 for ch, p, th in set(re.findall(r'slack\.com/archives/(\w+)(?:/p(\d{16}))?(?:\?thread_ts=([\d.]+))?', tasks)):
     root = th or (p and p[:10] + '.' + p[10:])
     r = sl('conversations.replies', channel=ch, ts=root, oldest=since) if root else sl('conversations.history', channel=ch, oldest=since)
@@ -75,5 +75,5 @@ if os.path.exists(H('~/.config/auto-claude/wa.env')):
             waseq[ch['chat_id']] = m['seq']; body = m.get('body') or m.get('transcript') or f"({m['type']} {m.get('duration') or ''} {m.get('filename') or ''})"
             ts = D.datetime.fromisoformat(m['time']).replace(tzinfo=TZ).timestamp()
             ev(base if base is not None else (True if kw.search(body) else None), f"wa:{name} {m['time']}", ts, ('WA group ' if ch['chat_id'].endswith('@g.us') else 'WA DM ') + name,
-               'me' if m['from_me'] else m.get('sender_name', ''), 'own-post' if m['from_me'] else 'thread-msg' if ch['chat_id'].endswith('@g.us') else 'ask', body)
+               'me' if m['from_me'] else m.get('sender_name') or '', 'own-post' if m['from_me'] else 'thread-msg' if ch['chat_id'].endswith('@g.us') else 'ask', body)
 if ST == 'state/watch.json': json.dump({'t': now, 'wa': waseq}, open(ST, 'w'))   # cursors move only after a full, successful pass
