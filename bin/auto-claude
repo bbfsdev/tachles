@@ -70,6 +70,15 @@ case "${1:-}" in
     tmux kill-window -t "${PUBLISH_SESSION:-Publisher}" 2>/dev/null || true
     tmux new-window -d -n "${PUBLISH_SESSION:-Publisher}" -c "$AC" "claude --session-id $(uuidgen) -n ${PUBLISH_SESSION:-Publisher} --model haiku \
       --permission-mode auto --allowedTools Artifact --strict-mcp-config --setting-sources '' --settings '{\"remoteControlAtStartup\":false}' \"\$(cat $AC/prompts/publisher.md)\"" ;;
+  home)   # restart the home session fresh; the old one first saves what's still open to state/home-open.md
+    p=$(tmux list-panes -a -F '#{pane_id} #{pane_pid}' | while read i pp; do
+      ps -o args= -p $pp --ppid $pp | grep -qE "^claude .*(-n|--resume) $HOME_SESSION( |$)" && echo $i; done | head -1)
+    [ -n "$p" ] || { echo "home: no $HOME_SESSION pane" >&2; exit 1; }
+    t=$(stat -c %Y state/home-open.md 2>/dev/null || echo 0)
+    run "Use SendMessage to '$HOME_SESSION': 'auto-claude: overwrite $AC/state/home-open.md with what is still open in this conversation (open asks, unsent drafts, pending approvals, promised follow-ups; one line each with paths/links). You will be restarted fresh.' Do nothing else." "$(uuidgen)" haiku
+    for _ in $(seq 60); do [ "$(stat -c %Y state/home-open.md 2>/dev/null || echo 0)" -gt "$t" ] && break; sleep 10; done
+    [ "$(stat -c %Y state/home-open.md 2>/dev/null || echo 0)" -gt "$t" ] || { echo "home: home-open.md not saved, not restarting" >&2; exit 1; }
+    tmux respawn-pane -k -t "$p" -c "$HOME" "claude --session-id $(uuidgen) -n $HOME_SESSION --permission-mode auto \"\$(cat $AC/prompts/home.md)\"" ;;
   morning)
     "$0" publisher   # fresh Publisher each day: its context stays small
     d=$(date +%F); sid=$(uuidgen); n=$HOME_SESSION; [ "${NOTIFY:-1}" = 0 ] && n=none
@@ -78,6 +87,7 @@ case "${1:-}" in
     RESUME=resume run "Triage is done (tasks updated). Now do step 3: write digest/$d.md." "$sid"
     echo -e "\n_Session: \`claude --resume $sid --permission-mode auto\`_" >> "digest/$d.md"; render
     "$0" gc || true   # clean up after archived tasks
+    "$0" home || true   # fresh home session before it shows the digest: small context
     [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude [$(TZ=$TZ_NAME date +'%F %H:%M')]: $AC/digest/$d.md and TASKS.md are ready — show $OWNER_NAME the top items and push-notify them.' Do nothing else." "$(uuidgen)"; work_queue; render ;;
   watch)   # every 3 min 07-23, no AI: rules route new items → state/events (pass) / state/candidates (unsure); then react
     exec 9>state/lock.inbox; flock -n 9 || exit 0
