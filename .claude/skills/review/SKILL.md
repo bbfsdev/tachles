@@ -50,3 +50,12 @@ Output per finding: proposed severity, file:line, concrete failure scenario, sug
   - Group into **Blocking** (→ request changes) and **Optional**. Address every existing reviewer comment
     (agree / disagree / follow-up).
   - Keep `auto/review-<task>` local as a reference fix. Never push it without approval.
+
+## Closing summary (every review ends with it: review, chunk-review, comments-review)
+Short, in this order:
+- **Header** as at the start of a chunk review: `org/repo#N — title` (link), author, earlier discussion (one sentence).
+- **Size:** `+A/−D LOC, F files` (tests/generated counted apart).
+- **Core idea:** what it changes and why, 1–2 plain lines; **how:** the approach in 1–2 lines (main types/flow).
+- **Blocking:** numbered, one line each with file:line (or "none").
+- **Optional:** numbered, one line each (or "none").
+- **Verdict:** approve / request changes / comment.
