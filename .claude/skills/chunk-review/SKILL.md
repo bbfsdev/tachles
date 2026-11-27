@@ -28,5 +28,5 @@ Use when the owner wants to go through a PR's diff with you ("show me the diffs 
    Proposed code (fixes, shorter versions) goes in a separate ```diff block against H0, labelled "suggested, not in the PR".
 3. Answer the owner's questions plainly. Record only the comments they approve in `tasks/<id>/review-draft.md`,
    anchored file:line at H0 (check with `git show H0:<file>`), with their severity.
-4. At the end: a table of all comments, the proposed verdict and the exact Slack note. Post (pending review →
+4. At the end: the **Closing summary** (review skill), a table of all comments, the proposed verdict and the exact Slack note. Post (pending review →
    inline comments → submit) only after the owner approves that verdict and text verbatim.
