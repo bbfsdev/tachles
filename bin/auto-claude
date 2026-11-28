@@ -157,7 +157,7 @@ case "${1:-}" in
         "$title" "$n" "$(date +%F)" "$s" "$([ $k = review-pr ] && echo reviewed || echo '?')" "$why" > "$d/task.md"
       echo "$now $d: new stub ($why)"
     done >> state/changes
-    echo "$now" > state/gh-since; render ;;
+    echo "$now" > state/gh-since; render; "$0" tidy ;;
   prepare)
     d=tasks/$2; [ -f "$d/task.md" ] || { echo "no $d/task.md" >&2; exit 1; }
     exec "$0" work "$2" "Prepare this task." ;;
@@ -179,6 +179,12 @@ case "${1:-}" in
       sed -i 's/^status: .*/status: waiting/' "$f"; echo "- $(TZ=$TZ_NAME date +'%m-%d %H:%M') owner: hidden" >> "$f"
       closewin "tasks/$i/session"; [ -n "$k" ] || tmux list-panes -a -F '#{pane_id} #{pane_current_path}' |
         awk -v d="$AC/${i/\//-}" 'index($2, d) == 1 {print $1}' | xargs -r -n1 tmux kill-pane -t; done; render ;;
+  tidy)   # one Claude window per task on the board: close windows whose task is done or hidden (waiting); `claude --resume <id>` reopens
+    tmux list-panes -a -F '#{window_id} #{pane_pid}' | while read w pp; do
+      s=$(ps -o args= -p $pp --ppid $pp | grep -oE '^claude .*(--session-id|--resume) [0-9a-f-]{36}' | grep -oE '[0-9a-f-]{36}$' | head -1 || true)
+      [ -n "$s" ] || continue; f=$(grep -lx "$s" tasks/*/*/session 2>/dev/null | head -1 || true); [ -n "$f" ] || continue
+      case "$(sed -n 's/^status: //p' "${f%/*}/task.md")" in done|waiting) tmux kill-window -t "$w"; echo "tidy: closed ${f%/*}" ;; esac
+    done ;;
   gc)   # leftovers of archived tasks, found by the task slug: local ones holding no unique work are removed, the rest listed in updates
     note() { grep -qxF "$1" state/updates.md 2>/dev/null || echo "$1" >> state/updates.md; }
     for i in $(grep -o '](tasks/[^)]*/)' ARCHIVE.md | sed 's,](tasks/,,;s,/)$,,'); do s=${i##*/}
