@@ -17,6 +17,7 @@ def env(k):
     m = re.search(rf'^{k}="([^"]*)"', open(os.path.expanduser("~/.config/auto-claude/owner.env")).read(), re.M)
     return m.group(1) if m else ""
 AREAS = [(a, re.compile(r)) for a, r in (x.split("=", 1) for x in env("TASKS_AREAS").split(";") if "=" in x)]
+LESSON = [int(t[:2]) * 60 + int(t[3:]) for t in (env("LESSON") or "00:00-00:00").split("-")]   # daily lesson window (local), minutes
 DIRS = {"go-billing": "Billing", "go-archive": "Archive", "go-video": "Video", "go-captions": "Captions"}
 
 task_of = {}   # session id -> task id, from tasks/<id>/session and renamed session.* files
@@ -63,15 +64,16 @@ for f in glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl")):
 pts = sorted(p for p in pts if p[0] >= since)
 
 def agg(gap):
-    day, week, area, task, hour = (defaultdict(float) for _ in range(5)); notes = defaultdict(list)
+    day, week, area, task, hour, ld, lw = (defaultdict(float) for _ in range(7)); notes = defaultdict(list)
     for (a, *_), (b, lab, ar, note) in zip(pts, pts[1:]):
         mins = (b - a).total_seconds() / 60
         if mins > gap or mins <= 0: continue
         lt = b.astimezone(TZ); d = lt.strftime("%Y-%m-%d"); w = (lt - timedelta(days=(lt.weekday() + 1) % 7)).strftime("%Y-%m-%d")
         day[d, ar] += mins; week[w, ar] += mins; area[ar] += mins; task[lab, ar, d] += mins; hour[lt.weekday(), lt.hour] += mins
+        if LESSON[0] <= lt.hour * 60 + lt.minute < LESSON[1]: ld[d, ar] += mins; lw[w, ar] += mins   # in the lesson
         if note: notes[lab] = (notes[lab] + [f"{lt:%b %d %H:%M} {note}"])[-8:]
     r = lambda x: round(x / 60, 2)
-    return {"day": [[d, a, r(v)] for (d, a), v in sorted(day.items())], "week": [[w, a, r(v)] for (w, a), v in sorted(week.items())],
+    return {"day": [[d, a, r(v), r(ld[d, a])] for (d, a), v in sorted(day.items())], "week": [[w, a, r(v), r(lw[w, a])] for (w, a), v in sorted(week.items())],
             "task": [[t, a, d, r(v)] for (t, a, d), v in task.items()], "hour": [[wd, h, r(v)] for (wd, h), v in hour.items()],
             "notes": notes, "total": r(sum(area.values()))}
 
