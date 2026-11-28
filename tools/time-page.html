@@ -36,6 +36,7 @@ section.card { background: var(--surface); border: 1px solid var(--line); border
 .key { list-style: none; padding: 0; margin: 8px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 4px 16px; font-size: .82rem; color: var(--muted) }
 .key b { color: var(--fg); font-weight: 700; margin-right: 4px } svg text.in { fill: var(--surface); font-weight: 600; font-size: 10px }
 .sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block }
+.sw.hx { background: repeating-linear-gradient(45deg, var(--muted) 0 2px, transparent 2px 5px) }
 table { border-collapse: collapse; width: 100%; font-size: .9rem }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top }
 th { color: var(--muted); font-weight: 400; font-size: .8rem } td.h { text-align: right; white-space: nowrap }
@@ -76,22 +77,24 @@ const label = s => new Date(s + "T12:00").toLocaleDateString("en-US", { month: "
 const today = iso(new Date(Date.now() + 2 * 3600e3));
 const wkStart = s => { const d = new Date(s + "T12:00"); d.setDate(d.getDate() - d.getDay()); return iso(d) };
 
-function bars(el, rows, keys, lab) {   // rows: [key, area, hours]
-  const by = {}; rows.filter(r => st.on.has(r[1])).forEach(([k, a, h]) => ((by[k] ??= {})[a] = (by[k][a] || 0) + h));
+function bars(el, rows, keys, lab) {   // rows: [key, area, hours, of them in the lesson]
+  const by = {}, inl = {}; rows.filter(r => st.on.has(r[1])).forEach(([k, a, h, l]) => { (by[k] ??= {})[a] = (by[k][a] || 0) + h; (inl[k] ??= {})[a] = (inl[k][a] || 0) + (l || 0) });
   const tot = keys.map(k => Object.values(by[k] || {}).reduce((s, x) => s + x, 0)), max = Math.max(1, ...tot);
   const step = max > 12 ? 5 : max > 5 ? 2 : 1, top = Math.ceil(max / step) * step;
   const W = Math.max(700, keys.length * 64 + 40), H = 190, x0 = 30, ch = H - 34, bw = (W - x0 - 6) / keys.length;
-  let s = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="hours chart">`;
+  let s = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="hours chart"><defs><pattern id="hx" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line y2="5" stroke="var(--surface)" stroke-width="2"/></pattern></defs>`;
   for (let v = 0; v <= top; v += step) { const y = 8 + ch - v / top * ch;
     s += `<line x1="${x0}" x2="${W}" y1="${y}" y2="${y}" stroke="var(--line)" fill="none"/><text x="${x0 - 6}" y="${y + 4}" text-anchor="end">${v}h</text>` }
   keys.forEach((k, i) => { let y = 8 + ch; const x = x0 + i * bw + 3;
     AREAS.forEach(a => { const h = by[k]?.[a]; if (!h) return; const hh = h / top * ch; y -= hh;
-      s += `<rect x="${x}" y="${y}" width="${bw - 6}" height="${hh}" fill="${col(a)}"><title>${lab(k)} · ${a}: ${fmt(h)} h</title></rect>`;
+      const l = inl[k][a], lh = l / top * ch;
+      s += `<rect x="${x}" y="${y}" width="${bw - 6}" height="${hh}" fill="${col(a)}"><title>${lab(k)} · ${a}: ${fmt(h)} h (${fmt(l)} in lesson)</title></rect>`;
+      if (lh) s += `<rect x="${x}" y="${y}" width="${bw - 6}" height="${lh}" fill="url(#hx)" pointer-events="none"/>`;   // lesson part: hatched, on top
       if (hh >= 13 && a.length * 6 <= bw - 8) s += `<text class="in" x="${x + (bw - 6) / 2}" y="${y + hh / 2 + 4}" text-anchor="middle">${a}</text>` });
     if (tot[i]) s += `<text x="${x + (bw - 6) / 2}" y="${y - 3}" text-anchor="middle">${fmt(tot[i])}</text>`;
     if (keys.length < 20 || i % 2 === 0 || i === keys.length - 1) s += `<text x="${x + (bw - 6) / 2}" y="${H - 8}" text-anchor="middle">${lab(k)}</text>` });
   const used = AREAS.filter(a => keys.some(k => by[k]?.[a]));
-  el.innerHTML = s + "</svg>" + `<ul class="key">${used.map(a => `<li><span class="sw" style="background:${col(a)}"></span><b>${a}</b> ${DESC[a]}</li>`).join("")}</ul>`;
+  el.innerHTML = s + "</svg>" + `<ul class="key">${used.map(a => `<li><span class="sw" style="background:${col(a)}"></span><b>${a}</b> ${DESC[a]}</li>`).join("")}<li><span class="sw hx"></span>hatched = during the lesson</li></ul>`;
 }
 
 function render() {
@@ -99,12 +102,11 @@ function render() {
   document.getElementById("since").textContent = label(D.since);
   document.getElementById("upd").textContent = "Updated " + D.updated;
   document.getElementById("legend").innerHTML = AREAS.map(a => `<button aria-pressed="${st.on.has(a)}" data-area="${a}"><span class="sw" style="background:${col(a)}"></span>${a}</button>`).join("");
-  const day = g.day.filter(r => st.on.has(r[1])), sum = f => day.filter(f).reduce((s, r) => s + r[2], 0);
+  const day = g.day.filter(r => st.on.has(r[1])), sum = (f, i = 2) => day.filter(f).reduce((s, r) => s + (i ? r[2] - (r[3] || 0) : r[3] || 0), 0);   // outside the lesson; i=0: in it
   const wk = wkStart(today), lw = iso(new Date(new Date(wk + "T12:00") - 7 * 864e5));
   const days = [...new Set(day.map(r => r[0]))].length || 1;
-  document.getElementById("tiles").innerHTML = [["Today", sum(r => r[0] === today)], ["This week", sum(r => r[0] >= wk)],
-    ["Last week", sum(r => r[0] >= lw && r[0] < wk)], ["Avg per working day", sum(() => true) / days], ["Since " + label(D.since), sum(() => true)]]
-    .map(([t, v]) => `<div class="tile"><span class="muted">${t}</span><b>${fmt(v)} h</b></div>`).join("");
+  const T = [["Today", r => r[0] === today], ["This week", r => r[0] >= wk], ["Last week", r => r[0] >= lw && r[0] < wk], ["Avg per working day", () => true, days], ["Since " + label(D.since), () => true]];
+  document.getElementById("tiles").innerHTML = T.map(([t, f, n = 1]) => `<div class="tile"><span class="muted">${t}</span><b>${fmt(sum(f) / n)} h</b><span class="muted">+${fmt(sum(f, 0) / n)} in lesson</span></div>`).join("");
   const dk = []; for (let d = new Date(Date.now() + 2 * 3600e3 - 13 * 864e5); iso(d) <= today; d = new Date(+d + 864e5)) if (iso(d) >= D.since) dk.push(iso(d));
   bars(document.getElementById("days"), g.day, dk, k => label(k));
   const wks = [...new Set(g.week.map(r => r[0]))].sort().slice(-8);
