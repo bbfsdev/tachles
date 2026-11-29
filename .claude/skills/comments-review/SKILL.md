@@ -24,4 +24,4 @@ Use when the owner wants to go through review comments on their own PR ("go over
    `tasks/<id>/replies-draft.md` with its comment id.
 4. At the end: a table (comment → fix commit / reply), the push command and the re-review request. Push, post the
    replies (in-thread, by comment id) and re-request review only after the owner approves the whole set verbatim.
-End with the **Closing summary** (review skill).
+End with the **Closing summary** (iterative-review skill).

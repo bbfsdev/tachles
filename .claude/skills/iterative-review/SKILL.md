@@ -1,5 +1,5 @@
 ---
-name: review
+name: iterative-review
 description: Iterative code review with a contextless sub-agent per round. Use for self-review of our own changes and for reviewing external PRs/branches. Splits findings into blocking/optional, fixes, re-reviews.
 ---
 # Review

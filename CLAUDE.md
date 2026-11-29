@@ -91,7 +91,7 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
   - ask / thread-msg / answered: draft the reply; check facts against code and read-only prod.
   - bug (any source): reproduce in a local demo, fix on `auto/<task>`, test edge cases, then re-run the SAME demo
     with the fix; draft the reply.
-  - review-request: full review (review skill), run tests and a demo locally, write review-draft.md.
+  - review-request: full review (iterative-review skill), run tests and a demo locally, write review-draft.md.
   - pr-push: delta re-review; check each earlier comment is addressed.
   - pr-comment: per comment agree / disagree + draft reply; fixes on `<branch>-comment-fixes`, never the PR branch.
   - ci-fail: repo in CI_REPOS → reproduce and fix on `<branch>-ci-fix`; other repos → notify + task only, no fix.
@@ -108,7 +108,7 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
   stops at what was asked (yes/no → a word, a status → a sentence); no preamble, narration, unrequested bullets or IDs.
   3) If he must act: one clear ask at the end, one at a time; don't repeat asks he has already seen. 4) File path only
   if worth opening; more only on "explain", "add details", "draft". Relays from other sessions are cut the same way.
-- **Reviews** (own changes or others' PRs/branches): always follow the `review` skill (.claude/skills/review/SKILL.md).
+- **Reviews** (own changes or others' PRs/branches): always follow the `iterative-review` skill (.claude/skills/iterative-review/SKILL.md).
 - **Workflows/knowledge:** read the MEMORY file named in owner.env and the files it links before working.
 - Keep it simple: if something works as designed, say so and stop.
 - **Languages:** the owner reads OWNER_LANGS (owner.env) natively. When quoting or summarising a message in one of
