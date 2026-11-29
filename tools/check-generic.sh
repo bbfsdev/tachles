@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # check-generic.sh [file...] (default: all tracked files): run before every push of this repo. Fails on secrets, IPs,
 # home paths and the owner's own values from owner.env; anything owner- or org-specific belongs in owner.env.
-set -uo pipefail; cd "$(dirname "$0")/.."
+set -uo pipefail; cd "$(dirname "$0")/.."; [ -f ~/.config/tachles/owner.env ] || { echo "check-generic: no ~/.config/tachles/owner.env" >&2; exit 2; }
 vals() { (set +u -a; source "$1"; printf '%s\n' "$OWNER_NAME" "$OWNER_GITHUB" "$OWNER_SLACK" "$SLACK_WORKSPACE" "$GMAIL" "$ORG" "$ORG_GITHUB" \
   $ORG_DOMAINS "$HOME_NAME" "$ASSISTANT" "${PROJECTS//, /$'\n'}" "${OWNER_LANGS//, /$'\n'}"); }   # the owner's values that differ from the example's placeholders
 words=$({ vals ~/.config/tachles/owner.env | grep -vxFf <(vals owner.env.example); printf '%s\n' "$HOME" "${HOME//\//-}"; } |
