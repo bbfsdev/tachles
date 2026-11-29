@@ -106,7 +106,8 @@ function render() {
   const as = ARCH.filter(a => words.every(w => strip(a.id + " " + a.title + " " + a.reason).toLowerCase().includes(w))), ao = q || areas.has("Archived");
   if (as.length) document.getElementById("rows").insertAdjacentHTML("beforeend", `<tr class="row area" data-area="Archived" tabindex="0" aria-expanded="${!!ao}"><td colspan="8">${ao ? "▾" : "▸"} <b>Archived</b> · ${as.length} closed tasks</td></tr>` +
     (ao ? as.map(a => `<tr><td class="small">${a.closed}</td><td><span class="slug">${a.id.replace("/", "/<wbr>")}</span></td><td colspan="4"><span class="title">${a.title}</span></td><td colspan="2" class="small">${a.reason}</td></tr>`).join("") : ""));
-  document.getElementById("count").textContent = `${ts.length} of ${TASKS.length} tasks`;
+  document.getElementById("count").textContent = `${ts.length} of ${TASKS.length} tasks · ` +
+    ["P0", "P1", "P2", "P3"].map(p => [p, ts.filter(t => t.pri === p).length]).filter(c => c[1]).map(c => c.join(" ")).join(" · ");
   document.querySelectorAll(".bar button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.p === pri)));
   document.querySelectorAll("th").forEach(h => h.setAttribute("aria-sort", h.dataset.k === sortK ? (sortDir > 0 ? "ascending" : "descending") : "none"));
 }
