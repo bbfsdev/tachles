@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# auto-claude — morning digest + task prep, no external side effects (rules: CLAUDE.md)
-# Usage: auto-claude init [home-session] | morning | watch | sweep | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | ack all|<n>... | close <id>... | hide [--keep-demos] <id>... | gc | status
+# tachles — morning digest + task prep, no external side effects (rules: CLAUDE.md)
+# Usage: tachles init [home-session] | morning | watch | sweep | inbox | refresh | prepare <project>/<task> | ask <project>/<task> "<question>" | ack all|<n>... | close <id>... | hide [--keep-demos] <id>... | gc | status
 set -euo pipefail
-AC=~/auto-claude; O=~/.config/auto-claude/owner.env; cd "$AC"; [ -f $O ] || { mkdir -p ${O%/*}; cp owner.env.example $O; }; set -a; source $O; set +a   # exported: tools/watch.py reads ORG_DOMAINS, GMAIL, WATCH_*, WA_*, MAIL_ALLOW
+AC=~/tachles; O=~/.config/tachles/owner.env; cd "$AC"; [ -f $O ] || { mkdir -p ${O%/*}; cp owner.env.example $O; }; set -a; source $O; set +a   # exported: tools/watch.py reads ORG_DOMAINS, GMAIL, WATCH_*, WA_*, MAIL_ALLOW
 EV=state/events; CAND=state/candidates; [ -z "${SHADOW:-}" ] || { EV=state/shadow-events; CAND=state/shadow-candidates; }   # SHADOW=1: watch/sweep only log
 set +eu; source ~/.gvm/environments/default 2>/dev/null; set -eu   # gvm's default Go; its env isn't -u safe
 run() {   # run <prompt> <session-id> [model]; on failure the error goes to the journal
@@ -25,7 +25,7 @@ render() {   # TASKS.md = open tasks by priority then waiting-since; ARCHIVE.md 
     rows closed | sort -r | cut -f2-; } > ARCHIVE.md.$$ && mv ARCHIVE.md.$$ ARCHIVE.md
   [ -z "${TASKS_PAGE_URL:-}" ] || { exec 8>state/lock.page; flock -n 8 || return 0   # web view of TASKS.md (private page)
     [ "$(TASKS_PAGE_TITLE=${TASKS_PAGE_TITLE:-} TASKS_AREAS=${TASKS_AREAS:-} python3 -I tools/tasks-page.py)" = changed ] || return 0
-    run "Use SendMessage to '${PUBLISH_SESSION:-$HOME_SESSION}': 'auto-claude page: republish $AC/state/tasks.html to $TASKS_PAGE_URL (Artifact tool, url param).' Do nothing else." \
+    run "Use SendMessage to '${PUBLISH_SESSION:-$HOME_SESSION}': 'tachles page: republish $AC/state/tasks.html to $TASKS_PAGE_URL (Artifact tool, url param).' Do nothing else." \
       "$(uuidgen)" haiku || rm -f state/tasks.html.sha; }   # failed: retry on the next render
 }
 triage_all() {   # each new event → its own triage session (serial: no duplicate tasks); results queue in state/queue
@@ -45,7 +45,7 @@ rows() {   # rows open|closed: one sortable line per task
       t=$(g title); l=$(g live)
       for s in $(sed -n 's/^source: \(http[^ ]*\).*/\1/p' "$f"); do   # link every source: its #N in the title, else append
         n="#${s##*/}"; [[ $s =~ /(pull|issues)/[0-9]+$ && $t == *"$n"* ]] && t=${t/"$n"/[$n]($s)} || t="$t ([link]($s))"; done
-      r=$(cat "$d/session" 2>/dev/null || true); r=${r:+\`cd ~/auto-claude && claude --resume $r --permission-mode auto\`}
+      r=$(cat "$d/session" 2>/dev/null || true); r=${r:+\`cd ~/tachles && claude --resume $r --permission-mode auto\`}
       if [ $k = open ]; then o=$(g order); printf '%s %02d %s\t| %s | [%s](%s/) | %s | %s | %s | %s | %s | %s |\n' "$(g pri)" "${o:-99}" "$(g since)" "$(g pri)${o:+ #$o}" \
         "${d#tasks/}" "$d" "$(g status)${l:+ · $l}" "$(g size)" "$(g done-when)" "$(g since)" "$t" "$r"
       else printf '%s\t| %s | %s | [%s](%s/) | %s | %s | %s |\n' "$c" "${c%% *}" "${c#* }" "${d#tasks/}" "$d" "$t" "$(g size)" "$r"; fi
@@ -56,16 +56,16 @@ case "${1:-}" in
     [ -z "${2:-}" ] || sed -i "s/HOME_SESSION:-[^}]*/HOME_SESSION:-$2/" $O   # this session receives the digest
     mkdir -p digest tasks state; touch state/queue; loginctl enable-linger "$USER"; u=~/.config/systemd/user; mkdir -p $u
     unit() {   # unit <name> <OnCalendar> <subcommand>
-      printf '[Service]\nType=oneshot\nEnvironment=PATH=%s:%s:/usr/bin:/bin\nExecStart=%s/bin/auto-claude %s\n' \
+      printf '[Service]\nType=oneshot\nEnvironment=PATH=%s:%s:/usr/bin:/bin\nExecStart=%s/bin/tachles %s\n' \
         ~/.local/bin "$(dirname "$(command -v claude)")" "$AC" "$3" > $u/$1.service
       printf '[Timer]\nOnCalendar=%s\nPersistent=true\n[Install]\nWantedBy=timers.target\n' "$2" > $u/$1.timer; }
-    unit auto-claude "*-*-* 02:00 $TZ_NAME" morning
-    unit auto-claude-inbox "*-*-* 07..23:00 $TZ_NAME" inbox   # replaced by watch + sweep; runs only in SHADOW mode (for comparison)
-    unit auto-claude-watch "*-*-* 07..23:00/3 $TZ_NAME" watch
-    unit auto-claude-sweep "*-*-* 07..23:30 $TZ_NAME" sweep
-    unit auto-claude-refresh '*:0/15' refresh
-    systemctl --user daemon-reload && systemctl --user enable --now auto-claude{,-watch,-sweep,-refresh}.timer
-    systemctl --user $([ -n "${SHADOW:-}" ] && echo enable || echo disable) --now auto-claude-inbox.timer ;;
+    unit tachles "*-*-* 02:00 $TZ_NAME" morning
+    unit tachles-inbox "*-*-* 07..23:00 $TZ_NAME" inbox   # replaced by watch + sweep; runs only in SHADOW mode (for comparison)
+    unit tachles-watch "*-*-* 07..23:00/3 $TZ_NAME" watch
+    unit tachles-sweep "*-*-* 07..23:30 $TZ_NAME" sweep
+    unit tachles-refresh '*:0/15' refresh
+    systemctl --user daemon-reload && systemctl --user enable --now tachles{,-watch,-sweep,-refresh}.timer
+    systemctl --user $([ -n "${SHADOW:-}" ] && echo enable || echo disable) --now tachles-inbox.timer ;;
   publisher)   # (re)start the small Publisher session that republishes the pages (interactive: only it has the Artifact tool)
     tmux kill-window -t "${PUBLISH_SESSION:-Publisher}" 2>/dev/null || true
     tmux new-window -d -n "${PUBLISH_SESSION:-Publisher}" -c "$AC" "claude --session-id $(uuidgen) -n ${PUBLISH_SESSION:-Publisher} --model haiku \
@@ -75,7 +75,7 @@ case "${1:-}" in
       ps -o args= -p $pp --ppid $pp | grep -qE "^claude .*(-n|--resume) $HOME_SESSION( |$)" && echo $i; done | head -1)
     [ -n "$p" ] || { echo "restart: no $HOME_SESSION pane" >&2; exit 1; }
     t=$(stat -c %Y state/home-open.md 2>/dev/null || echo 0)
-    run "Use SendMessage to '$HOME_SESSION': 'auto-claude: overwrite $AC/state/home-open.md with what is still open in this conversation (open asks, unsent drafts, pending approvals, promised follow-ups; one line each with paths/links). You will be restarted fresh.' Do nothing else." "$(uuidgen)" haiku
+    run "Use SendMessage to '$HOME_SESSION': 'tachles: overwrite $AC/state/home-open.md with what is still open in this conversation (open asks, unsent drafts, pending approvals, promised follow-ups; one line each with paths/links). You will be restarted fresh.' Do nothing else." "$(uuidgen)" haiku
     for _ in $(seq 60); do [ "$(stat -c %Y state/home-open.md 2>/dev/null || echo 0)" -gt "$t" ] && break; sleep 10; done
     [ "$(stat -c %Y state/home-open.md 2>/dev/null || echo 0)" -gt "$t" ] || { echo "restart: home-open.md not saved, not restarting" >&2; exit 1; }
     tmux respawn-pane -k -t "$p" -c "$HOME" "claude --session-id $(uuidgen) -n $HOME_SESSION --permission-mode auto \"\$(cat $AC/prompts/home.md)\"" ;;
@@ -88,7 +88,7 @@ case "${1:-}" in
     echo -e "\n_Session: \`claude --resume $sid --permission-mode auto\`_" >> "digest/$d.md"; render
     "$0" gc || true   # clean up after archived tasks
     "$0" restart || true   # fresh home session before it shows the digest: small context
-    [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude [$(TZ=$TZ_NAME date +'%F %H:%M')]: $AC/digest/$d.md and TASKS.md are ready — show $OWNER_NAME the top items and push-notify them.' Do nothing else." "$(uuidgen)"; work_queue; render ;;
+    [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'tachles [$(TZ=$TZ_NAME date +'%F %H:%M')]: $AC/digest/$d.md and TASKS.md are ready — show $OWNER_NAME the top items and push-notify them.' Do nothing else." "$(uuidgen)"; work_queue; render ;;
   watch)   # every 3 min 07-23, no AI: rules route new items → state/events (pass) / state/candidates (unsure); then react
     exec 9>state/lock.inbox; flock -n 9 || exit 0
     WATCH_CANDIDATES=$CAND WATCH_DONE=$([ -n "${SHADOW:-}" ] && echo state/shadow-events.done || echo state/events.done) python3 -I tools/watch.py >> $EV; react ;;
@@ -114,7 +114,7 @@ case "${1:-}" in
     d=tasks/$2; [ -f "$d/task.md" ] || { echo "no $d/task.md" >&2; exit 1; }; exec 7>"$d/.lock"; flock 7
     s=$(cat "$d/session" 2>/dev/null || true)
     [ -n "$s" ] && pgrep -f -- "$s" >/dev/null && { w=$(winid "$s")   # open in a window: hand it the event live
-      [ -n "$w" ] && run "Use ListAgents, then SendMessage to the session in tmux window $w: 'auto-claude event for task $2: $3 Prepare it per CLAUDE.md \"Prepare\".' Do nothing else." "$(uuidgen)" haiku ||
+      [ -n "$w" ] && run "Use ListAgents, then SendMessage to the session in tmux window $w: 'tachles event for task $2: $3 Prepare it per CLAUDE.md \"Prepare\".' Do nothing else." "$(uuidgen)" haiku ||
       printf '%s\t%s\n' "$2" "$3" >> state/queue; exit 0; }   # not reachable: retry next run
     if [ -n "$s" ] && ls ~/.claude/projects/*/"$s".jsonl >/dev/null 2>&1; then export RESUME=resume; else s=$(uuidgen); echo "$s" > "$d/session"; fi
     run "Task $2 (read $d/task.md and summary.md if any; rules in CLAUDE.md). $3 Prepare it per CLAUDE.md \"Prepare\"." "$s"; render ;;
@@ -122,12 +122,12 @@ case "${1:-}" in
     exec 9>state/lock.refresh; flock -n 9 || exit 0
     python3 -I tools/timelog.py >/dev/null || true   # owner's hours (no AI); the page is republished hourly
     [ -z "${TIME_PAGE_URL:-}" ] || [ -n "$(find state/time.published -mmin -55 2>/dev/null)" ] || { touch state/time.published
-      run "Use SendMessage to '${PUBLISH_SESSION:-$HOME_SESSION}': 'auto-claude page: republish $AC/state/time.html to $TIME_PAGE_URL (Artifact tool, url param).' Do nothing else." "$(uuidgen)" haiku || true; }
+      run "Use SendMessage to '${PUBLISH_SESSION:-$HOME_SESSION}': 'tachles page: republish $AC/state/time.html to $TIME_PAGE_URL (Artifact tool, url param).' Do nothing else." "$(uuidgen)" haiku || true; }
     now=$(date -u +%FT%TZ); since=$(cat state/gh-since 2>/dev/null || date -u -d -1day +%FT%TZ)
     for f in $(grep -l '^remind: ' tasks/*/*/task.md); do r=$(sed -n 's/^remind: //p' "$f")   # due reminders: notify once
       [ "$(TZ=$TZ_NAME date -d "$r" +%s)" -le "$(date +%s)" ] 2>/dev/null || continue
       sed -i 's/^remind: /reminded: /' "$f"; t=$(sed -n 's/^title: //p' "$f")
-      [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'auto-claude reminder [$r]: $t (${f%/task.md}) — send it to ${ASSISTANT:-the assistant} (mailbox_send kind task: remind the owner now).' Do nothing else." "$(uuidgen)" haiku || true
+      [ "${NOTIFY:-1}" = 0 ] || run "Use SendMessage to '$HOME_SESSION': 'tachles reminder [$r]: $t (${f%/task.md}) — send it to ${ASSISTANT:-the assistant} (mailbox_send kind task: remind the owner now).' Do nothing else." "$(uuidgen)" haiku || true
     done
     for f in tasks/*/*/task.md; do grep -q '^status: done' "$f" && continue; w=$(sed -n 's/^done-when: //p' "$f"); L=; all=1; c=
       for s in $(sed -n 's|^source: \(.*/pull/.*\)|\1|p' "$f"); do   # every PR of the task; done only when all are

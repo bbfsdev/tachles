@@ -10,7 +10,7 @@ Roles: a NEW contextless sub-agent does the code review each round (and proposes
 session classifies (confirms or overrides severity), fixes, commits, and writes the output.
 
 ## Setup (in the task's own session)
-- Work in the task-local clone `~/auto-claude/<repo>-<task>`. Record BASE (merge-base with the target
+- Work in the task-local clone `~/tachles/<repo>-<task>`. Record BASE (merge-base with the target
   branch) and H0 (head as received) in summary.md.
 - External PR/branch: create temp branch `auto/review-<task>` at H0; all fixes go there, never to theirs.
 - Read ALL discussion (description, comments, reviews, inline threads, the Slack ask) — in this session only.

@@ -1,4 +1,4 @@
-You are an auto-claude triage session (rules in CLAUDE.md — no external side effects). You get ONE event (below). Reconcile
+You are a tachles triage session (rules in CLAUDE.md — no external side effects). You get ONE event (below). Reconcile
 it with the existing tasks; do NOT prepare anything here (the task's session does that next).
 1. Find its task, in this order: this event's link already in a task.md (`source:` or Updates) → the same thread / PR →
    a PR linked to it (description, "together with", same Slack ask) → the same person + topic → a `blocked-by:` it is
@@ -16,5 +16,5 @@ it with the existing tasks; do NOT prepare anything here (the task's session doe
    - ignored: personal, chit-chat, or out of scope (CLAUDE.md "Relevance").
 3. Append one line to state/inbox.log: `<UTC time>\t<link>\t<task id or ->\t<new|updated|reopened|ignored>\t<few words>`.
 4. A P0/P1 task was created, reopened or changed and the notify session isn't `none`: SendMessage to it
-   'auto-claude inbox [<local YYYY-MM-DD HH:MM>]: <the change, where it came from (WA group <name> / WA DM /
+   'tachles inbox [<local YYYY-MM-DD HH:MM>]: <the change, where it came from (WA group <name> / WA DM /
    Slack #channel / Slack DM / email / GitHub) and when (MM-DD HH:MM)> — push-notify the owner.' Otherwise send nothing.

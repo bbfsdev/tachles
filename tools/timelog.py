@@ -8,13 +8,13 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-AC = os.path.expanduser("~/auto-claude")
+AC = os.path.expanduser("~/tachles")
 SINCE = sys.argv[sys.argv.index("--since") + 1] if "--since" in sys.argv else "2026-11-01"
 GAP = 10   # idle cutoff, minutes (owner, Nov 21: 10)
 SKIP = re.compile(r"^(<task-notification|<local-command|<system-reminder|This session is being continued|\[mailbox\]"
                   r"|\[Cross-session|\[Your previous respons|Stop hook feedback)")
 
-OWNER = open(os.path.expanduser("~/.config/auto-claude/owner.env")).read()
+OWNER = open(os.path.expanduser("~/.config/tachles/owner.env")).read()
 env = lambda k: (m := re.search(rf'^(?:[^#\n]*;\s*)?{k}="([^"]*)"', OWNER, re.M)) and m[1] or ""
 pairs = lambda k: [x.split("=", 1) for x in env(k).split(";") if "=" in x]
 AREAS = [(a, re.compile(r)) for a, r in pairs("TASKS_AREAS")]
@@ -22,7 +22,7 @@ TZ = ZoneInfo(env("TZ_NAME") or "UTC")
 HOME_NAME, HOME = env("HOME_NAME") or "Home", os.path.expanduser("~").replace("/", "-")
 LESSON = [int(t[:2]) * 60 + int(t[3:]) for t in (env("LESSON") or "00:00-00:00").split("-")]   # daily blocked window (local), minutes
 DIRS = dict(pairs("TIME_DIRS"))
-DESC = {HOME_NAME: "Home session: triage, digest, routing, auto-claude itself", "Other": "Other repos and sessions", **dict(pairs("AREA_DESC"))}
+DESC = {HOME_NAME: "Home session: triage, digest, routing, tachles itself", "Other": "Other repos and sessions", **dict(pairs("AREA_DESC"))}
 
 task_of = {}   # session id -> task id, from tasks/<id>/session and renamed session.* files
 for f in glob.glob(f"{AC}/tasks/*/*/session*"):
@@ -38,7 +38,7 @@ def label(sid, proj, first):
     if m := re.match(r"You are the (\w+) project session", first or ""): return f"{m[1]} (dispatcher)", m[1] if m[1] in dict(AREAS) else "Other"
     if t: return t, next((a for a, r in AREAS if r.search(t)), "Other")
     if proj == HOME: return f"{HOME_NAME} (home)", HOME_NAME
-    if proj == HOME + "-auto-claude": return "auto-claude (other)", HOME_NAME
+    if proj == HOME + "-tachles": return "tachles (other)", HOME_NAME
     d = proj.replace(HOME + "-", "")
     return d, next((a for k, a in DIRS.items() if d.startswith(k)), "Other")
 

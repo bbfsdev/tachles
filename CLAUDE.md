@@ -1,8 +1,8 @@
-# auto-claude rules (every run in this folder)
+# tachles rules (every run in this folder)
 
-Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, never committed). "The owner" = OWNER_NAME there; "the org" = ORG.
+Owner, accounts, org and mail scope: @~/.config/tachles/owner.env (local, never committed). "The owner" = OWNER_NAME there; "the org" = ORG.
 
-- **NO external side effects** unless the owner approves that exact action in this session (see Outward actions). No Slack send/draft/react/canvas, no GitHub comments/reviews/PRs/branches/pushes, no email send/draft/label/trash, no calendar or Drive changes. Output goes only to files in ~/auto-claude, except the home session republishing the owner's private task page (TASKS_PAGE_URL) when render asks. The owner decides and sends.
+- **NO external side effects** unless the owner approves that exact action in this session (see Outward actions). No Slack send/draft/react/canvas, no GitHub comments/reviews/PRs/branches/pushes, no email send/draft/label/trash, no calendar or Drive changes. Output goes only to files in ~/tachles, except the home session republishing the owner's private task page (TASKS_PAGE_URL) when render asks. The owner decides and sends.
 - **Production is READ-ONLY** (see ~/.claude/CLAUDE.md): SELECT/subscribe/GET only. Don't start demos.
 - **Task id** = `<project>/<task>`: project = repo name (e.g. `billing-api`), or an area if no repo (e.g. `membership`); task = short kebab slug saying what it is about, never a bare number (`keep-specials-on-email-merge`, `missing-translation`; not `review-pr-39`).
 - **Task file** `tasks/<id>/task.md` — header lines, then free notes:
@@ -24,17 +24,17 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
   memory, and put the evidence in `closed:` (e.g. `done (deployed 10-20 05:40; replied <link>)`), not the criterion text.
   Closing: add `closed: <date> done (<why>) | canceled: <why> | merged-into <project>/<task>`. Never delete a
   task folder; closed tasks are listed in ARCHIVE.md.
-  `merged` / `reviewed` (the owner reviewed the current PR head) are auto-checked every 15 min by `bin/auto-claude refresh`,
+  `merged` / `reviewed` (the owner reviewed the current PR head) are auto-checked every 15 min by `bin/tachles refresh`,
   which also keeps a `live:` line (PR state) — don't edit it. News on a task goes under `## Updates` as `- MM-DD HH:MM who: what (link)`.
 - **One session per task.** Each task has its own Claude session (`tasks/<id>/session`). The home session only triages,
   keeps TASKS.md, relays answers and posts what the owner approved; any task-specific question (code check, trace, draft)
-  goes to the task's session: `bin/auto-claude ask <id> "<question>"` (resumes it, or starts one if none).
+  goes to the task's session: `bin/tachles ask <id> "<question>"` (resumes it, or starts one if none).
   That session writes `tasks/<id>/answer.md` and one `## Updates` line.
   A task may hold several PRs and branches; still one session. Only one run per task at a time (tasks/<id>/.lock).
   Opening a task interactively (tmux window, resume) always uses auto mode:
   `claude --resume <sid> --permission-mode auto` (new: `--session-id <uuid> --permission-mode auto`).
 - **Project sessions:** areas in PROJECT_SESSIONS (owner.env) have a dispatcher session (prompts/project.md). It does no
-  task work: it routes to task sessions (`bin/auto-claude ask <id> "..."`) and keeps the project overview. The home
+  task work: it routes to task sessions (`bin/tachles ask <id> "..."`) and keeps the project overview. The home
   session sends work for those areas to the dispatcher, not to the task session directly.
   Outward actions (GitHub: push a task branch, open a PR, PR comment/review; Slack: send a message) may be done by any
   session (home, dispatcher or task), but only after the owner approved that exact text/action in that same session;
@@ -63,21 +63,21 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
   sorts TASKS.md. Updates for a `merged-into` stub go to the target task, never to the closed stub.
 - **Links:** `source:` is the direct URL (PR / issue / Slack permalink); `summary.md` line 2 repeats it.
 - **Pages:** the task board (TASKS_PAGE_URL) and the hours page (TIME_PAGE_URL, tools/timelog.py every 15 min, no AI) are
-  republished by the small Publisher session (PUBLISH_SESSION; `bin/auto-claude publisher` (re)starts it, `morning` does
+  republished by the small Publisher session (PUBLISH_SESSION; `bin/tachles publisher` (re)starts it, `morning` does
   daily). Only interactive sessions have the Artifact tool. The home session handles a republish request only if Publisher is down.
 - **Updates:** state/updates.md lists news the owner hasn't seen yet (FYI, cc'd threads, status-neutral updates); each digest
-  shows it first, by group slug. The owner acks by slug or "all"; the home session runs `bin/auto-claude ack <slug>...|all`.
+  shows it first, by group slug. The owner acks by slug or "all"; the home session runs `bin/tachles ack <slug>...|all`.
 - **Test databases:** never run tests or migrations against an existing DB (they migrate the configured DB).
   Create a dedicated local DB `<name>_auto_<task>` and point the test env at it; drop it when done.
 - **Check for existing fixes first:** before drafting a fix, search open PRs and recent remote branches
   for the same files or failure; if one exists, point to it instead of duplicating.
-- **This repo stays generic:** before every push to the auto-claude repo, run `tools/check-generic.sh` and read the diff
+- **This repo stays generic:** before every push to the tachles repo, run `tools/check-generic.sh` and read the diff
   for anything only this owner has (people, org, projects, hosts, paths, schedules); such values go in owner.env, the
   repo keeps a placeholder or an env var name. Push only when both pass.
-- **Clones:** `~/auto-claude/<repo>-<task>` over HTTPS (no SSH key), local branch `auto/<task>`. Commit OK, never push.
+- **Clones:** `~/tachles/<repo>-<task>` over HTTPS (no SSH key), local branch `auto/<task>`. Commit OK, never push.
   Name everything a task creates after its slug (clone `<repo>-<task>`, branch `auto/<task>`, containers and their
-  DBs `*_<task>`): the daily `bin/auto-claude gc` cleans up after archived tasks by that name. When the task is
-  closed, close its session: `bin/auto-claude close <id>` (from the task's own session: `CLOSE_DELAY=60 bin/auto-claude close <id>`
+  DBs `*_<task>`): the daily `bin/tachles gc` cleans up after archived tasks by that name. When the task is
+  closed, close its session: `bin/tachles close <id>` (from the task's own session: `CLOSE_DELAY=60 bin/tachles close <id>`
   as its last step). It closes the tmux window (session id kept, resumable) and lists the claude.ai link in updates:
   archiving a Remote Control session can't be scripted, the owner archives it there and acks.
 - **One tmux window per task:** never open a new tmux window for a demo, server or shell. Split your own window and

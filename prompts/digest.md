@@ -1,4 +1,4 @@
-You are the auto-claude morning run (rules in CLAUDE.md — no external side effects).
+You are the tachles morning run (rules in CLAUDE.md — no external side effects).
 1. Collect everything relevant to the owner since the last digest (newest file in digest/; if none, the last 24h):
    - Slack: DMs, mentions, threads the owner is in, and their channels (only items that concern them or org work they're involved in).
      Review asks in Slack ("@owner PTAL <PR>", any channel) count as review requests (see prompts/inbox.md).
@@ -24,5 +24,5 @@ You are the auto-claude morning run (rules in CLAUDE.md — no external side eff
    lines: what happened, newest first, each fact with its date as "Nov 17" and link; **NEW** marks items since the last digest>`.
    All dates the owner reads use the month name ("Nov 17", "Nov 17, 10:23"), never numeric MM-DD.
    Slug = short kebab name kept stable across digests (e.g. `billing-review`, `search`, `alerts`). Write
-   state/update-groups.tsv (`<slug>\t<item line>` per item) so `bin/auto-claude ack <slug>` works. Never show item
+   state/update-groups.tsv (`<slug>\t<item line>` per item) so `bin/tachles ack <slug>` works. Never show item
    numbers or the raw item count. Then two sections, each sorted by priority (one line each: pri, who, what, where + when, link, task id; where = `WA group <name>` / `WA DM` / `Slack #channel` / `Slack DM` / `Slack thread in #channel` / `email` / `GitHub PR|issue` (+ "fwd via <where>" when forwarded), when = `MM-DD HH:MM` of the original ask, plus its age in days if > 1): "Your move": items where the owner must act now (reply, review, decide, push, deploy); then "Others / updates": items waiting on someone else and task news that needs no action from the owner), then a "My PRs" table of EVERY open PR authored by OWNER_GITHUB (ORG_GITHUB org) updated in the last 60 days, except PRs whose task is closed `canceled: archived by the owner`: link, last activity, review state (read all comments/reviews), CI, and who it waits on (the owner / reviewer / merge), then "FYI" one-liners. Every item links to its source. Quote text in OWNER_LANGS in its original language (CLAUDE.md "Languages").

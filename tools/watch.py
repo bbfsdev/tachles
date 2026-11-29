@@ -19,7 +19,7 @@ def ev(ok, link, ts, where, who, typ, gist):   # ok: True → event, None → ca
 
 # Slack (user token, read scopes; all of this Slack is dev scope): DMs, mentions, own posts, threads with the owner,
 # WATCH_CHANNELS read in full, and every thread/channel linked from an open task
-tok = {'Authorization': 'Bearer ' + env('~/.config/auto-claude/slack.env')['SLACK_USER_TOKEN']}
+tok = {'Authorization': 'Bearer ' + env('~/.config/tachles/slack.env')['SLACK_USER_TOKEN']}
 sl = lambda m, **p: get(f'https://slack.com/api/{m}?' + P.urlencode(p), tok)
 me, names = sl('auth.test')['user_id'], {}
 who = lambda u: names.get(u) or names.setdefault(u, sl('users.info', user=u).get('user', {}).get('real_name', u or '?'))
@@ -56,8 +56,8 @@ for e in gg('https://www.googleapis.com/calendar/v3/calendars/primary/events', u
 
 # WhatsApp (wa MCP over HTTP, its own read-only access in wa.env; skipped until that file exists). Chat routing:
 # WA_SKIP → drop; WA_DEV_ALLOW / WA_ACK_GROUPS / linked from an open task (wa:<chat>) / WATCH_KEYWORDS → pass; else → candidate
-if os.path.exists(H('~/.config/auto-claude/wa.env')):
-    w = env('~/.config/auto-claude/wa.env'); wh = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream', 'User-Agent': 'auto-claude-watch/1',
+if os.path.exists(H('~/.config/tachles/wa.env')):
+    w = env('~/.config/tachles/wa.env'); wh = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream', 'User-Agent': 'tachles-watch/1',
         'CF-Access-Client-Id': w['WA_CF_ID'], 'CF-Access-Client-Secret': w['WA_CF_SECRET']}; n = iter(range(1, 10**6))
     def rpc(method, params=None):
         r = R.urlopen(R.Request(w['WA_MCP_URL'], json.dumps({'jsonrpc': '2.0', 'id': next(n), 'method': method, 'params': params or {}}).encode(), wh), timeout=30)
@@ -65,7 +65,7 @@ if os.path.exists(H('~/.config/auto-claude/wa.env')):
         return json.loads(b if b.lstrip().startswith('{') else [l[5:] for l in b.splitlines() if l.startswith('data:')][-1])
     def wa(tool, **a):   # only these two read tools, never get_new_messages
         assert tool in ('list_chats', 'get_messages'); return json.loads(rpc('tools/call', {'name': tool, 'arguments': a})['result']['content'][0]['text'])
-    rpc('initialize', {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'auto-claude-watch', 'version': '1'}})
+    rpc('initialize', {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'tachles-watch', 'version': '1'}})
     lst = lambda k: [x.strip() for x in E.get(k, '').split(',') if x.strip()]
     for ch in wa('list_chats', limit=100)['chats']:
         if ch['last_ts'] <= since: break   # most recently active first
