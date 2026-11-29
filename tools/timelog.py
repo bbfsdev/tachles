@@ -3,22 +3,26 @@
 of Claude's reply to each (he reads it then), across ALL sessions of this account. Points closer than GAP minutes,
 in any session, are one working stretch; the stretch's minutes go to the session of the later point.
 Writes state/timelog.json and state/time.html (dashboard). Usage: timelog.py [--since YYYY-MM-DD]"""
-import glob, json, os, re, sys
+import glob, html, json, os, re, sys
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
-AC = os.path.expanduser("~/auto-claude"); TZ = timezone(timedelta(hours=2))   # local time
+AC = os.path.expanduser("~/auto-claude")
 SINCE = sys.argv[sys.argv.index("--since") + 1] if "--since" in sys.argv else "2026-11-01"
 GAP = 10   # idle cutoff, minutes (owner, Nov 21: 10)
 SKIP = re.compile(r"^(<task-notification|<local-command|<system-reminder|This session is being continued|\[mailbox\]"
                   r"|\[Cross-session|\[Your previous respons|Stop hook feedback)")
 
-def env(k):
-    m = re.search(rf'^{k}="([^"]*)"', open(os.path.expanduser("~/.config/auto-claude/owner.env")).read(), re.M)
-    return m.group(1) if m else ""
-AREAS = [(a, re.compile(r)) for a, r in (x.split("=", 1) for x in env("TASKS_AREAS").split(";") if "=" in x)]
-LESSON = [int(t[:2]) * 60 + int(t[3:]) for t in (env("LESSON") or "00:00-00:00").split("-")]   # daily lesson window (local), minutes
-DIRS = {"go-billing": "Billing", "go-archive": "Archive", "go-video": "Video", "go-captions": "Captions"}
+OWNER = open(os.path.expanduser("~/.config/auto-claude/owner.env")).read()
+env = lambda k: (m := re.search(rf'^(?:[^#\n]*;\s*)?{k}="([^"]*)"', OWNER, re.M)) and m[1] or ""
+pairs = lambda k: [x.split("=", 1) for x in env(k).split(";") if "=" in x]
+AREAS = [(a, re.compile(r)) for a, r in pairs("TASKS_AREAS")]
+TZ = ZoneInfo(env("TZ_NAME") or "UTC")
+HOME_NAME, HOME = env("HOME_NAME") or "Home", os.path.expanduser("~").replace("/", "-")
+LESSON = [int(t[:2]) * 60 + int(t[3:]) for t in (env("LESSON") or "00:00-00:00").split("-")]   # daily blocked window (local), minutes
+DIRS = dict(pairs("TIME_DIRS"))
+DESC = {HOME_NAME: "Home session: triage, digest, routing, auto-claude itself", "Other": "Other repos and sessions", **dict(pairs("AREA_DESC"))}
 
 task_of = {}   # session id -> task id, from tasks/<id>/session and renamed session.* files
 for f in glob.glob(f"{AC}/tasks/*/*/session*"):
@@ -31,11 +35,11 @@ def text(c):
 
 def label(sid, proj, first):
     t = task_of.get(sid) or (re.search(r"tasks/([\w.-]+/[\w.-]+)", first or "") or [None, None])[1]
-    if m := re.match(r"You are the (\w+) project session", first or ""): return f"{m[1]} (dispatcher)", m[1]
+    if m := re.match(r"You are the (\w+) project session", first or ""): return f"{m[1]} (dispatcher)", m[1] if m[1] in dict(AREAS) else "Other"
     if t: return t, next((a for a, r in AREAS if r.search(t)), "Other")
-    if proj == "-home-owner": return "Home (home)", "Home"
-    if proj == "-home-owner-auto-claude": return "auto-claude (other)", "Home"
-    d = proj.replace("-home-owner-", "")
+    if proj == HOME: return f"{HOME_NAME} (home)", HOME_NAME
+    if proj == HOME + "-auto-claude": return "auto-claude (other)", HOME_NAME
+    d = proj.replace(HOME + "-", "")
     return d, next((a for k, a in DIRS.items() if d.startswith(k)), "Other")
 
 pts = []   # (time, session label, area, prompt or "")
@@ -77,8 +81,9 @@ def agg(gap):
             "task": [[t, a, d, r(v)] for (t, a, d), v in task.items()], "hour": [[wd, h, r(v)] for (wd, h), v in hour.items()],
             "notes": notes, "total": r(sum(area.values()))}
 
-data = {"since": SINCE, "gap": GAP, "updated": datetime.now(TZ).strftime("%b %d, %H:%M"), **agg(GAP)}
+data = {"since": SINCE, "gap": GAP, "updated": datetime.now(TZ).strftime("%b %d, %H:%M %Z"), "today": datetime.now(TZ).strftime("%Y-%m-%d"), "lesson": env("LESSON"),
+        "areas": list(dict.fromkeys([HOME_NAME, *(a for a, _ in AREAS), *DIRS.values(), "Other"])), "desc": DESC, **agg(GAP)}
 json.dump(data, open(f"{AC}/state/timelog.json", "w"))
 tpl = open(f"{AC}/tools/time-page.html").read()
-open(f"{AC}/state/time.html", "w").write(tpl.replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")))
+open(f"{AC}/state/time.html", "w").write(tpl.replace("__HOME__", html.escape(HOME_NAME)).replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")))
 print(f"{data['total']}h")

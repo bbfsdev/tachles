@@ -71,6 +71,9 @@ Owner, accounts, org and mail scope: @~/.config/auto-claude/owner.env (local, ne
   Create a dedicated local DB `<name>_auto_<task>` and point the test env at it; drop it when done.
 - **Check for existing fixes first:** before drafting a fix, search open PRs and recent remote branches
   for the same files or failure; if one exists, point to it instead of duplicating.
+- **This repo stays generic:** before every push to the auto-claude repo, run `tools/check-generic.sh` and read the diff
+  for anything only this owner has (people, org, projects, hosts, paths, schedules); such values go in owner.env, the
+  repo keeps a placeholder or an env var name. Push only when both pass.
 - **Clones:** `~/auto-claude/<repo>-<task>` over HTTPS (no SSH key), local branch `auto/<task>`. Commit OK, never push.
   Name everything a task creates after its slug (clone `<repo>-<task>`, branch `auto/<task>`, containers and their
   DBs `*_<task>`): the daily `bin/auto-claude gc` cleans up after archived tasks by that name. When the task is

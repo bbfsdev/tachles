@@ -1,20 +1,20 @@
-<title>Hours</title>
+<title>__HOME__ Hours</title>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
 /* Layout: same family as the Task Board. Idle-gap switch + totals, then day bars, week bars, hour-of-day map, task table. */
 :root {
   --bg: #f5f6f8; --surface: #ffffff; --fg: #1b2230; --muted: #5d6779; --line: #dde1e8; --accent: #2457a6; --chip: #eef1f6;
-  --a-home: #2457a6; --a-billing: #b86e00; --a-archive: #2e7d4f; --a-privacy: #8a3fa8; --a-video: #c62828; --a-logins: #0f7c86; --a-captions: #7a6a1f; --a-other: #8a93a3;
+  --a0: #2457a6; --a1: #b86e00; --a2: #2e7d4f; --a3: #8a3fa8; --a4: #c62828; --a5: #0f7c86; --a6: #7a6a1f; --a-other: #8a93a3;
   --font-body: "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
 }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
   --bg: #12151c; --surface: #1a1f29; --fg: #e4e8f0; --muted: #98a2b5; --line: #2b3240; --accent: #7aa7ec; --chip: #232a37;
-  --a-home: #7aa7ec; --a-billing: #e0a24a; --a-archive: #6cc290; --a-privacy: #c58be0; --a-video: #ef6b6b; --a-logins: #5cc4cc; --a-captions: #cdb95a; --a-other: #8f98a8; color-scheme: dark } }
+  --a0: #7aa7ec; --a1: #e0a24a; --a2: #6cc290; --a3: #c58be0; --a4: #ef6b6b; --a5: #5cc4cc; --a6: #cdb95a; --a-other: #8f98a8; color-scheme: dark } }
 :root[data-theme="dark"] {
   --bg: #12151c; --surface: #1a1f29; --fg: #e4e8f0; --muted: #98a2b5; --line: #2b3240; --accent: #7aa7ec; --chip: #232a37;
-  --a-home: #7aa7ec; --a-billing: #e0a24a; --a-archive: #6cc290; --a-privacy: #c58be0; --a-video: #ef6b6b; --a-logins: #5cc4cc; --a-captions: #cdb95a; --a-other: #8f98a8; color-scheme: dark }
+  --a0: #7aa7ec; --a1: #e0a24a; --a2: #6cc290; --a3: #c58be0; --a4: #ef6b6b; --a5: #5cc4cc; --a6: #cdb95a; --a-other: #8f98a8; color-scheme: dark }
 * { box-sizing: border-box }
 body { background: var(--bg); color: var(--fg); font: 14px/1.45 var(--font-body); padding-inline: 16px; padding-block: 0 48px }
 main { max-width: 1100px; margin: 0 auto; display: grid; gap: 18px }
@@ -46,7 +46,7 @@ tr.t { cursor: pointer } tr.n td { color: var(--muted); font-size: .82rem; backg
 @media (prefers-reduced-motion: reduce) { * { transition: none !important } }
 </style>
 <main>
-  <header><h1>Hours</h1><span class="muted" id="upd"></span></header>
+  <header><h1>__HOME__ Hours</h1><span class="muted" id="upd"></span></header>
   <div>
     <p class="muted" style="margin:0">Your own time in all Claude sessions since <span id="since"></span>. Prompts and the replies you read
       count as one working stretch while they are less than <span id="gap"></span> minutes apart.</p>
@@ -62,19 +62,16 @@ tr.t { cursor: pointer } tr.n td { color: var(--muted); font-size: .82rem; backg
 </main>
 <script>
 const D = __DATA__;
-const AREAS = ["Home","Billing","Archive","Privacy","Video","Logins","Captions","Other"];
-const col = a => `var(--a-${(AREAS.includes(a) ? a : "Other").toLowerCase()})`;
+const AREAS = D.areas, DESC = D.desc;   // from owner.env: HOME_NAME, TASKS_AREAS, AREA_DESC
+const col = a => a === "Other" ? "var(--a-other)" : `var(--a${AREAS.indexOf(a) % 7})`;
 const WD = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];   // data weekday: Mon=0 .. Sun=6
-const DESC = { Home: "Home session: triage, digest, routing, auto-claude itself", Billing: "Billing: payments, pricing, coupons, membership",
-  Archive: "Media archive: search, feed, SEO", Privacy: "Cookies, consents, privacy policy", Video: "Video rooms",
-  Logins: "Logins and users", Captions: "Captions broadcast", Other: "Other repos and sessions" };
 const st = { on: new Set(AREAS), per: "week" };
-try { Object.assign(st, JSON.parse(localStorage.getItem("hh") || "{}"), { on: new Set(JSON.parse(localStorage.getItem("hh-on") || "null") || AREAS) }) } catch (e) {}
-const save = () => { try { localStorage.setItem("hh", JSON.stringify({ per: st.per })); localStorage.setItem("hh-on", JSON.stringify([...st.on])) } catch (e) {} };
+try { const off = JSON.parse(localStorage.getItem("hh-off") || "[]"); Object.assign(st, JSON.parse(localStorage.getItem("hh") || "{}")); st.on = new Set(AREAS.filter(a => !off.includes(a))) } catch (e) {}
+const save = () => { try { localStorage.setItem("hh", JSON.stringify({ per: st.per })); localStorage.setItem("hh-off", JSON.stringify(AREAS.filter(a => !st.on.has(a)))) } catch (e) {} };
 const fmt = h => h >= 10 ? h.toFixed(0) : h.toFixed(1);
 const iso = d => d.toISOString().slice(0, 10);
 const label = s => new Date(s + "T12:00").toLocaleDateString("en-US", { month: "short", day: "numeric" });
-const today = iso(new Date(Date.now() + 2 * 3600e3));
+const today = D.today;
 const wkStart = s => { const d = new Date(s + "T12:00"); d.setDate(d.getDate() - d.getDay()); return iso(d) };
 
 function bars(el, rows, keys, lab) {   // rows: [key, area, hours, of them in the lesson]
@@ -94,7 +91,7 @@ function bars(el, rows, keys, lab) {   // rows: [key, area, hours, of them in th
     if (tot[i]) s += `<text x="${x + (bw - 6) / 2}" y="${y - 3}" text-anchor="middle">${fmt(tot[i])}</text>`;
     if (keys.length < 20 || i % 2 === 0 || i === keys.length - 1) s += `<text x="${x + (bw - 6) / 2}" y="${H - 8}" text-anchor="middle">${lab(k)}</text>` });
   const used = AREAS.filter(a => keys.some(k => by[k]?.[a]));
-  el.innerHTML = s + "</svg>" + `<ul class="key">${used.map(a => `<li><span class="sw" style="background:${col(a)}"></span><b>${a}</b> ${DESC[a]}</li>`).join("")}<li><span class="sw hx"></span>hatched = during the lesson</li></ul>`;
+  el.innerHTML = s + "</svg>" + `<ul class="key">${used.map(a => `<li><span class="sw" style="background:${col(a)}"></span><b>${a}</b> ${DESC[a] || ""}</li>`).join("")}${D.lesson ? `<li><span class="sw hx"></span>hatched = during the lesson (${D.lesson})</li>` : ""}</ul>`;
 }
 
 function render() {
@@ -107,7 +104,7 @@ function render() {
   const days = [...new Set(day.map(r => r[0]))].length || 1;
   const T = [["Today", r => r[0] === today], ["This week", r => r[0] >= wk], ["Last week", r => r[0] >= lw && r[0] < wk], ["Avg per working day", () => true, days], ["Since " + label(D.since), () => true]];
   document.getElementById("tiles").innerHTML = T.map(([t, f, n = 1]) => `<div class="tile"><span class="muted">${t}</span><b>${fmt(sum(f) / n)} h</b><span class="muted">+${fmt(sum(f, 0) / n)} in lesson</span></div>`).join("");
-  const dk = []; for (let d = new Date(Date.now() + 2 * 3600e3 - 13 * 864e5); iso(d) <= today; d = new Date(+d + 864e5)) if (iso(d) >= D.since) dk.push(iso(d));
+  const dk = []; for (let d = new Date(Date.parse(today) - 13 * 864e5); iso(d) <= today; d = new Date(+d + 864e5)) if (iso(d) >= D.since) dk.push(iso(d));
   bars(document.getElementById("days"), g.day, dk, k => label(k));
   const wks = [...new Set(g.week.map(r => r[0]))].sort().slice(-8);
   bars(document.getElementById("weeks"), g.week, wks, k => label(k));
