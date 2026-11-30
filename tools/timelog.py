@@ -22,7 +22,7 @@ TZ = ZoneInfo(env("TZ_NAME") or "UTC")
 HOME_NAME, HOME = env("HOME_NAME") or "Home", os.path.expanduser("~").replace("/", "-")
 LESSON = [int(t[:2]) * 60 + int(t[3:]) for t in (env("LESSON") or "00:00-00:00").split("-")]   # daily blocked window (local), minutes
 DIRS = dict(pairs("TIME_DIRS"))
-DESC = {HOME_NAME: "Home session: triage, digest, routing, tachles itself", "Other": "Other repos and sessions", **dict(pairs("AREA_DESC"))}
+DESC = {HOME_NAME: "Home session: triage, digest, routing, tachles itself", "Meetings": "Technical org meetings (Calendar, state/meetings.tsv)", "Other": "Other repos and sessions", **dict(pairs("AREA_DESC"))}
 
 task_of = {}   # session id -> task id, from tasks/<id>/session and renamed session.* files
 for f in glob.glob(f"{AC}/tasks/*/*/session*"):
@@ -66,23 +66,28 @@ for f in glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl")):
         last_reply, prompt_ts = None, ts
     if last_reply and lab: pts.append((last_reply, *lab, ""))
 pts = sorted(p for p in pts if p[0] >= since)
+MF = f"{AC}/state/meetings.tsv"   # technical meetings: the morning digest appends rows, judged like the owner's verdicts in it
+MEETS = [(datetime.fromisoformat(r[0]), datetime.fromisoformat(r[1]), r[3], r[4]) for r in
+         (l.rstrip("\n").split("\t") + [""] * 5 for l in (open(MF) if os.path.exists(MF) else [])) if r[2] == "yes" and r[0] >= SINCE]
 
 def agg(gap):
     day, week, area, task, hour, ld, lw = (defaultdict(float) for _ in range(7)); notes = defaultdict(list)
-    for (a, *_), (b, lab, ar, note) in zip(pts, pts[1:]):
-        mins = (b - a).total_seconds() / 60
-        if mins > gap or mins <= 0: continue
+    def add(b, lab, ar, mins, note):
         lt = b.astimezone(TZ); d = lt.strftime("%Y-%m-%d"); w = (lt - timedelta(days=(lt.weekday() + 1) % 7)).strftime("%Y-%m-%d")
         day[d, ar] += mins; week[w, ar] += mins; area[ar] += mins; task[lab, ar, d] += mins; hour[lt.weekday(), lt.hour] += mins
         if LESSON[0] <= lt.hour * 60 + lt.minute < LESSON[1]: ld[d, ar] += mins; lw[w, ar] += mins   # in the lesson
         if note: notes[lab] = (notes[lab] + [f"{lt:%b %d %H:%M} {note}"])[-8:]
+    for (a, *_), (b, lab, ar, note) in zip(pts, pts[1:]):
+        mins = (b - a).total_seconds() / 60
+        if 0 < mins <= gap and not any(s <= b <= e for s, e, *_ in MEETS): add(b, lab, ar, mins, note)   # in a meeting: counted below
+    for s, e, title, who in MEETS: add(e, title, "Meetings", (e - s).total_seconds() / 60, f"with {who}" if who else "")
     r = lambda x: round(x / 60, 2)
     return {"day": [[d, a, r(v), r(ld[d, a])] for (d, a), v in sorted(day.items())], "week": [[w, a, r(v), r(lw[w, a])] for (w, a), v in sorted(week.items())],
             "task": [[t, a, d, r(v)] for (t, a, d), v in task.items()], "hour": [[wd, h, r(v)] for (wd, h), v in hour.items()],
             "notes": notes, "total": r(sum(area.values()))}
 
 data = {"since": SINCE, "gap": GAP, "updated": datetime.now(TZ).strftime("%b %d, %H:%M %Z"), "today": datetime.now(TZ).strftime("%Y-%m-%d"), "lesson": env("LESSON"),
-        "areas": list(dict.fromkeys([HOME_NAME, *(a for a, _ in AREAS), *DIRS.values(), "Other"])), "desc": DESC, **agg(GAP)}
+        "areas": list(dict.fromkeys([HOME_NAME, *(a for a, _ in AREAS), *DIRS.values(), "Meetings", "Other"])), "desc": DESC, **agg(GAP)}
 json.dump(data, open(f"{AC}/state/timelog.json", "w"))
 tpl = open(f"{AC}/tools/time-page.html").read()
 open(f"{AC}/state/time.html", "w").write(tpl.replace("__HOME__", html.escape(HOME_NAME)).replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")))
