@@ -3,7 +3,7 @@
 Owner, accounts, org and mail scope: @~/.config/tachles/owner.env (local, never committed). "The owner" = OWNER_NAME there; "the org" = ORG.
 
 - **NO external side effects** unless the owner approves that exact action in this session (see Outward actions). No Slack send/draft/react/canvas, no GitHub comments/reviews/PRs/branches/pushes, no email send/draft/label/trash, no calendar or Drive changes. Output goes only to files in ~/tachles, except the home session republishing the owner's private task page (TASKS_PAGE_URL) when render asks. The owner decides and sends.
-- **Production is READ-ONLY** (see ~/.claude/CLAUDE.md): SELECT/subscribe/GET only. Don't start demos.
+- **Production is READ-ONLY** (see ~/.claude/CLAUDE.md): SELECT/subscribe/GET only. Demos run locally against local services (prod Keycloak login only with the owner's OK, done by him).
 - **Task id** = `<project>/<task>`: project = repo name (e.g. `billing-api`), or an area if no repo (e.g. `membership`); task = short kebab slug saying what it is about, never a bare number (`keep-specials-on-email-merge`, `missing-translation`; not `review-pr-39`).
 - **Task file** `tasks/<id>/task.md` — header lines, then free notes:
   ```

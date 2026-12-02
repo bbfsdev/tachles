@@ -26,6 +26,9 @@ Use when the owner wants to go through a PR's diff with you ("show me the diffs 
    To shorten, skip whole lines only and mark the gap with `  ✂ … N lines skipped (what they do)`.
    Reviewer notes go only on separate lines or after the code as `// ◀ NOTE: …`, so it's clear they're not in the code.
    Proposed code (fixes, shorter versions) goes in a separate ```diff block against H0, labelled "suggested, not in the PR".
+   If the chunk has a visible or UI-triggered effect, show its marked-up screenshot (BASE | H0 when it changes
+   behaviour) right after the code: **Visual showcase**, iterative-review skill. Shoot each feature before chunk 1;
+   shoot a comment's effect when the owner approves it.
 3. Answer the owner's questions plainly. Record only the comments they approve in `tasks/<id>/review-draft.md`,
    anchored file:line at H0 (check with `git show H0:<file>`), with their severity.
 4. At the end: the **Closing summary** (iterative-review skill), a table of all comments, the proposed verdict and the exact Slack note. Post (pending review →
