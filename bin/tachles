@@ -69,7 +69,7 @@ case "${1:-}" in
   publisher)   # (re)start the small Publisher session that republishes the pages (interactive: only it has the Artifact tool)
     tmux kill-window -t "${PUBLISH_SESSION:-Publisher}" 2>/dev/null || true
     tmux new-window -d -n "${PUBLISH_SESSION:-Publisher}" -c "$AC" "claude --session-id $(uuidgen) -n ${PUBLISH_SESSION:-Publisher} --model haiku \
-      --permission-mode auto --allowedTools Artifact,SendMessage,ToolSearch --strict-mcp-config --setting-sources '' --settings '{\"remoteControlAtStartup\":false}' \"\$(sed s/__HOME__/$HOME_SESSION/g $AC/prompts/publisher.md)\"" ;;
+      --permission-mode auto --allowedTools Artifact,ArtifactComments,ToolSearch --strict-mcp-config --setting-sources '' --settings '{\"remoteControlAtStartup\":false}' \"\$(sed s/__HOME__/$HOME_SESSION/g $AC/prompts/publisher.md)\"" ;;
   restart)   # restart the home session fresh; the old one first saves what's still open to state/home-open.md
     p=$(tmux list-panes -a -F '#{pane_id} #{pane_pid}' | while read i pp; do
       ps -o args= -p $pp --ppid $pp | grep -qE "^claude .*(-n|--resume) $HOME_SESSION( |$)" && echo $i; done | head -1)
