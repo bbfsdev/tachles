@@ -2,7 +2,6 @@
   "permissions": {
     "defaultMode": "auto",
     "deny": [
-      "Bash(git push:*)",
       "mcp__gitlab",
       "mcp__wa__get_new_messages",
       "mcp__claude_ai_Slack__slack_send_message_draft",
@@ -18,15 +17,12 @@
       "mcp__claude_ai_Slack__slack_get_file_upload_url",
       "mcp__claude_ai_Slack__slack_complete_file_upload",
       "mcp__github__assign_copilot_to_issue",
-      "mcp__github__create_branch",
       "mcp__github__create_or_update_file",
-      "mcp__github__create_pull_request",
       "mcp__github__create_repository",
       "mcp__github__delete_file",
       "mcp__github__fork_repository",
       "mcp__github__issue_write",
       "mcp__github__merge_pull_request",
-      "mcp__github__push_files",
       "mcp__github__request_copilot_review",
       "mcp__github__sub_issue_write",
       "mcp__github__update_pull_request_branch",
@@ -63,6 +59,18 @@
       "mcp__claude_ai_Google_Drive__copy_file",
       "mcp__claude_ai_Google_Drive__share_file",
       "mcp__claude_ai_Google_Drive__trash_file"
+    ],
+    "ask": [
+      "Bash(git push:*)",
+      "Bash(gh pr:*)",
+      "mcp__github__create_pull_request",
+      "mcp__github__create_branch",
+      "mcp__github__push_files",
+      "mcp__github__add_issue_comment",
+      "mcp__github__pull_request_review_write",
+      "mcp__github__add_comment_to_pending_review",
+      "mcp__github__update_pull_request",
+      "mcp__claude_ai_Slack__slack_send_message"
     ]
   }
 }
