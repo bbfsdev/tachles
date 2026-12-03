@@ -29,4 +29,4 @@ clones `~/tachles/<repo>-<task>`. Resume any run: `claude --resume <session>`.
 - `CLAUDE.md` — rules every run follows (no side effects, production read-only, task id, priority, task file)
 - `prompts/digest.md` — the morning prompt; `prompts/inbox.md` — the hourly prompt
 - `state/` (git-ignored): `changes` (refresh log), `inbox.log`, `inbox-since`, `gh-since`, queues
-- `.claude/settings.json` — guardrails: Slack/GitHub/Gmail/Calendar/Drive write tools, GitLab, `git push`, `gh` are denied
+- `.claude/settings.json` — guardrails: GitLab and selected Slack/GitHub/Gmail/Calendar/Drive write tools are denied; `git push`, `gh pr`, the GitHub branch/PR/push/comment/review tools and Slack send are `ask`: interactive sessions prompt the owner, unattended `-p` runs are refused (other forms, e.g. `git -C … push`, are left to auto mode)

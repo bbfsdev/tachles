@@ -74,7 +74,7 @@ Owner, accounts, org and mail scope: @~/.config/tachles/owner.env (local, never 
 - **This repo stays generic:** before every push to the tachles repo, run `tools/check-generic.sh` and read the diff
   for anything only this owner has (people, org, projects, hosts, paths, schedules); such values go in owner.env, the
   repo keeps a placeholder or an env var name. Push only when both pass.
-- **Clones:** `~/tachles/<repo>-<task>` over HTTPS (no SSH key), local branch `auto/<task>`. Commit OK, never push.
+- **Clones:** `~/tachles/<repo>-<task>` over HTTPS (no SSH key), local branch `auto/<task>`. Commit OK; push only after the owner approves it in this session (Outward actions).
   Name everything a task creates after its slug (clone `<repo>-<task>`, branch `auto/<task>`, containers and their
   DBs `*_<task>`): the daily `bin/tachles gc` cleans up after archived tasks by that name. When the task is
   closed, close its session: `bin/tachles close <id>` (from the task's own session: `CLOSE_DELAY=60 bin/tachles close <id>`
