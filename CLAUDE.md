@@ -53,6 +53,7 @@ Owner, accounts, org and mail scope: @~/.config/tachles/owner.env (local, never 
   or WhatsApp (review asks, PTAL, ordered lists, questions, the owner's own updates); only the link differs
   (permalink / `wa:<chat> <time>`). Anyone else on WhatsApp counts only if the message is explicitly the org's dev work
   (names an org repo, PR, system or dev task). Personal chats/chit-chat: skip, don't list or count.
+  What GMAIL_SCOPE marks as not the owner's duty is skipped in every source (WhatsApp too): no task, update or notify.
 - **ACK-only groups** (WA_ACK_GROUPS in owner.env): keep scanning, items can concern the owner, but most are
   ACK-only. Default: an FYI line in state/updates.md, not a task. Create a task only if the owner is mentioned or
   replied to, he answered there himself, or it names his projects (PROJECTS in owner.env).
