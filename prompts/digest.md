@@ -9,7 +9,10 @@ You are the tachles morning run (rules in CLAUDE.md — no external side effects
      (don't list, count or summarise it). When unsure, leave it out. Keep non-English names/subjects as the original strings.
      Skip newsletters, promos and GitHub/Slack notification mails (covered above).
    - WhatsApp: the same as prompts/inbox.md (CLAUDE.md "Relevance"/"Grouping": dev people count like in Slack).
-   - Calendar: today's events, except CAL_SKIP (out of scope).
+   - Calendar (every calendar in CALENDARS): today's events, except CAL_SKIP (out of scope).
+   - Meetings for the hours page: every event since the last digest in CALENDARS that the owner didn't decline →
+     append `<start>\t<end>\t<yes|no>\t<title>\t<attendees' email names, not the owner>` to state/meetings.tsv (ISO
+     times with offset; skip rows already there). yes = org technical work (GMAIL_SCOPE); no = anything else.
    - Look back 14 days for org threads (Slack/Gmail/WhatsApp) whose last message waits on the owner and that have no task yet → an event (step 2).
    - state/inbox.log and state/changes since the last digest (hourly/15-min runs): reuse their tasks, don't create duplicates;
      list the items that arrived overnight.

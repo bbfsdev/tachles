@@ -46,8 +46,8 @@ for i in gg(GM, q=f'after:{int(since)} -from:me -from:notifications@github.com -
     ok = any('@' + d in a for d in E['ORG_DOMAINS'].split()) or m['threadId'] in tasks or any(k in a for k in known) or None
     ev(ok, f"https://mail.google.com/mail/u/0/#all/{i['id']}", int(m['internalDate']) / 1000, 'email', h.get('From', ''), 'ask', h.get('Subject', '') + ' — ' + m.get('snippet', ''))
 soon = str(D.date.today() + D.timedelta(days=2))
-for e in gg('https://www.googleapis.com/calendar/v3/calendars/primary/events', updatedMin=D.datetime.fromtimestamp(since, D.timezone.utc).isoformat(),
-            showDeleted='true', singleEvents='true', maxResults=100).get('items', []):
+for e in (e for cal in E.get('CALENDARS', 'primary').split() for e in gg(f'https://www.googleapis.com/calendar/v3/calendars/{P.quote(cal)}/events', updatedMin=D.datetime.fromtimestamp(since, D.timezone.utc).isoformat(),
+            showDeleted='true', singleEvents='true', maxResults=100).get('items', [])):
     s, st = e.get('summary', ''), (e.get('start', {}).get('dateTime') or e.get('start', {}).get('date') or '9')
     ask = any(x.get('self') and x.get('responseStatus') == 'needsAction' for x in e.get('attendees', []))
     ok = not (s and s in E.get('CAL_SKIP', '')) and (ask or st[:10] <= soon)
