@@ -61,6 +61,7 @@ tr.area td { background: var(--bg); cursor: pointer; font-size: .9rem }
     <button id="f-p3" data-p="P3" aria-pressed="false">P3</button>
     <select id="f-status" aria-label="Status"><option value="">Any status</option></select>
     <select id="f-project" aria-label="Project"><option value="">Any project</option></select>
+    <button id="ex">Expand all</button><button id="co">Collapse all</button>
     <span class="count" id="count"></span>
   </div>
   <div class="wrap"><table>
@@ -82,7 +83,7 @@ TASKS.forEach((t, i) => {
 });
 const S = (k, d) => { try { return localStorage.getItem(k) ?? d } catch (e) { return d } };
 const W = (k, v) => { try { localStorage.setItem(k, v) } catch (e) {} };
-let pri = S("pri", ""), st = S("st", ""), proj = S("proj", ""), q = "", sortK = S("sortK", ""), sortDir = +S("sortDir", 1), open = new Set(), areas = new Set(JSON.parse(S("areas", "[]")));
+let pri = S("pri", ""), st = S("st", ""), proj = S("proj", ""), q = "", sortK = S("sortK", ""), sortDir = +S("sortDir", 1), open = new Set(), ax = JSON.parse(S("ax", "{}"));
 const fill = (id, vals) => { const s = document.getElementById(id); [...new Set(vals)].sort().forEach(v => s.add(new Option(v, v))) };
 fill("f-status", TASKS.map(t => t.st));
 const AREAS = __AREAS__.map(([a, r]) => [a, new RegExp(r)]);   // owner.env TASKS_AREAS; unmatched → Other
@@ -98,17 +99,17 @@ function render() {
     words.every(w => strip(t.id + " " + t.title + " " + t.status + " " + t.size + " " + t.done + " " + t.ups.join(" ")).toLowerCase().includes(w)));
   if (sortK) ts = [...ts].sort((a, b) => { const x = a[sortK], y = b[sortK];
     return (typeof x === "number" ? x - y : strip(String(x)).localeCompare(strip(String(y)))) * sortDir || a.i - b.i });
-  const on = a => pri || st || proj || q || areas.has(a);   // any filter/search expands the matching areas
+  const on = (a, d = pri || st || proj || q) => a in ax ? ax[a] : !!d;   // a click or Expand/Collapse all wins until the next filter change; else any filter/search expands
   document.getElementById("rows").innerHTML = [...AREAS.map(([a]) => a), "Other"].map(a => [a, ts.filter(t => t.area === a)]).filter(([, g]) => g.length)
     .map(([a, g]) => `<tr class="row area" data-area="${a}" tabindex="0" aria-expanded="${!!on(a)}"><td colspan="8">${on(a) ? "▾" : "▸"} <b>${a}</b> · ${g.length} tasks · top ${g.map(t => t.pri).sort()[0]}
       · ${g.filter(t => t.st === "ready-for-review").length} ready · oldest ${Math.max(...g.map(t => t.age))}d</td></tr>` + (on(a) ? g.map(taskRow).join("") : "")).join("")
     || '<tr><td colspan="8" class="empty">No tasks match these filters.</td></tr>';
-  const as = ARCH.filter(a => words.every(w => strip(a.id + " " + a.title + " " + a.reason).toLowerCase().includes(w))), ao = q || areas.has("Archived");
+  const as = ARCH.filter(a => words.every(w => strip(a.id + " " + a.title + " " + a.reason).toLowerCase().includes(w))), ao = on("Archived", q);
   if (as.length) document.getElementById("rows").insertAdjacentHTML("beforeend", `<tr class="row area" data-area="Archived" tabindex="0" aria-expanded="${!!ao}"><td colspan="8">${ao ? "▾" : "▸"} <b>Archived</b> · ${as.length} closed tasks</td></tr>` +
     (ao ? as.map(a => `<tr><td class="small">${a.closed}</td><td><span class="slug">${a.id.replace("/", "/<wbr>")}</span></td><td colspan="4"><span class="title">${a.title}</span></td><td colspan="2" class="small">${a.reason}</td></tr>`).join("") : ""));
   document.getElementById("count").textContent = `${ts.length} of ${TASKS.length} tasks · ` +
     ["P0", "P1", "P2", "P3"].map(p => [p, ts.filter(t => t.pri === p).length]).filter(c => c[1]).map(c => c.join(" ")).join(" · ");
-  document.querySelectorAll(".bar button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.p === pri)));
+  document.querySelectorAll(".bar button[data-p]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.p === pri)));
   document.querySelectorAll("th").forEach(h => h.setAttribute("aria-sort", h.dataset.k === sortK ? (sortDir > 0 ? "ascending" : "descending") : "none"));
 }
 function taskRow(t) {
@@ -126,14 +127,17 @@ function taskRow(t) {
       <h3>Since</h3><div>${t.since || "—"}</div></td></tr>` : "";
     return row + det;
 }
-document.querySelectorAll(".bar button").forEach(b => b.onclick = () => { pri = b.dataset.p; W("pri", pri); render() });
-document.getElementById("f-status").onchange = e => { st = e.target.value; W("st", st); render() };
-document.getElementById("f-project").onchange = e => { proj = e.target.value; W("proj", proj); render() };
-document.getElementById("q").oninput = e => { q = e.target.value; render() };
+const R = () => { ax = {}; W("ax", "{}"); render() };   // a filter change drops area clicks, so the filter expands its matches again
+document.querySelectorAll(".bar button[data-p]").forEach(b => b.onclick = () => { pri = b.dataset.p; W("pri", pri); R() });
+document.getElementById("f-status").onchange = e => { st = e.target.value; W("st", st); R() };
+document.getElementById("f-project").onchange = e => { proj = e.target.value; W("proj", proj); R() };
+document.getElementById("q").oninput = e => { q = e.target.value; R() };
 document.querySelectorAll("th").forEach(h => h.onclick = () => {
   sortDir = sortK === h.dataset.k ? -sortDir : (h.dataset.k === "age" ? -1 : 1); sortK = h.dataset.k; W("sortK", sortK); W("sortDir", sortDir); render() });
 const flip = (s, k) => s.has(k) ? s.delete(k) : s.add(k);
-const toggle = tr => { if (!tr) return; tr.dataset.area ? (flip(areas, tr.dataset.area), W("areas", JSON.stringify([...areas]))) : flip(open, tr.dataset.id); render() };
+const setAreas = (trs, v) => { trs.forEach(tr => ax[tr.dataset.area] = v ?? tr.getAttribute("aria-expanded") !== "true"); W("ax", JSON.stringify(ax)); render() };
+const toggle = tr => { if (!tr) return; tr.dataset.area ? setAreas([tr]) : (flip(open, tr.dataset.id), render()) };
+["ex", "co"].forEach(id => document.getElementById(id).onclick = () => setAreas(document.querySelectorAll("tr.area"), id === "ex"));
 const dt = document.getElementById("dt"), dr = document.getElementById("draft");
 // An action asks for an optional reason, then goes to the home session as a "send to Claude" comment; if that fails, into the copyable prompt
 const CM = window.claude?.use?.("comments") ?? Promise.resolve(null), msg = document.getElementById("msg"), rows = document.getElementById("rows");
