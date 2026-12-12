@@ -31,8 +31,9 @@ Owner, accounts, org and mail scope: @~/.config/tachles/owner.env (local, never 
   goes to the task's session: `bin/tachles ask <id> "<question>"` (resumes it, or starts one if none).
   That session writes `tasks/<id>/answer.md` and one `## Updates` line.
   A task may hold several PRs and branches; still one session. Only one run per task at a time (tasks/<id>/.lock).
-  Opening a task interactively (tmux window, resume) always uses auto mode:
-  `claude --resume <sid> --permission-mode auto` (new: `--session-id <uuid> --permission-mode auto`).
+  Opening a task interactively (tmux window, resume) always uses auto mode and names both the window and the
+  session by the task id: `tmux new-window -n <id> "claude --resume <sid> -n <id> --permission-mode auto"`
+  (new: `--session-id <uuid>` instead of `--resume <sid>`).
 - **Project sessions:** areas in PROJECT_SESSIONS (owner.env) have a dispatcher session (prompts/project.md). It does no
   task work: it routes to task sessions (`bin/tachles ask <id> "..."`) and keeps the project overview. The home
   session sends work for those areas to the dispatcher, not to the task session directly.
