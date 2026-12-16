@@ -4,6 +4,7 @@ it with the existing tasks; do NOT prepare anything here (the task's session doe
    a PR linked to it (description, "together with", same Slack ask) → the same person + topic → a `blocked-by:` it is
    about. Search ALL tasks/*/*/task.md, closed ones (`status: done`) too. Read the candidate task.md files before deciding.
    Also apply prompts/inbox.md step 1 notes (review asks, the owner's own messages → waiting task, cc'd mail → P3).
+   A review ask for someone else's PR gets the header `name: (R)<repo>#<N>/<task>` (CLAUDE.md).
 2. Act, then write exactly one line `<outcome>\t<task id or ->` to the file named OUT below:
    - existing (open task): append `- MM-DD HH:MM <who>: <what> (<link>)` under `## Updates`; if it answers the person the
      owner waited on, set `status: new`. A blocker event updates EVERY open task with that `blocked-by:` (one line each;

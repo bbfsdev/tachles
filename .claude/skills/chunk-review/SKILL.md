@@ -11,6 +11,7 @@ Use when the owner wants to go through a PR's diff with you ("show me the diffs 
    - **Session scope**: if this task/session covers more than one PR, say so up front as a list, one line each:
      `org/repo#N — title · head · state · review: done/drafted/not started`, mark **▶ the one reviewed now**,
      and the order to go through the rest. Never review a PR the owner didn't pick from that list.
+   Someone else's PR: task.md has `name: (R)<repo>#<N>/<task>` (CLAUDE.md); add it if missing and tell the owner to `/rename` to it.
    Then the PR in 2–3 plain lines (what it does for users, why) and whether its description matches the code.
    Always add: total LOC (+/−) and the number of changed files, and related PRs (linked in the description or
    touching the same code/topic) as `#N state — title`.
