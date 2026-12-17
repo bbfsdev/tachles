@@ -19,7 +19,7 @@ Use when the owner wants to go through a PR's diff with you ("show me the diffs 
    change is (data structures/types, schema or migration, interfaces/headers e.g. C++ `.h`, API contracts), then the
    code that implements it, then callers, handlers and wiring, so each chunk reads as a consequence of earlier ones.
    Group tiny related files. Skip tests and generated files unless asked, and say what was skipped. Label "chunk k of N".
-2. Per chunk (~40 lines): 1–2 plain lines on what it does, the code, then ✅ fine / ⚠️ blocking /
+2. Per chunk (~40 lines): 1–2 plain lines on what it does, the code, then ✅ fine / ⚠️ blocking (someone else's PR: trivial / non-trivial, iterative-review step 3) /
    💡 optional (always offer shorter or more readable code) / ❓ question, and a recommendation. Wait for the owner.
    **Code is the chunk's diff, as a ```diff block**: the hunk copied from `git diff BASE..H0` with its `-` removed,
    `+` added and ` ` context lines, NEVER changed (no inlined constants, renamed or merged lines, paraphrased calls
@@ -32,6 +32,6 @@ Use when the owner wants to go through a PR's diff with you ("show me the diffs 
    shoot a comment's effect when the owner approves it.
 3. Answer the owner's questions plainly. Record only the blocking comments they approve in `tasks/<id>/review-draft.md`
    (an optional one only if the owner asks for it by name),
-   anchored file:line at H0 (check with `git show H0:<file>`), with their severity.
+   anchored file:line at H0 (check with `git show H0:<file>`); on someone else's PR prefixed "must fix" (trivial) or "blocking" (non-trivial).
 4. At the end: the **Closing summary** (iterative-review skill), a table of all comments, the proposed verdict and the exact Slack note. Post (pending review →
    inline comments → submit) only after the owner approves that verdict and text verbatim.
