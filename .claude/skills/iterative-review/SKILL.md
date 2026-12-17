@@ -27,7 +27,8 @@ session classifies (confirms or overrides severity), fixes, commits, and writes 
    each against the code and the discussion; drop false ones with a one-line reason.
    **Simplify** findings (a smaller, shorter or more readable version that does the same) are reported as
    optional, but they keep the loop going like blocking ones.
-4. If there are no blocking and no simplify findings → stop. Else fix ALL findings (blocking and optional),
+4. If there are no blocking and no simplify findings → stop (external PR: no blocking → stop). Else fix ALL
+   findings (blocking and optional; external PR: blocking only),
    add or adjust tests, commit `review round N: <summary>`, go to round N+1.
 5. Stop after 5 rounds even if blocking findings remain; report them as unresolved.
 
@@ -67,7 +68,8 @@ chunk 1, a comment when approved; comments-review: per item.
   - Round-1 findings map directly. Later-round findings: keep only if the issue exists at H0; drop any that
     only concern our own fix commits.
   - Write each fix as a suggestion ("consider …" or a small diff against H0), not as "I changed".
-  - Group into **Blocking** (→ request changes) and **Optional**. Address every existing reviewer comment
+  - Draft only **Blocking** comments (→ request changes). Optional findings are listed to the owner (summary.md,
+    closing summary), never drafted or posted unless he asks for that one. Address every existing reviewer comment
     (agree / disagree / follow-up).
   - Keep `auto/review-<task>` local as a reference fix. Never push it without approval.
 
@@ -77,6 +79,6 @@ Short, in this order:
 - **Size:** `+A/−D LOC, F files` (tests/generated counted apart).
 - **Core idea:** what it changes and why, 1–2 plain lines; **how:** the approach in 1–2 lines (main types/flow).
 - **Blocking:** numbered, one line each with file:line (or "none").
-- **Optional:** numbered, one line each (or "none").
+- **Optional:** numbered, one line each (or "none"); for the owner only, not posted.
 - **Showcase:** links to `shots/` (or why none).
 - **Verdict:** approve / request changes / comment.
