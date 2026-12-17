@@ -105,11 +105,10 @@ case "${1:-}" in
   triage)   # triage "<event line>": reconcile one event in a new session (prompts/triage.md), then queue the work
     s=$(uuidgen); o=state/triage.$$; : > "$o"
     run "$(cat prompts/triage.md) OUT=$AC/$o. Notify session: ${NOTIFY_SESSION:-none}. Event: $2" "$s" sonnet || true
-    IFS=$'\t' read -r k id < "$o" || true; rm -f "$o"
-    case ${k:-} in
-      new) [ -f "tasks/$id/task.md" ] && echo "$s" > "tasks/$id/session" && printf '%s\t%s\n' "$id" "Prepare this new task (event: $2)." >> state/queue ;;
+    while IFS=$'\t' read -r k id; do case ${k:-} in   # one line per task touched (a batch can touch several)
+      new) [ -f "tasks/$id/task.md" ] && { [ -z "$s" ] || echo "$s" > "tasks/$id/session"; s=; } && printf '%s\t%s\n' "$id" "Prepare this new task (event: $2)." >> state/queue ;;
       existing|updated|reopened) [ -f "tasks/$id/task.md" ] && printf '%s\t%s\n' "$id" "New event: $2" >> state/queue ;;
-    esac ;;
+    esac; done < <(awk '!x[$0]++' "$o"); rm -f "$o" ;;
   work)   # work <id> "<event>": prepare it in the task's own session (resume; a new one seeded from the files if gone)
     d=tasks/$2; [ -f "$d/task.md" ] || { echo "no $d/task.md" >&2; exit 1; }; exec 7>"$d/.lock"; flock 7
     s=$(cat "$d/session" 2>/dev/null || true)
@@ -144,6 +143,8 @@ case "${1:-}" in
     while IFS=$'\t' read -r why full url title upd; do repo=${full#*/}
       s=$(sed 's|api.github.com/repos|github.com|; s|/pulls/|/pull/|' <<<"$url"); n=${s##*/}
       echo "$now gh $why $s $title"   # inbox run reads these
+      [[ $why == review_requested && $s == */pull/* ]] && [ "$(gh pr view "$s" --json author -q .author.login)" = "$OWNER_GITHUB" ] &&
+        why=author   # own PR: GitHub keeps the thread's first reason, but this is a review/comment to act on
       case $why in review_requested) k=review-request;; mention|team_mention) k=ask;; author|comment) k=pr-comment;;
         ci_activity) k=ci-fail;; assign) k=issue;; state_change) k=merged/closed;; *) k=;; esac   # → an event for triage
       [ -z "$k" ] || printf '%s#%s\t%s\tGitHub %s\t-\t%s\t%s\n' "${s:-https://github.com/$full/actions}" "$upd" \
