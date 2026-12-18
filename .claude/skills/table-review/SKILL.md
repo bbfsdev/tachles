@@ -13,12 +13,12 @@ Use when the owner asks for a "table review" of a PR. No stops per chunk.
 | # | Chunk | Where (file:line at H0, linked) | Type | Comment | Recommendation |
 |---|---|---|---|---|---|
 | 1 | 1 · new date field (schema) | `files.go:212` | ⚠️ blocking · non-trivial | what is wrong, one line | post as "blocking" |
-| 2 | 2 · handler wiring | `api.go:240` | 💡 optional · shorter | a 3-line version exists | owner only |
+| 2 | 2 · handler wiring | `api.go:240` | 💡 optional · shorter | a 3-line version exists | don't post |
 | 3 | 3 · page label | — | ✅ fine | nothing to change | — |
 
    Chunk = `<k> · <what this group of changes does>`; a chunk with no comments gets one ✅ fine row. Type:
    - ⚠️ **blocking** · `trivial` (posted "must fix") | `non-trivial` (posted "blocking"); no sub-type on the owner's own PR.
-   - ❓ **question** · `to owner` (answered in the same reply) | `to author` (posted only if the owner names its #).
+   - ❓ **question** · `to reviewer` (the owner answers it in the same reply) | `to author` (posted only if the owner names its #).
    - 💡 **optional** · `shorter` | `readability` | `other`; posted only if the owner names its #.
 4. Under the table: the hunk for blocking and question rows (chunk-review step 2's diff rules), suggested code
    labelled "suggested, not in the PR · for #N", the shots, the **Closing summary** (iterative-review; it may cite
