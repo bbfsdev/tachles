@@ -1,22 +1,28 @@
 ---
 name: table-review
-description: Same as chunk-review (header, chunking in meaning order, exact diff blocks, draft, post at the end), but each chunk's comments are shown as a table: id, where, type (blocking/optional/question + sub-type), comment, recommendation.
+description: One-shot PR review: chunk-review's header and chunking, then ALL comments of the PR in ONE table with a chunk column and ONE owner answer. No per-chunk stops.
 ---
 # Table review
-Use when the owner asks for a "table review" of a PR. Follow the `chunk-review` skill in full (header, chunk order,
-"chunk k of N", exact ```diff blocks, visual showcase, review-draft.md, closing summary, posting rules), with one change in step 2:
-after each chunk's 1–2 plain lines and its code, show its comments as a table instead of free text, then wait for the owner:
+Use when the owner asks for a "table review" of a PR. No stops per chunk.
+1. Header as `chunk-review` step 0.
+2. Chunk the diff as `chunk-review` step 1 and review every chunk at H0 yourself (trivial/non-trivial per
+   `iterative-review` step 3). Shoot the **Visual showcase** (iterative-review) now: features base | h0,
+   each visible blocking row h0 | fix. No local login → no shots; say why in one line.
+3. ONE table, sorted by chunk, then blocking, question, optional; skipped files in one line under it:
 
-| # | Where (file:line at H0) | Type | Comment | Recommendation |
-|---|---|---|---|---|
-| 3.1 | `orders.go:212` | ⚠️ blocking · non-trivial | what is wrong, one line | what to do about it (post / drop / ask the author) |
-| 3.2 | `orders.go:240` | 💡 optional · shorter | a 3-line version exists | tell the owner only |
+| # | Chunk | Where (file:line at H0, linked) | Type | Comment | Recommendation |
+|---|---|---|---|---|---|
+| 1 | 1 · new date field (schema) | `files.go:212` | ⚠️ blocking · non-trivial | what is wrong, one line | post as "blocking" |
+| 2 | 2 · handler wiring | `api.go:240` | 💡 optional · shorter | a 3-line version exists | owner only |
+| 3 | 3 · page label | — | ✅ fine | nothing to change | — |
 
-Type is always `<type> · <sub-type>`:
-- ⚠️ **blocking** · `trivial` (posted as "must fix") | `non-trivial` (posted as "blocking"). On the owner's own PR there is no sub-type.
-- 💡 **optional** · `shorter` | `readability` | `other`. Never posted unless the owner names it.
-- ❓ **question** · `to owner` | `to author`.
-- ✅ **fine**: one row, used only when the chunk has no other comments.
-
-Rows are numbered `<chunk>.<n>`, so the owner can answer by id ("post 3.1, drop 3.2"). Suggested code goes in a
-separate ```diff block under the table, labelled "suggested, not in the PR · for 3.2".
+   Chunk = `<k> · <what this group of changes does>`; a chunk with no comments gets one ✅ fine row. Type:
+   - ⚠️ **blocking** · `trivial` (posted "must fix") | `non-trivial` (posted "blocking"); no sub-type on the owner's own PR.
+   - ❓ **question** · `to owner` (answered in the same reply) | `to author` (posted only if the owner names its #).
+   - 💡 **optional** · `shorter` | `readability` | `other`; posted only if the owner names its #.
+4. Under the table: the hunk for blocking and question rows (chunk-review step 2's diff rules), suggested code
+   labelled "suggested, not in the PR · for #N", the shots, the **Closing summary** (iterative-review; it may cite
+   table #s), and the exact text of each comment to post (blocking rows) and the Slack note.
+5. ONE ask: "Answer the ❓ rows; post as shown, or change rows (e.g. 'drop 1, post 2')?". "Post as shown" approves that text verbatim. If
+   the answer changes what is posted, show the new exact text and verdict once and wait for "post". Record as
+   `chunk-review` step 3 in `review-draft.md`, then post (pending review → inline comments → submit).

@@ -4,7 +4,7 @@ description: Iterative code review with a contextless sub-agent per round. Use f
 ---
 # Review
 
-For an interactive review with the owner, use `chunk-review` (or `table-review` for comments as a table).
+For a review with the owner, use `chunk-review` (chunk by chunk) or `table-review` (one table, one answer).
 
 Roles: a NEW contextless sub-agent does the code review each round (and proposes severities); the task's own
 session classifies (confirms or overrides severity), fixes, commits, and writes the output.
@@ -43,7 +43,7 @@ Output per finding: proposed severity, file:line, concrete failure scenario, sug
 ## Visual showcase (change visible in a UI, or run by a UI action, even if backend-only)
 Goal: the owner understands the code from what it does on screen. Done by the review's own session, never a
 sub-agent. Timing: iterative-review after round 1 (later rounds: new H0 findings only); chunk-review: features before
-chunk 1, a comment when approved; comments-review: per item.
+chunk 1, a comment when approved; table-review: before the table; comments-review: per item.
 - Run each side in its own worktree `<repo>-<task>-<side>` at its commit (side = base, h0, fix; fix = H0 + the
   suggested diff, uncommitted), DB `<name>_<side>_auto_<task>` with the same seed, containers `*_<side>_<task>`, separate
   ports, servers in a split pane; demo dependency table. Features compare base | h0; findings and comments h0 | fix;
@@ -75,7 +75,7 @@ chunk 1, a comment when approved; comments-review: per item.
     (agree / disagree / follow-up).
   - Keep `auto/review-<task>` local as a reference fix. Never push it without approval.
 
-## Closing summary (every review ends with it: review, chunk-review, comments-review)
+## Closing summary (every review ends with it: review, chunk-review, table-review, comments-review)
 Short, in this order:
 - **Header** as at the start of a chunk review: `org/repo#N — title` (link), author, earlier discussion (one sentence).
 - **Size:** `+A/−D LOC, F files` (tests/generated counted apart).
