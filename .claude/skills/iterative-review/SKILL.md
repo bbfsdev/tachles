@@ -4,7 +4,7 @@ description: Iterative code review with a contextless sub-agent per round. Use f
 ---
 # Review
 
-For an interactive review with the owner, use `chunk-review`.
+For an interactive review with the owner, use `chunk-review` (or `table-review` for comments as a table).
 
 Roles: a NEW contextless sub-agent does the code review each round (and proposes severities); the task's own
 session classifies (confirms or overrides severity), fixes, commits, and writes the output.
