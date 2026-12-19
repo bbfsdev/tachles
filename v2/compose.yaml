@@ -6,6 +6,7 @@ name: tachles-v2
 x-hardened: &hardened
   restart: unless-stopped
   init: true
+  logging: { options: { max-size: 1m, max-file: "3" } }
   read_only: true
   tmpfs: [/tmp]
   cap_drop: [ALL]
