@@ -1,0 +1,23 @@
+# tachles v2: one person's bot on one machine (design: simple-design.md §2b, §2.2).
+# keeper = no AI, holds every key and both Telegram connections.
+# bot    = the AI; no keys, no host access; reaches the keeper only on the inner network.
+name: v2
+services:
+  keeper:
+    build: ./keeper
+    restart: unless-stopped
+    env_file: [{ path: "${V2_SECRETS:-./secrets.env}", required: false }]
+    volumes: [keeper-data:/data]
+    networks: [inner, default]
+  bot:
+    build: ./bot
+    restart: unless-stopped
+    environment: { KEEPER_URL: "http://keeper:8080" }
+    volumes: [bot-data:/home/bot]
+    networks: [inner, default]
+    depends_on: [keeper]
+networks:
+  inner: { internal: true }
+volumes:
+  keeper-data:
+  bot-data:
