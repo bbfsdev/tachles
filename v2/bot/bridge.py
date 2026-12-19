@@ -6,8 +6,8 @@ import urllib.request
 keeper = os.environ["KEEPER_URL"]
 while True:
     try:
-        urllib.request.urlopen(f"{keeper}/health", timeout=5)
-        print("keeper reachable")
+        with urllib.request.urlopen(f"{keeper}/health", timeout=5):
+            print("keeper reachable")
     except OSError as e:
         print(f"keeper not reachable: {e}")
     time.sleep(60)

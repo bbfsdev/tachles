@@ -9,9 +9,6 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"ok\n" if ok else b"")
 
-    def log_message(self, *args):
-        pass
-
 
 print("keeper up on :8080")
 ThreadingHTTPServer(("", 8080), Handler).serve_forever()
