@@ -131,7 +131,7 @@ case "${1:-}" in
     for f in tasks/*/*/task.md; do grep -q '^status: done' "$f" && continue; w=$(sed -n 's/^done-when: //p' "$f"); L=; all=1; c=
       for s in $(sed -n 's|^source: \(.*/pull/.*\)|\1|p' "$f"); do   # every PR of the task; done only when all are
         v=$(gh pr view "$s" --json state,reviewDecision,headRefOid,reviews -q '"\(.state) \(.reviewDecision | if . == "" then "-" else . end) mine:\(.headRefOid as $h | [.reviews[] | select(.author.login == "'"$OWNER_GITHUB"'" and .commit.oid == $h)][-1].state // "-")"') || continue 2
-        L+="${L:+ · }#${s##*/} $v"; [[ $v == MERGED* || $v == CLOSED* ]] || { [ "$w" = reviewed ] && [[ $v != *mine:- ]]; } || all=
+        L+="${L:+ · }#${s##*/} $v"; [[ $v == MERGED* || $v == CLOSED* ]] || { [ "$w" = reviewed ] && [[ $v != *mine:- && $v != *mine:PENDING ]]; } || all=
       done; [ -n "$L" ] || continue   # free-text done-when: never auto-close; flag it for the hourly inbox run
       [[ ${w:-merged} =~ ^(merged|reviewed)$ ]] || { c=${all:+ — all PRs done; done-when \"$w\" needs check}; all=; }
       grep -qxF "live: $L" "$f" || { sed -i '/^live:/d' "$f"; sed -i "0,/^source:/{/^source:/a live: $L
