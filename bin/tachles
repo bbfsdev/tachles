@@ -172,8 +172,8 @@ case "${1:-}" in
       grep -nxFf - $f | cut -d: -f1; else echo "$a"; fi; done | sort -u)
     for n; do sed -n "${n}p" $f; done | sed "s/^/$(date +%F) /" >> state/acked.log
     for n in $(printf '%s\n' "$@" | sort -rn); do sed -i "${n}d" $f; done ;;
-  close)   # close <id>...: after task.md is closed: close its session window (from inside it: CLOSE_DELAY=60) + queue its claude.ai link
-    for i in "${@:2}"; do closewin "tasks/$i/session"; done; render ;;
+  close)   # close <id>...: only if status: done (else "not done"): close its session window (from inside it: CLOSE_DELAY=60) + queue its claude.ai link
+    for i in "${@:2}"; do grep -q '^status: done' "tasks/$i/task.md" && closewin "tasks/$i/session" || echo "not done: $i" >&2; done; render ;;
   hide)   # hide [--keep-demos] <id>...: pending → status waiting + close its tmux window (session stays resumable)
     k=; [ "${2:-}" = --keep-demos ] && { k=1; shift; }   # and its demos: every tmux pane running in its clones
     for i in "${@:2}"; do f=tasks/$i/task.md; [ -f "$f" ] || { echo "no task $i" >&2; continue; }

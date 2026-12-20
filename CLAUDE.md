@@ -21,8 +21,9 @@ Owner, accounts, org and mail scope: @~/.config/tachles/owner.env (local, never 
   ```
   Priority: P0 = production broken or member blocked now; P1 = someone waits on the owner today; P2 = this week; P3 = FYI/someday. Waiting > 2 days → bump one level (not to P0 unless production is broken).
   Size detail: code (PR, branch, fix) → diff LOC, e.g. `S +109/-10` (refresh when the code changes); non-code → a few words of what to do, e.g. `XS create a test user`.
-  Status: set `done` ONLY when done-when is met, checked against the live source (PR / thread / deploy), never from
-  memory, and put the evidence in `closed:` (e.g. `done (deployed 10-20 05:40; replied <link>)`), not the criterion text.
+  Status: `done` + `closed: … done (…)` ONLY when EVERY part of done-when is met (a sent reply counts only if done-when
+  says so), checked live (PR / thread / deploy), never from memory; else keep it open + an Updates line saying what's missing.
+  Canceled / merged-into also set `status: done`. Evidence goes in `closed:` (e.g. `done (deployed 10-20 05:40; replied <link>)`).
   Closing: add `closed: <date> done (<why>) | canceled: <why> | merged-into <project>/<task>`. Never delete a
   task folder; closed tasks are listed in ARCHIVE.md.
   `merged` / `reviewed` (the owner reviewed the current PR head) are auto-checked every 15 min by `bin/tachles refresh`,
@@ -82,8 +83,8 @@ Owner, accounts, org and mail scope: @~/.config/tachles/owner.env (local, never 
 - **Clones:** `~/tachles/<repo>-<task>` over HTTPS (no SSH key), local branch `auto/<task>`. Commit OK; push only after the owner approves it in this session (Outward actions).
   Name everything a task creates after its slug (clone `<repo>-<task>`, branch `auto/<task>`, containers and their
   DBs `*_<task>`): the daily `bin/tachles gc` cleans up after archived tasks by that name. When the task is
-  closed, close its session: `bin/tachles close <id>` (from the task's own session: `CLOSE_DELAY=60 bin/tachles close <id>`
-  as its last step). It closes the tmux window (session id kept, resumable) and lists the claude.ai link in updates:
+  closed, close its session: `bin/tachles close <id>` (refuses unless `status: done`; from the task's own session:
+  `CLOSE_DELAY=60 bin/tachles close <id>` as its last step; never kill your own window any other way). It closes the tmux window (session id kept, resumable) and lists the claude.ai link in updates:
   archiving a Remote Control session can't be scripted, the owner archives it there and acks.
 - **One tmux window per task:** never open a new tmux window for a demo, server or shell. Split your own window and
   keep Claude on the left, extra panes stacked on the right:
