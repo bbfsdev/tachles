@@ -16,7 +16,8 @@ Owner, accounts, org and mail scope: @~/.config/tachles/owner.env (local, never 
   done-when: deployed to prod … | reviewed | merged | short free text   (success criterion; only merged/reviewed auto-close on PR state.
              The owner's own PR to a deployed service → "deployed to prod …"; "merged" only when merging is the whole goal)
   blocked-by: <key — words that identify it, e.g. <repo>-deploy (CI/CD fails: missing secrets)>   (tasks with the same blocker share it)
-  name: (R)<repo>#<N>/<task>   (only for a review of someone else's PR: the window + session name; default = the id)
+  name: (R)<repo>#<N>/<task>   (only for a review of someone else's PR: the window + session name; default = the id;
+        while pri is P0 the name gets a `(P0)` prefix: derived, never written here; render renames open windows + sessions)
   remind: YYYY-MM-DD HH:MM   (owner's local time; when due, refresh has the home session send it once to ASSISTANT (owner.env), then renames it to reminded:)
   ```
   Priority: P0 = production broken or member blocked now; P1 = someone waits on the owner today; P2 = this week; P3 = FYI/someday. Waiting > 2 days → bump one level (not to P0 unless production is broken).
@@ -34,7 +35,8 @@ Owner, accounts, org and mail scope: @~/.config/tachles/owner.env (local, never 
   That session writes `tasks/<id>/answer.md` and one `## Updates` line.
   A task may hold several PRs and branches; still one session. Only one run per task at a time (tasks/<id>/.lock).
   Opening a task interactively (tmux window, resume) always uses auto mode and names both the window and the
-  session by its `name:` (else the task id): `tmux new-window -n <name> "claude --resume <sid> -n <name> --permission-mode auto"`
+  session by its name (`name:`, else the task id; `(P0)` prefix while P0, as in TASKS.md's Session column):
+  `tmux new-window -n '<name>' "claude --resume <sid> -n '<name>' --permission-mode auto"`
   (new: `--session-id <uuid>` instead of `--resume <sid>`).
   A task reviewing someone else's PR is marked `(R)`, no space: `(R)<repo>#<N>/<task>` (short repo name as in the
   digest, e.g. `(R)orders#91/ack-profile-events-after-handling`); one covering several PRs: `(R)<id>`.

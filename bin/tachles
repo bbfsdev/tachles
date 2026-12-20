@@ -18,11 +18,20 @@ closewin() {   # close the tmux window running the Claude session in $1 (tasks/<
 winid() {   # tmux window id of the open Claude session with id $1 (empty if none)
   tmux list-panes -a -F '#{pane_pid} #{window_id}' 2>/dev/null | while read -r p n; do
     ps -o args= --ppid "$p" -p "$p" | grep -qE -- "--(resume|session-id) $1" && echo "$n"; done | head -1; }
+tname() {   # tname tasks/<id>: its window + session name: `name:` (else the id), with a (P0) prefix while pri is P0
+  local n; n=$(sed -n 's/^name: //p' "$1/task.md" | head -1); grep -qx 'pri: P0' "$1/task.md" && printf '(P0)'; echo "${n:-${1#tasks/}}"; }
 render() {   # TASKS.md = open tasks by priority then waiting-since; ARCHIVE.md = closed tasks, newest first
   { echo "| Pri | Task | Status | Size | Done when | Waiting since | Title | Session |"; echo "|---|---|---|---|---|---|---|---|"
     rows open | sort | cut -f2-; } > TASKS.md.$$ && mv TASKS.md.$$ TASKS.md
   { echo "| Closed | Reason | Task | Title | Size | Session |"; echo "|---|---|---|---|---|---|"
     rows closed | sort -r | cut -f2-; } > ARCHIVE.md.$$ && mv ARCHIVE.md.$$ ARCHIVE.md
+  tmux list-panes -a -F '#{pane_id} #{pane_pid} #{window_name}' 2>/dev/null | while read -r id p wn; do   # task panes: add/drop
+    s=$(ps -o args= --ppid "$p" -p "$p" | grep -oP -- '--(resume|session-id) \K[0-9a-f-]{36}' | head -1) || continue   # (P0) as
+    f=$(grep -lxF "$s" tasks/*/*/session 2>/dev/null | head -1) || continue   # pri moves; keeps a hand-set name
+    n=${wn#(P0)}; grep -qx 'pri: P0' "${f%session}task.md" && n="(P0)$n"; [ "$wn" = "$n" ] && continue
+    c=$(tmux capture-pane -ep -t "$id"); grep -qE '… \([0-9]+[smh]' <<<"$c" && continue   # busy mid-turn: next render
+    grep '❯' <<<"$c" | tail -1 | LC_ALL=C.UTF-8 grep -qP '❯\x{a0}(\e\[2m.*)?(\e\[[0-9;]*m)*\s*$' &&   # empty input line only
+      { tmux rename-window -t "$id" "$n"; tmux send-keys -t "$id" "/rename $n" Enter; }; done || true
   [ -z "${TASKS_PAGE_URL:-}" ] || { exec 8>state/lock.page; flock -n 8 || return 0   # web view of TASKS.md (private page)
     [ "$(TASKS_PAGE_TITLE=${TASKS_PAGE_TITLE:-} TASKS_AREAS=${TASKS_AREAS:-} python3 -I tools/tasks-page.py)" = changed ] || return 0
     run "Use SendMessage to '${PUBLISH_SESSION:-$HOME_SESSION}': 'tachles page: republish $AC/state/tasks.html to $TASKS_PAGE_URL (Artifact tool, url param).' Do nothing else." \
@@ -45,7 +54,7 @@ rows() {   # rows open|closed: one sortable line per task
       t=$(g title); l=$(g live)
       for s in $(sed -n 's/^source: \(http[^ ]*\).*/\1/p' "$f"); do   # link every source: its #N in the title, else append
         n="#${s##*/}"; [[ $s =~ /(pull|issues)/[0-9]+$ && $t == *"$n"* ]] && t=${t/"$n"/[$n]($s)} || t="$t ([link]($s))"; done
-      r=$(cat "$d/session" 2>/dev/null || true); n=$(g name); n=${n:-${d#tasks/}}; r=${r:+\`cd ~/tachles && claude --resume $r -n '$n' --permission-mode auto\`}
+      r=$(cat "$d/session" 2>/dev/null || true); n=$(tname "$d"); r=${r:+\`cd ~/tachles && claude --resume $r -n '$n' --permission-mode auto\`}
       if [ $k = open ]; then o=$(g order); printf '%s %02d %s\t| %s | [%s](%s/) | %s | %s | %s | %s | %s | %s |\n' "$(g pri)" "${o:-99}" "$(g since)" "$(g pri)${o:+ #$o}" \
         "${d#tasks/}" "$d" "$(g status)${l:+ · $l}" "$(g size)" "$(g done-when)" "$(g since)" "$t" "$r"
       else printf '%s\t| %s | %s | [%s](%s/) | %s | %s | %s |\n' "$c" "${c%% *}" "${c#* }" "${d#tasks/}" "$d" "$t" "$(g size)" "$r"; fi
