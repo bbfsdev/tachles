@@ -39,13 +39,19 @@ function handle(m) {
     const u = m.params.update;
     if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') reply += u.content.text;
   } else if (m.method === 'session/request_permission') {
-    // Step 3 sends this to Allow/Deny on the phone; until then, deny.
-    const no = m.params.options.find(o => o.kind.startsWith('reject'));
-    send({ id: m.id, result: { outcome: no ? { outcome: 'selected', optionId: no.optionId } : { outcome: 'cancelled' } } });
-    reply += `\n[denied: ${m.params.toolCall?.title || 'a tool'}; approvals come in step 3]\n`;
+    ask(m).catch(e => console.log(`ask: ${e.message}`));
   } else if (m.id !== undefined) {
     send({ id: m.id, error: { code: -32601, message: `${m.method} not supported` } });
   }
+}
+
+async function ask(m) {  // Allow/Deny on the phone via the keeper bot; no answer = deny
+  const { options = [], toolCall } = m.params || {};
+  const { choice } = await fetch(`${keeper}/ask`, { method: 'POST', body: JSON.stringify({ title: toolCall?.title || 'a tool', options: options.map(o => o.name) }) })
+    .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
+    .catch(e => (console.log(`ask: ${e.message}`), {}));
+  const o = options[choice] ?? options.find(o => o.kind?.startsWith('reject'));
+  send({ id: m.id, result: { outcome: o ? { outcome: 'selected', optionId: o.optionId } : { outcome: 'cancelled' } } });
 }
 
 async function session(caps) {
