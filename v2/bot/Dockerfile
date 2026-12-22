@@ -3,6 +3,8 @@ RUN npm i -g @agentclientprotocol/claude-agent-acp@0.118.1 @anthropic-ai/claude-
  && userdel -r node && useradd -m bot
 # The bot's rules, from the repo; managed settings can't be overridden, and the image is read-only
 COPY claude-settings.json /etc/claude-code/managed-settings.json
+# Who the bot is and what it can do; managed, so it can't edit it
+COPY CLAUDE.md /etc/claude-code/CLAUDE.md
 USER bot
 COPY bridge.js /app/
 CMD ["node", "/app/bridge.js"]
