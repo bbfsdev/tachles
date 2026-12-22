@@ -7,5 +7,7 @@ vals() { (set +u -a; source "$1"; printf '%s\n' "$OWNER_NAME" "$OWNER_GITHUB" "$
 words=$({ vals ~/.config/tachles/owner.env | grep -vxFf <(vals owner.env.example); printf '%s\n' "$HOME" "${HOME//\//-}"; } |
   grep -v '^\s*$' | sed 's/[][\.*^$()+?{}|]/\\&/g' | paste -sd'|')
 [ $# -gt 0 ] || set -- $(git ls-files ':!owner.env.example')
-grep -nE "$words|\b(10\.[0-9]+|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.[0-9]+\b|(ghp_|gho_|xox[abp]-|AKIA|glsa_|sk-ant-)[A-Za-z0-9_-]{8,}" "$@"
-case $? in 1) echo "check-generic: OK" ;; 0) echo "check-generic: private values above; move them to owner.env" >&2; exit 1 ;; *) exit 2 ;; esac
+pat="$words|\b(10\.[0-9]+|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.[0-9]+\b|(ghp_|gho_|xox[abp]-|AKIA|glsa_|sk-ant-)[A-Za-z0-9_-]{8,}"
+out=$(grep -nE "$pat" "$@"); [ $? -le 1 ] || exit 2
+out=$(sed -E 's#(github|githubusercontent)\.com/[A-Za-z0-9-]+/tachles\b##g' <<<"$out" | grep -E "$pat")   # this repo's own public address is fine
+[ -z "$out" ] && echo "check-generic: OK" || { echo "$out"; echo "check-generic: private values above; move them to owner.env" >&2; exit 1; }
