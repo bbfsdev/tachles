@@ -1,7 +1,7 @@
-# tachles v2: one person's bot on one machine (design: simple-design.md §2b, §2.2).
-# keeper = no AI, holds every key and both Telegram connections.
-# bot    = the AI; no keys, no host access; on the inner network only, so it reaches nothing but the keeper,
-#          whose proxy lets through only the AI provider.
+# tachles v2: one person's bot on one machine (design: simple-design.md §2b, §2.2, §2.4). Keeper first:
+# keeper    = no AI, holds every key and both Telegram connections; pairs the owner, then offers the catalog.
+# installer = no AI, the only part with Docker; reachable by the keeper only, starts catalog entries by name.
+# The AI bot itself is a catalog entry (catalog/claude), started by the installer after the owner signs in.
 name: tachles-v2
 x-hardened: &hardened
   restart: unless-stopped
@@ -16,23 +16,19 @@ services:
     <<: *hardened
     build: ./keeper
     env_file: ["${V2_SECRETS:-./secrets.env}"]
+    environment: { TRANSCRIPT: "${TRANSCRIPT:-}" }   # dev only: TRANSCRIPT=1 writes both chats to the keeper's volume
     volumes: [keeper-data:/home/keeper]
-    networks: [inner, default]
-  bot:
+    networks: [inner, ctl, default]
+    depends_on: [installer]
+  installer:
     <<: *hardened
-    build: ./bot
-    environment:
-      KEEPER_URL: http://keeper:8080
-      HTTPS_PROXY: http://keeper:3128   # the keeper lets through only the AI provider
-      NO_PROXY: keeper
-      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
-      ENABLE_CLAUDEAI_MCP_SERVERS: "false"   # don't load the owner's claude.ai connectors; the proxy blocks them too
-    volumes: [bot-data:/home/bot]
-    networks: [inner]
-    depends_on: [keeper]
+    build: ./installer
+    environment: { DOCKER_CONFIG: /tmp/docker, PYTHONUNBUFFERED: "1", DOCKER_BUILDKIT: "0" }   # classic builds: the host downloads images, so no internet here
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock", "./catalog:/v2/catalog:ro", "./bot:/v2/bot:ro"]
+    networks: [ctl]
 networks:
   # internal: no internet; inhibit_ipv4: the host gets no address on it, so its services are unreachable
   inner: { internal: true, driver_opts: { com.docker.network.bridge.inhibit_ipv4: "true" } }
+  ctl: { internal: true, driver_opts: { com.docker.network.bridge.inhibit_ipv4: "true" } }   # keeper <-> installer
 volumes:
   keeper-data:
-  bot-data:

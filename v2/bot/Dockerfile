@@ -5,6 +5,8 @@ RUN npm i -g @agentclientprotocol/claude-agent-acp@0.118.1 @anthropic-ai/claude-
 COPY claude-settings.json /etc/claude-code/managed-settings.json
 # Who the bot is and what it can do; managed, so it can't edit it
 COPY CLAUDE.md /etc/claude-code/CLAUDE.md
+COPY catalog.js /usr/local/bin/catalog
+RUN chmod 755 /usr/local/bin/catalog
 USER bot
 COPY bridge.js /app/
 CMD ["node", "/app/bridge.js"]

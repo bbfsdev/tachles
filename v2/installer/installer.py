@@ -1,0 +1,111 @@
+"""Installer: no AI, the only part with Docker. Reachable by the keeper only; takes catalog names, never commands."""
+import json
+import os
+import pathlib
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CATALOG = "/v2/catalog"  # one folder per entry: entry.json + compose.yaml
+pending = {}  # name -> the sign-in process waiting for its code (.link: the link it gave)
+busy = threading.Lock()  # one change at a time: a double tap waits instead of racing
+
+
+def catalog():
+    return {n: json.loads(f.read_text()) for n in sorted(os.listdir(CATALOG)) if (f := pathlib.Path(f"{CATALOG}/{n}/entry.json")).is_file()}
+
+
+def compose(name, *args):
+    return ["docker", "compose", "-f", f"{CATALOG}/{name}/compose.yaml", *args]
+
+
+def run(name, *args, timeout=1800):
+    try:
+        p = subprocess.run(compose(name, *args), capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f"{name} {args[0]}: timed out")
+        return False
+    if p.returncode:
+        print(f"{name} {args[0]}: {p.stderr[-2000:]}")
+    return p.returncode == 0
+
+
+def signed_in(name, e):
+    return "signin" not in e or run(name, "run", "--rm", "-T", e["service"], *e["signed_in"], timeout=120)
+
+
+def end_signin(name):
+    """Killing `compose run` leaves its container running: remove it by name."""
+    if p := pending.pop(name, None):
+        p.kill()
+    subprocess.run(["docker", "rm", "-f", f"signin-{name}"], capture_output=True)
+
+
+def expire(name, p):
+    with busy:  # not while that code is being checked
+        if pending.get(name) is p:
+            end_signin(name)
+
+
+class Api(BaseHTTPRequestHandler):
+    def reply(self, code, body=""):
+        self.send_response(code)
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def do_GET(self):
+        if self.path != "/catalog":
+            return self.reply(404)
+        on = lambda n: bool(subprocess.run(compose(n, "ps", "-q"), capture_output=True, text=True).stdout.strip())
+        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": on(n)} for n, e in catalog().items()}))
+
+    def do_POST(self):
+        _, action, name, *_ = self.path.split("/") + [""]
+        if not (e := catalog().get(name)):
+            return self.reply(404)
+        with busy:
+            self.reply(*self.change(action, name, e))
+
+    def change(self, action, name, e):
+        if action == "stop":
+            return (200,) if run(name, "down") else (500,)
+        if action == "signin" and self.path.endswith("/code"):  # the code the owner pasted in the keeper chat
+            text = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 500)).decode().strip()
+            p = pending.get(name)
+            if not p or not text or "\n" in text:
+                end_signin(name)
+                return (400,)
+            try:
+                p.communicate(text + "\n", timeout=120)
+            except subprocess.TimeoutExpired:
+                pass
+            ok = p.returncode == 0
+            end_signin(name)
+            return (200 if ok else 400,)
+        if action != "start":
+            return (404,)
+        if not run(name, "build"):  # a failed build is an error, not "needs sign-in"
+            return (500,)
+        if signed_in(name, e):  # start -> "" when it runs, or the sign-in link first
+            return (200,) if run(name, "up", "-d") else (500,)
+        if (p := pending.get(name)) and p.link:  # a second tap: the same pending sign-in
+            return (200, p.link)
+        end_signin(name)
+        p = subprocess.Popen(compose(name, "run", "--rm", "-T", "--name", f"signin-{name}", e["service"], *e["signin"]),
+                             text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        p.link, pending[name] = "", p
+        timer = threading.Timer(120, end_signin, [name])  # no link in 2 minutes: give up
+        timer.start()
+        for line in p.stdout:  # it prints the link, then waits for the code
+            if line.startswith(e["signin_link"]) and pending.get(name) is p:  # only the provider's own sign-in page, still waiting
+                timer.cancel()
+                threading.Timer(900, expire, [name, p]).start()  # no code in 15 minutes
+                p.link = line.split()[0]  # the address only: nothing else from that container reaches the owner
+                return (200, p.link)
+        timer.cancel()
+        end_signin(name)
+        return (500,)
+
+
+print("installer up: :8081")
+ThreadingHTTPServer(("", 8081), Api).serve_forever()

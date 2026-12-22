@@ -1,0 +1,2 @@
+{"title": "Claude", "kind": "assistant", "service": "bot", "signin_link": "https://claude.ai/oauth/",
+ "signin": ["claude", "auth", "login"], "signed_in": ["claude", "auth", "status"]}

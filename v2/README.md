@@ -1,10 +1,10 @@
 # tachles v2
 
-One person's bot on one machine: `keeper` (no AI, all keys, both Telegram bots) and `bot` (the AI, no keys).
+One person's bot on one machine: `keeper` (no AI, all keys, both Telegram bots), `installer` (no AI, the only part with Docker) and the AI bot, a catalog entry (`catalog/claude`).
 Design: the task's `simple-design.md`; build order: `build-plan.md`.
 
-    docker compose up -d --build     # start, restarts by itself
+    docker compose up -d --build --remove-orphans   # start, restarts by itself
     docker compose logs -f           # watch
-    docker compose down              # stop (volumes kept)
+    docker compose -f catalog/claude/compose.yaml down && docker compose down   # stop (volumes kept)
 
-Keys go in `secrets.env` (or the file `V2_SECRETS` names), never in this repo: `TG_AI_TOKEN`, `TG_KEEPER_TOKEN`, and optionally `TG_OWNER_ID`; without it the keeper logs a one-time pairing link, with it open the keeper bot and press Start once.
+Install: `install.sh` (one line, Linux or WSL; see its header). It asks for the keeper bot's token only and prints the pairing link; the keeper then guides creating the assistant's bot, picking the assistant and signing in, all in Telegram. By hand: put `TG_KEEPER_TOKEN` (optionally `TG_AI_TOKEN`, `TG_OWNER_ID`) in `secrets.env` (or the file `V2_SECRETS` names), never in this repo.
