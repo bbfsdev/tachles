@@ -1,7 +1,7 @@
 # tachles v2: one person's bot on one machine (design: simple-design.md §2b, §2.2).
 # keeper = no AI, holds every key and both Telegram connections.
-# bot    = the AI; no keys, no host access; on the inner network only, so it reaches nothing but the keeper
-#          (the AI provider later goes through an allowlist proxy in the keeper).
+# bot    = the AI; no keys, no host access; on the inner network only, so it reaches nothing but the keeper,
+#          whose proxy lets through only the AI provider.
 name: tachles-v2
 x-hardened: &hardened
   restart: unless-stopped
@@ -15,13 +15,18 @@ services:
   keeper:
     <<: *hardened
     build: ./keeper
-    env_file: [{ path: "${V2_SECRETS:-./secrets.env}", required: false }]
+    env_file: ["${V2_SECRETS:-./secrets.env}"]
     volumes: [keeper-data:/home/keeper]
     networks: [inner, default]
   bot:
     <<: *hardened
     build: ./bot
-    environment: { KEEPER_URL: "http://keeper:8080" }
+    environment:
+      KEEPER_URL: http://keeper:8080
+      HTTPS_PROXY: http://keeper:3128   # the keeper lets through only the AI provider
+      NO_PROXY: keeper
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+      ENABLE_CLAUDEAI_MCP_SERVERS: "false"   # don't load the owner's claude.ai connectors; the proxy blocks them too
     volumes: [bot-data:/home/bot]
     networks: [inner]
     depends_on: [keeper]

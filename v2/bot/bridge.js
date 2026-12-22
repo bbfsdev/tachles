@@ -1,0 +1,90 @@
+// Bridge: the AI over ACP (JSON-RPC on stdio), the owner's messages through the keeper. No keys here.
+const { spawn } = require('child_process');
+const fs = require('fs');
+
+const keeper = process.env.KEEPER_URL;
+const sessionFile = '/home/bot/acp.session';
+const cwd = '/home/bot/work';
+fs.mkdirSync(cwd, { recursive: true });
+
+const agent = spawn('claude-agent-acp', [], { stdio: ['pipe', 'pipe', 'inherit'] });
+agent.on('exit', code => { console.log(`agent exited: ${code}`); process.exit(1); });
+
+let nextId = 1, reply = '';
+const pending = new Map();
+const send = msg => agent.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
+const call = (method, params) => new Promise((ok, fail) => {
+  const id = nextId++;
+  pending.set(id, { ok, fail });
+  send({ id, method, params });
+});
+
+require('readline').createInterface({ input: agent.stdout }).on('line', l => {
+  let m;
+  try { m = JSON.parse(l); } catch { return console.log(`agent: ${l}`); }
+  try { handle(m); } catch (e) {
+    console.log(`handle: ${e.message}`);
+    if (m.method && m.id !== undefined) send({ id: m.id, error: { code: -32603, message: e.message } });
+  }
+});
+
+function handle(m) {
+  if (!m.method) {  // a response to our call
+    const p = pending.get(m.id);
+    if (!p) return;
+    pending.delete(m.id);
+    return m.error ? p.fail(new Error(m.error.message)) : p.ok(m.result);
+  }
+  if (m.method === 'session/update') {
+    const u = m.params.update;
+    if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') reply += u.content.text;
+  } else if (m.method === 'session/request_permission') {
+    // Step 3 sends this to Allow/Deny on the phone; until then, deny.
+    const no = m.params.options.find(o => o.kind.startsWith('reject'));
+    send({ id: m.id, result: { outcome: no ? { outcome: 'selected', optionId: no.optionId } : { outcome: 'cancelled' } } });
+    reply += `\n[denied: ${m.params.toolCall?.title || 'a tool'}; approvals come in step 3]\n`;
+  } else if (m.id !== undefined) {
+    send({ id: m.id, error: { code: -32601, message: `${m.method} not supported` } });
+  }
+}
+
+async function session(caps) {
+  if (caps.loadSession && fs.existsSync(sessionFile)) {
+    const sessionId = fs.readFileSync(sessionFile, 'utf8').trim();
+    try { await call('session/load', { sessionId, cwd, mcpServers: [] }); return sessionId; }
+    catch (e) { console.log(`session/load failed, new session: ${e.message}`); }
+  }
+  const { sessionId } = await call('session/new', { cwd, mcpServers: [] });
+  fs.writeFileSync(sessionFile, sessionId);
+  return sessionId;
+}
+
+(async () => {
+  const init = await call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+  const sessionId = await session(init.agentCapabilities || {});
+  await call('session/set_mode', { sessionId, modeId: 'auto' });  // the settings default alone doesn't apply over ACP
+  console.log(`session ${sessionId}`);
+  for (;;) {
+    let text;
+    try {
+      const r = await fetch(`${keeper}/next`);
+      if (r.status === 204) continue;
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      text = await r.text();
+    } catch (e) {
+      console.log(`keeper: ${e.message}`);
+      await new Promise(ok => setTimeout(ok, 5000));
+      continue;
+    }
+    reply = '';
+    const stuck = setTimeout(() => {  // stuck: cancel, and if that doesn't help, restart
+      send({ method: 'session/cancel', params: { sessionId } });
+      setTimeout(() => process.exit(1), 60e3).unref();
+    }, 15 * 60e3);
+    try { await call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] }); }
+    catch (e) { reply += `\n[error: ${e.message}]`; }
+    clearTimeout(stuck);
+    await fetch(`${keeper}/reply`, { method: 'POST', body: reply.trim() || '(no reply)' })
+      .then(r => r.ok || console.log(`keeper: reply HTTP ${r.status}`), e => console.log(`keeper: ${e.message}`));
+  }
+})().catch(e => { console.error(e); process.exit(1); });
