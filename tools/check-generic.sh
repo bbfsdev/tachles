@@ -9,5 +9,5 @@ words=$({ vals ~/.config/tachles/owner.env | grep -vxFf <(vals owner.env.example
 [ $# -gt 0 ] || set -- $(git ls-files ':!owner.env.example')
 pat="$words|\b(10\.[0-9]+|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.[0-9]+\b|(ghp_|gho_|xox[abp]-|AKIA|glsa_|sk-ant-)[A-Za-z0-9_-]{8,}"
 out=$(grep -nE "$pat" "$@"); [ $? -le 1 ] || exit 2
-out=$(sed -E 's#(github|githubusercontent)\.com/[A-Za-z0-9-]+/tachles\b##g' <<<"$out" | grep -E "$pat")   # this repo's own public address is fine
+out=$(sed -E 's#(github|githubusercontent)\.com/[A-Za-z0-9-]+/tachles\b##g; s#"source": "https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+@[0-9a-f]{40}"##g' <<<"$out" | grep -E "$pat")   # this repo's own address and catalog sources (public repos pinned at a commit) are fine
 [ -z "$out" ] && echo "check-generic: OK" || { echo "$out"; echo "check-generic: private values above; move them to owner.env" >&2; exit 1; }
