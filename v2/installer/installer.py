@@ -2,11 +2,15 @@
 import json
 import os
 import pathlib
+import re
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CATALOG = "/v2/catalog"  # one folder per entry: entry.json + compose.yaml
+SRC = "/v2/src"  # sources the fetcher downloaded: the volume tachles-v2_src, read-only here
+FETCHER = "alpine/git@sha256:9715cfe170c5ace9f686bf65e325bca30296b8ad7ba20a910e4db2df17a224d5"
+FETCH = 't="/src/.tmp-$3"; rm -rf "$t" && git init -q "$t" && cd "$t" && timeout 590 git fetch -q --depth 1 "$1" "$2" && git checkout -q FETCH_HEAD && rm -rf .git && rm -rf "/src/$3" && mkdir "/src/$3" && mv "$t" "/src/$3/$2"'  # one tree per entry
 pending = {}  # name -> the sign-in process waiting for its code (.link: the link it gave)
 busy = threading.Lock()  # one change at a time: a double tap waits instead of racing
 
@@ -19,9 +23,38 @@ def compose(name, *args):
     return ["docker", "compose", "-f", f"{CATALOG}/{name}/compose.yaml", *args]
 
 
+def source(name, e):
+    """"source": "<github repo>@<commit>": the entry builds from that commit, ${SRC} in its compose file (a build context only:
+    the path is inside this container, never a volume). -> (repo, commit, path) or None"""
+    m = re.fullmatch(r"(https://github\.com/[\w.-]+/[\w.-]+)@([0-9a-f]{40})", str(e.get("source", "")))
+    return m and (m[1], m[2], f"{SRC}/{name}/{m[2]}")
+
+
+def env(name, e=None):
+    return (s := source(name, e or catalog()[name])) and {**os.environ, "SRC": s[2]}
+
+
+def fetch(name, e):
+    """A throwaway container with internet but no Docker downloads the pinned commit; the build then runs offline."""
+    if not (s := source(name, e)):
+        return "source" not in e or print(f"{name}: bad source")
+    if os.path.isdir(s[2]):
+        return True
+    try:
+        p = subprocess.run(["docker", "run", "--rm", "--name", f"fetch-{name}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "512m", "--pids-limit", "64",
+                            "-v", "tachles-v2_src:/src", "--entrypoint", "sh", FETCHER, "-c", FETCH, "-", *s[:2], name],
+                           capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        subprocess.run(["docker", "rm", "-f", f"fetch-{name}"], capture_output=True)  # killing `docker run` leaves it running
+        return print(f"{name} fetch: timed out")
+    if p.returncode:
+        print(f"{name} fetch: {p.stderr[-2000:]}")
+    return p.returncode == 0
+
+
 def run(name, *args, timeout=1800):
     try:
-        p = subprocess.run(compose(name, *args), capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(compose(name, *args), capture_output=True, text=True, timeout=timeout, env=env(name))
     except subprocess.TimeoutExpired:
         print(f"{name} {args[0]}: timed out")
         return False
@@ -56,8 +89,8 @@ class Api(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/catalog":
             return self.reply(404)
-        on = lambda n: bool(subprocess.run(compose(n, "ps", "-q"), capture_output=True, text=True).stdout.strip())
-        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": on(n)} for n, e in catalog().items()}))
+        on = lambda n, e: bool(subprocess.run(compose(n, "ps", "-q"), capture_output=True, text=True, env=env(n, e)).stdout.strip())
+        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": on(n, e)} for n, e in catalog().items()}))
 
     def do_POST(self):
         _, action, name, *_ = self.path.split("/") + [""]
@@ -84,7 +117,7 @@ class Api(BaseHTTPRequestHandler):
             return (200 if ok else 400,)
         if action != "start":
             return (404,)
-        if not run(name, "build"):  # a failed build is an error, not "needs sign-in"
+        if not fetch(name, e) or not run(name, "build"):  # a failed build is an error, not "needs sign-in"
             return (500,)
         if signed_in(name, e):  # start -> "" when it runs, or the sign-in link first
             return (200,) if run(name, "up", "-d") else (500,)
@@ -92,7 +125,7 @@ class Api(BaseHTTPRequestHandler):
             return (200, p.link)
         end_signin(name)
         p = subprocess.Popen(compose(name, "run", "--rm", "-T", "--name", f"signin-{name}", e["service"], *e["signin"]),
-                             text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                             env=env(name), text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         p.link, pending[name] = "", p
         timer = threading.Timer(120, end_signin, [name])  # no link in 2 minutes: give up
         timer.start()

@@ -8,3 +8,5 @@ Design: the task's `simple-design.md`; build order: `build-plan.md`.
     docker compose -f catalog/claude/compose.yaml down && docker compose down   # stop (volumes kept)
 
 Install: `install.sh` (one line, Linux or WSL; see its header). It asks for the keeper bot's token only and prints the pairing link; the keeper then guides creating the assistant's bot, picking the assistant and signing in, all in Telegram. By hand: put `TG_KEEPER_TOKEN` (optionally `TG_AI_TOKEN`, `TG_OWNER_ID`) in `secrets.env` (or the file `V2_SECRETS` names), never in this repo.
+
+Catalog entry: `catalog/<name>/entry.json` + `compose.yaml`. Its images are published images pinned by digest, or built from source: this download, or `"source": "https://github.com/<owner>/<repo>@<full commit>"`, which a throwaway container downloads and the compose file builds from `${SRC}` (a build context only). GitHub serves a fork's commits under the parent's address too: review the commit, not the repo name.
