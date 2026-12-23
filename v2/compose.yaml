@@ -18,7 +18,7 @@ services:
     env_file: ["${V2_SECRETS:-./secrets.env}"]
     environment: { TRANSCRIPT: "${TRANSCRIPT:-}" }   # dev only: TRANSCRIPT=1 writes both chats to the keeper's volume
     volumes: [keeper-data:/home/keeper]
-    networks: [inner, ctl, default]
+    networks: { inner: { aliases: [keeper-bot-side] }, ctl: {}, svc: {}, default: {} }   # keeper.py listens on inner only
     depends_on: [installer]
   installer:
     <<: *hardened
@@ -30,6 +30,7 @@ networks:
   # internal: no internet; inhibit_ipv4: the host gets no address on it, so its services are unreachable
   inner: { internal: true, driver_opts: { com.docker.network.bridge.inhibit_ipv4: "true" } }
   ctl: { internal: true, driver_opts: { com.docker.network.bridge.inhibit_ipv4: "true" } }   # keeper <-> installer
+  svc: { internal: true, driver_opts: { com.docker.network.bridge.inhibit_ipv4: "true" } }   # keeper <-> services (catalog), not the AI bot
 volumes:
   src: { name: tachles-v2_src }   # the fetcher's downloads (installer.py fetch)
   keeper-data:

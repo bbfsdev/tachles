@@ -1,1 +1,1 @@
-{"permissions": {"defaultMode": "auto", "disableBypassPermissionsMode": "disable"}, "allowManagedPermissionRulesOnly": true, "allowManagedHooksOnly": true}
+{"permissions": {"defaultMode": "auto", "allow": ["mcp__whatsapp"], "disableBypassPermissionsMode": "disable"}, "allowManagedPermissionRulesOnly": true, "allowManagedHooksOnly": true}

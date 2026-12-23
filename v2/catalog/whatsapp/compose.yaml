@@ -1,0 +1,53 @@
+# WhatsApp, read-only: wa-gateway, built from the commit pinned in entry.json. WAHA runs WhatsApp Web and is the only part
+# with internet; the gateway keeps the messages, on a private network with WAHA and one with the keeper. The keeper holds
+# the keys (generated per setup) and gives the assistant only the chats the owner picked.
+name: tachles-v2-whatsapp
+x-common: &common
+  restart: unless-stopped
+  init: true
+  logging: { options: { max-size: 1m, max-file: "3" } }
+  security_opt: [no-new-privileges:true]
+services:
+  waha:
+    <<: *common
+    build:   # with the WhatsApp Web page pinned by checksum (a new page: wppconnect-team/wa-version, both lines here)
+      context: ${SRC}/waha
+      args: { WA_WEB_VERSION: &web 2.3000.1060421151-alpha, WA_WEB_SHA256: 248f423b1b43b002351a5d57373e84e0e07cf2ccb78e21176391931e835ef161 }
+    shm_size: 1gb
+    mem_limit: 2g
+    environment:
+      WHATSAPP_DEFAULT_ENGINE: WEBJS
+      WAHA_API_KEY: ${WAHA_API_KEY}
+      WAHA_DASHBOARD_ENABLED: "false"
+      WHATSAPP_SWAGGER_ENABLED: "false"
+      WAHA_APPS_ENABLED: "false"
+      WAHA_PRESENCE_AUTO_ONLINE: "false"   # don't show the owner "online"
+      WAHA_EVENTS_DOWNLOAD_MEDIA: "false"
+      WAHA_API_DOWNLOAD_MEDIA: "false"
+      WAHA_WEBJS_CACHE_TYPE: local
+      WAHA_WEBJS_WEB_VERSION: *web
+      WHATSAPP_HOOK_URL: http://gateway:8000/webhook
+      WHATSAPP_HOOK_EVENTS: message.any,message.edited,message.revoked,session.status
+      WHATSAPP_HOOK_HMAC_KEY: ${WEBHOOK_HMAC_KEY}
+    volumes: [waha-data:/app/.sessions]
+    networks: [wa, default]
+  gateway:
+    <<: *common
+    build: ${SRC}/gateway
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    depends_on: [waha]
+    environment:
+      WAHA_API_KEY: ${WAHA_API_KEY}
+      WEBHOOK_HMAC_KEY: ${WEBHOOK_HMAC_KEY}
+      ADMIN_TOKEN: ${ADMIN_TOKEN}
+      PUBLIC_HOST: whatsapp:8000   # its address on the keeper's network
+    volumes: [gateway-data:/data]
+    networks: { wa: {}, svc: { aliases: [whatsapp] } }
+networks:
+  wa: { internal: true }
+  svc: { external: true, name: tachles-v2_svc }
+volumes:
+  waha-data: { name: tachles-v2_whatsapp-waha }
+  gateway-data: { name: tachles-v2_whatsapp-gateway }

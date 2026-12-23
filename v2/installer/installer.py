@@ -30,8 +30,9 @@ def source(name, e):
     return m and (m[1], m[2], f"{SRC}/{name}/{m[2]}")
 
 
-def env(name, e=None):
-    return (s := source(name, e or catalog()[name])) and {**os.environ, "SRC": s[2]}
+def env(name, e=None, keys={}):
+    s = source(name, e or catalog()[name])
+    return {**os.environ, **keys, **({"SRC": s[2]} if s else {})}
 
 
 def fetch(name, e):
@@ -52,9 +53,9 @@ def fetch(name, e):
     return p.returncode == 0
 
 
-def run(name, *args, timeout=1800):
+def run(name, *args, timeout=1800, keys={}):
     try:
-        p = subprocess.run(compose(name, *args), capture_output=True, text=True, timeout=timeout, env=env(name))
+        p = subprocess.run(compose(name, *args), capture_output=True, text=True, timeout=timeout, env=env(name, keys=keys))
     except subprocess.TimeoutExpired:
         print(f"{name} {args[0]}: timed out")
         return False
@@ -90,7 +91,7 @@ class Api(BaseHTTPRequestHandler):
         if self.path != "/catalog":
             return self.reply(404)
         on = lambda n, e: bool(subprocess.run(compose(n, "ps", "-q"), capture_output=True, text=True, env=env(n, e)).stdout.strip())
-        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": on(n, e)} for n, e in catalog().items()}))
+        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": on(n, e), **{k: e[k] for k in ("keys", "url", "link", "mcp") if k in e}} for n, e in catalog().items()}))
 
     def do_POST(self):
         _, action, name, *_ = self.path.split("/") + [""]
@@ -117,10 +118,16 @@ class Api(BaseHTTPRequestHandler):
             return (200 if ok else 400,)
         if action != "start":
             return (404,)
+        try:  # the entry's keys: the keeper generates and keeps them, and sends them with every start
+            keys = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 5000)) or b"{}")
+            if set(keys) != set(e.get("keys", [])) or not all(re.fullmatch(r"[\w-]{32,128}", v) for v in keys.values()):
+                return (400,)
+        except (ValueError, TypeError, AttributeError):
+            return (400,)
         if not fetch(name, e) or not run(name, "build"):  # a failed build is an error, not "needs sign-in"
             return (500,)
         if signed_in(name, e):  # start -> "" when it runs, or the sign-in link first
-            return (200,) if run(name, "up", "-d") else (500,)
+            return (200,) if run(name, "up", "-d", keys=keys) else (500,)
         if (p := pending.get(name)) and p.link:  # a second tap: the same pending sign-in
             return (200, p.link)
         end_signin(name)

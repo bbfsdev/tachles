@@ -10,7 +10,10 @@ fs.mkdirSync(cwd, { recursive: true });
 const agent = spawn('claude-agent-acp', [], { stdio: ['pipe', 'pipe', 'inherit'] });
 agent.on('exit', code => { console.log(`agent exited: ${code}`); process.exit(1); });
 
-let nextId = 1, reply = '';
+let nextId = 1, reply = '', idle = 0;
+// The services the owner turned on that have tools (catalog "mcp"), reached through the keeper, which adds the token
+const services = () => fetch(`${keeper}/catalog`).then(r => r.json()).catch(() => null).then(c => c && Object.entries(c)
+  .filter(([, e]) => e.on && e.mcp).map(([name]) => ({ type: 'http', name, url: `${keeper}/mcp/${name}`, headers: [] })));
 const pending = new Map();
 const send = msg => agent.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
 const call = (method, params) => new Promise((ok, fail) => {
@@ -54,27 +57,32 @@ async function ask(m) {  // Allow/Deny on the phone via the keeper bot; no answe
   send({ id: m.id, result: { outcome: o ? { outcome: 'selected', optionId: o.optionId } : { outcome: 'cancelled' } } });
 }
 
-async function session(caps) {
+async function session(caps, mcpServers) {
   if (caps.loadSession && fs.existsSync(sessionFile)) {
     const sessionId = fs.readFileSync(sessionFile, 'utf8').trim();
-    try { await call('session/load', { sessionId, cwd, mcpServers: [] }); return sessionId; }
+    try { await call('session/load', { sessionId, cwd, mcpServers }); return sessionId; }
     catch (e) { console.log(`session/load failed, new session: ${e.message}`); }
   }
-  const { sessionId } = await call('session/new', { cwd, mcpServers: [] });
+  const { sessionId } = await call('session/new', { cwd, mcpServers });
   fs.writeFileSync(sessionFile, sessionId);
   return sessionId;
 }
 
 (async () => {
   const init = await call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
-  const sessionId = await session(init.agentCapabilities || {});
+  const tools = await services() || [];
+  const sessionId = await session(init.agentCapabilities || {}, tools);
   await call('session/set_mode', { sessionId, modeId: 'auto' });  // the settings default alone doesn't apply over ACP
   console.log(`session ${sessionId}`);
   for (;;) {
     let text;
     try {
       const r = await fetch(`${keeper}/next`);
-      if (r.status === 204) continue;
+      if (r.status === 204) {  // idle: once a minute, a service turned on or off restarts the bot with its tools
+        const now = ++idle % 6 === 0 && await services();  // null: the keeper didn't answer, keep the tools
+        if (now && JSON.stringify(now) !== JSON.stringify(tools)) process.exit(0);
+        continue;
+      }
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       text = await r.text();
     } catch (e) {
