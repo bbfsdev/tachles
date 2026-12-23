@@ -13,7 +13,7 @@ session classifies (confirms or overrides severity), fixes, commits, and writes 
 - External PR: task.md has `name: (R)<repo>#<N>/<task>` (CLAUDE.md); add it if missing and tell the owner to `/rename` to its session name (CLAUDE.md).
 - Work in the task-local clone `~/tachles/<repo>-<task>`. Record BASE (merge-base with the target
   branch) and H0 (head as received) in summary.md.
-- External PR/branch: create temp branch `auto/review-<task>` at H0; all fixes go there, never to theirs.
+- External PR/branch: create temp branch `review-<task>` at H0; all fixes go there, never to theirs.
 - Read ALL discussion (description, comments, reviews, inline threads, the Slack ask) — in this session only.
 
 ## Round N (repeat)
@@ -73,7 +73,7 @@ chunk 1, a comment when approved; table-review: before the table; comments-revie
     summary. Optional findings are listed to the owner (summary.md, closing summary), never drafted or posted unless
     he asks for that one. Address every existing reviewer comment
     (agree / disagree / follow-up).
-  - Keep `auto/review-<task>` local as a reference fix. Never push it without approval.
+  - Keep `review-<task>` local as a reference fix. Never push it without approval.
 
 ## Closing summary (every review ends with it: review, chunk-review, table-review, comments-review)
 Short, in this order:

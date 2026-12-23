@@ -82,8 +82,8 @@ Owner, accounts, org and mail scope: @~/.config/tachles/owner.env (local, never 
 - **This repo stays generic:** before every push to the tachles repo, run `tools/check-generic.sh` and read the diff
   for anything only this owner has (people, org, projects, hosts, paths, schedules); such values go in owner.env, the
   repo keeps a placeholder or an env var name. Push only when both pass.
-- **Clones:** `~/tachles/<repo>-<task>` over HTTPS (no SSH key), local branch `auto/<task>`. Commit OK; push only after the owner approves it in this session (Outward actions).
-  Name everything a task creates after its slug (clone `<repo>-<task>`, branch `auto/<task>`, containers and their
+- **Clones:** `~/tachles/<repo>-<task>` over HTTPS (no SSH key), branch `<task>` (or the repo's own convention). Commit OK; push only after the owner approves it in this session (Outward actions).
+  Name everything a task creates after its slug (clone `<repo>-<task>`, branch `<task>`, containers and their
   DBs `*_<task>`): the daily `bin/tachles gc` cleans up after archived tasks by that name. When the task is
   closed, close its session: `bin/tachles close <id>` (refuses unless `status: done`; from the task's own session:
   `CLOSE_DELAY=60 bin/tachles close <id>` as its last step; never kill your own window any other way). It closes the tmux window (session id kept, resumable) and lists the claude.ai link in updates:
@@ -100,7 +100,7 @@ Owner, accounts, org and mail scope: @~/.config/tachles/owner.env (local, never 
 - **Prepare** (in the task's own session, with its full history; `status: preparing`, then `ready-for-review`). Do
   everything possible locally; never send, post, push, open PRs or change a remote unless the owner approved it here. Per event:
   - ask / thread-msg / answered: draft the reply; check facts against code and read-only prod.
-  - bug (any source): reproduce in a local demo, fix on `auto/<task>`, test edge cases, then re-run the SAME demo
+  - bug (any source): reproduce in a local demo, fix on `<task>`, test edge cases, then re-run the SAME demo
     with the fix; draft the reply.
   - review-request: full review (iterative-review skill), run tests and a demo locally, write review-draft.md.
   - pr-push: delta re-review; check each earlier comment is addressed.
