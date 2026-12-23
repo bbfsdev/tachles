@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import re
 import secrets
 import select
 import socket
@@ -68,8 +69,8 @@ def inst(path, body=None):
         return r.read().decode()
 
 
-def catalog():
-    return json.loads(inst("/catalog"))
+def catalog(*more):
+    return json.loads(inst("/catalog?" + ",".join([*services(), *more])))  # with the copies made here (several accounts)
 
 
 cached, cache_lock = [0, {}], threading.Lock()
@@ -176,6 +177,7 @@ def extensions():
 def menu(name):
     """One service's settings: link it, or which chats the assistant reads; turn it off."""
     e, rows = catalog()[name], [button("Turn off", f"x:off:{name}")]
+    rows += [button("Add another account", f"x:add:{name.partition('-')[0]}")] if e.get("copies") else []
     if e.get("link") != "phone":
         return say(e["title"], rows)
     try:
@@ -191,14 +193,24 @@ def menu(name):
 
 
 def ask_phone(name, first=""):
+    want.clear()  # one question at a time: the answer goes to the last one asked
     want["phone"] = name
     say(first + "Send your WhatsApp number with the country code, e.g. +44 7700 900123.")
+
+
+def add(name, label=None):
+    """Another account: a copy named <entry>-<label>, asked for first."""
+    if label is not None and re.fullmatch(r"[a-z0-9]{1,12}", label := label.strip().lower()):
+        return turn_on(f"{name}-{label}")
+    want.clear()
+    want["copy"] = name
+    say(("That name won't do. " if label is not None else "") + "A short name for the new account, e.g. work (letters or digits, up to 12).")
 
 
 def turn_on(name, code=None):
     if not TOKEN:  # the assistant's chat comes first
         return setup()
-    e = catalog()[name]
+    e = catalog(name)[name]
     if code is not None:  # the owner pasted the sign-in code here, never in the AI chat
         inst(f"/signin/{name}/code", code.encode())
     say(f"Starting {e['title']}…" + (" The first time takes a few minutes." if name not in services() else ""))
@@ -206,30 +218,32 @@ def turn_on(name, code=None):
     if link := inst(f"/start/{name}", json.dumps({k: keys[k] for k in e.get("keys", [])}).encode()):  # it needs a sign-in first
         want["signin"] = name
         return say(f"Sign in to {e['title']}: {link}\nThen paste the code you get here.")
+    cached[0] = 0  # a new copy: the bot's catalog and the service calls see it now
     if e.get("link") == "phone" and (st := linked(name)) == "needs_human":
         return ask_phone(name, f"{e['title']} is on. Now link it: ")
     if e.get("link") == "phone" and st != "ok":
-        return say(f"{e['title']} is on and still starting. WhatsApp in /extensions links it in a minute.")
+        return say(f"{e['title']} is on and still starting. {e['title']} in /extensions links it in a minute.")
     say(f"{e['title']} is ready. Open @{tg('getMe')['username']} and say hi." if e["kind"] == "assistant" else f"{e['title']} is on.")
 
 
 def link(name, phone):
     """A code to type in WhatsApp (Telegram is usually on the same phone, which can't scan its own screen), then wait."""
+    t = bot_catalog()[name]["title"]
     try:
         code = gw(name, "/admin/pair", {"phone": phone}, timeout=200)["code"]  # a first start of WhatsApp Web is slow
     except urllib.error.HTTPError as err:
         if err.code == 409:
-            return say("WhatsApp can't take a new link now: it is linked already, or still starting. Try Link again in a minute.")
+            return say(f"{t} can't take a new link now: it is linked already, or still starting. Try Link again in a minute.")
         return ask_phone(name, "That number didn't work. " if err.code == 400 else "WhatsApp didn't answer, try again. ")
     say(f"On your phone: WhatsApp > Settings > Linked devices > Link a device > Link with phone number instead. Enter: {code}")
     for i in range(60):
         time.sleep(5)
         if (s := gw(name, "/admin/status"))["status"] == "needs_human" and i > 2:  # the pairing failed: say why now
-            return say(f"Not linked: {flat(s['detail'], 200)}. WhatsApp in /extensions to try again.")
+            return say(f"Not linked: {flat(s['detail'], 200)}. {t} in /extensions to try again.")
         if s["status"] == "ok":
             share(name, chats := services().get(name, {}).get("chats", "*"))  # a re-link keeps the owner's limit
-            return say(f"WhatsApp is linked. Your assistant can read {reads(chats)}; WhatsApp in /extensions changes it.")
-    say("Not linked yet. WhatsApp in /extensions for a new code.")
+            return say(f"{t} is linked. Your assistant can read {reads(chats)}; {t} in /extensions changes it.")
+    say(f"Not linked yet. {t} in /extensions for a new code.")
 
 
 def chats(name, page=0, msg=None):
@@ -266,13 +280,13 @@ def locked(f, *args):
 
 def tick(arg, msg):
     if picker.get("msg") != msg:
-        return say("That list is old: WhatsApp in /extensions for a new one.")
+        return say("That list is old: /extensions for a new one.")
     name = picker["name"]
     if arg in ("save", "all"):
         share(name, chosen := "*" if arg == "all" else sorted(picker["on"]))
         n = reads(chosen)
         picker.clear()
-        return tg("editMessageText", KEEPER, chat_id=OWNER, message_id=msg, text=f"Your assistant may read {n} in WhatsApp.")
+        return tg("editMessageText", KEEPER, chat_id=OWNER, message_id=msg, text=f"Your assistant may read {n} in {bot_catalog()[name]['title']}.")
     if arg.startswith("p"):
         return chats(name, int(arg[1:]), msg)
     picker["on"] ^= {picker["chats"][int(arg)]["id"]}
@@ -337,12 +351,12 @@ def on_keeper(u):
         if q["data"].startswith("c:"):  # the chat list: tick, page, save
             bg(locked, tick, q["data"][2:], q["message"]["message_id"])
             return bg(tg, "answerCallbackQuery", KEEPER, callback_query_id=q["id"])
-        if q["data"].startswith("x:"):  # catalog buttons: x:on|off|no|menu|link|chats:<name>; only the first tap counts, the buttons go away
+        if q["data"].startswith("x:"):  # catalog buttons: x:on|off|no|menu|link|chats|add:<name>; only the first tap counts, the buttons go away
             _, act, name = q["data"].split(":")
             if ok := q["message"]["message_id"] not in tapped:
                 tapped.add(q["message"]["message_id"])
                 if act != "no":
-                    bg({"on": turn_on, "off": turn_off, "menu": menu, "link": ask_phone, "chats": lambda n: locked(chats, n)}[act], name)
+                    bg({"on": turn_on, "off": turn_off, "menu": menu, "link": ask_phone, "chats": lambda n: locked(chats, n), "add": add}[act], name)
         else:  # Allow/Deny: <ask id>:<option>
             ask_id, _, i = q["data"].partition(":")
             if ok := asks.pop(ask_id, None):
@@ -365,6 +379,8 @@ def on_keeper(u):
         elif want.pop("token", None):
             bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])  # don't keep the token in the chat
             bg(set_token, m["text"].strip())
+        elif name := want.pop("copy", None):
+            bg(add, name, m["text"])
         elif name := want.pop("phone", None):
             bg(link, name, m["text"].strip())
         elif "signin" in want and " " in m["text"].strip():

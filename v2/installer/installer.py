@@ -16,11 +16,26 @@ busy = threading.Lock()  # one change at a time: a double tap waits instead of r
 
 
 def catalog():
-    return {n: json.loads(f.read_text()) for n in sorted(os.listdir(CATALOG)) if (f := pathlib.Path(f"{CATALOG}/{n}/entry.json")).is_file()}
+    return {n: json.loads(f.read_text()) for n in sorted(os.listdir(CATALOG)) if "-" not in n and (f := pathlib.Path(f"{CATALOG}/{n}/entry.json")).is_file()}  # "-" starts a copy's label
 
 
-def compose(name, *args):
-    return ["docker", "compose", "-f", f"{CATALOG}/{name}/compose.yaml", *args]
+def base(name):
+    return name.partition("-")[0]
+
+
+def entry(name, cat=None):
+    """An entry, or a copy of one: "<entry>-<label>" (several accounts of one service), with its own title and address."""
+    b, sep, label = name.partition("-")
+    if not (e := (cat or catalog()).get(b)) or sep and not (e.get("copies") and re.fullmatch(r"[a-z0-9]{1,12}", label)):
+        return None
+    e = {**e, "title": e["title"] + (f" – {label}" if sep else "")}
+    if "url" in e:
+        e["url"] = e["url"].format(name=name)
+    return e
+
+
+def compose(name, *args):  # each copy is its own project: containers, networks and volumes (NAME in the compose file)
+    return ["docker", "compose", "-f", f"{CATALOG}/{base(name)}/compose.yaml", "-p", f"tachles-v2-{name}", *args]
 
 
 def source(name, e):
@@ -31,8 +46,8 @@ def source(name, e):
 
 
 def env(name, e=None, keys={}):
-    s = source(name, e or catalog()[name])
-    return {**os.environ, **keys, **({"SRC": s[2]} if s else {})}
+    s = source(base(name), e or catalog()[base(name)])
+    return {**os.environ, **keys, "NAME": name, **({"SRC": s[2]} if s else {})}
 
 
 def fetch(name, e):
@@ -88,14 +103,18 @@ class Api(BaseHTTPRequestHandler):
         self.wfile.write(body.encode())
 
     def do_GET(self):
-        if self.path != "/catalog":
+        path, _, copies = self.path.partition("?")  # /catalog?<copies the keeper made>,...
+        if path != "/catalog":
             return self.reply(404)
-        on = lambda n, e: bool(subprocess.run(compose(n, "ps", "-q"), capture_output=True, text=True, env=env(n, e)).stdout.strip())
-        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": on(n, e), **{k: e[k] for k in ("keys", "url", "link", "mcp") if k in e}} for n, e in catalog().items()}))
+        up = set(subprocess.run(["docker", "ps", "--format", '{{.Label "com.docker.compose.project"}}'], capture_output=True, text=True).stdout.split())
+        cat = catalog()
+        entries = {n: e for n in [*cat, *copies.split(",")] if (e := entry(n, cat))}
+        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": f"tachles-v2-{n}" in up, **{k: e[k] for k in ("keys", "url", "link", "mcp", "copies") if k in e}}
+                                    for n, e in entries.items()}))
 
     def do_POST(self):
         _, action, name, *_ = self.path.split("/") + [""]
-        if not (e := catalog().get(name)):
+        if not (e := entry(name)):
             return self.reply(404)
         with busy:
             self.reply(*self.change(action, name, e))
@@ -124,7 +143,7 @@ class Api(BaseHTTPRequestHandler):
                 return (400,)
         except (ValueError, TypeError, AttributeError):
             return (400,)
-        if not fetch(name, e) or not run(name, "build"):  # a failed build is an error, not "needs sign-in"
+        if not fetch(base(name), e) or not run(name, "build"):  # a failed build is an error, not "needs sign-in"
             return (500,)
         if signed_in(name, e):  # start -> "" when it runs, or the sign-in link first
             return (200,) if run(name, "up", "-d", keys=keys) else (500,)

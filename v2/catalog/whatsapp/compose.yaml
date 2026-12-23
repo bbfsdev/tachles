@@ -1,6 +1,7 @@
 # WhatsApp, read-only: wa-gateway, built from the commit pinned in entry.json. WAHA runs WhatsApp Web and is the only part
 # with internet; the gateway keeps the messages, on a private network with WAHA and one with the keeper. The keeper holds
-# the keys (generated per setup) and gives the assistant only the chats the owner picked.
+# the keys (generated per setup) and gives the assistant only the chats the owner picked. Each account is a copy: NAME is
+# whatsapp, or whatsapp-<label>, with its own containers, data and address.
 name: tachles-v2-whatsapp
 x-common: &common
   restart: unless-stopped
@@ -42,12 +43,12 @@ services:
       WAHA_API_KEY: ${WAHA_API_KEY}
       WEBHOOK_HMAC_KEY: ${WEBHOOK_HMAC_KEY}
       ADMIN_TOKEN: ${ADMIN_TOKEN}
-      PUBLIC_HOST: whatsapp:8000   # its address on the keeper's network
+      PUBLIC_HOST: ${NAME:?}:8000   # its address on the keeper's network
     volumes: [gateway-data:/data]
-    networks: { wa: {}, svc: { aliases: [whatsapp] } }
+    networks: { wa: {}, svc: { aliases: ["${NAME:?}"] } }
 networks:
   wa: { internal: true }
   svc: { external: true, name: tachles-v2_svc }
 volumes:
-  waha-data: { name: tachles-v2_whatsapp-waha }
-  gateway-data: { name: tachles-v2_whatsapp-gateway }
+  waha-data: { name: "tachles-v2_${NAME:?}-waha" }
+  gateway-data: { name: "tachles-v2_${NAME:?}-gateway" }

@@ -58,12 +58,13 @@ async function ask(m) {  // Allow/Deny on the phone via the keeper bot; no answe
 }
 
 async function session(caps, mcpServers) {
+  const _meta = { claudeCode: { options: { allowedTools: mcpServers.map(s => `mcp__${s.name}`) } } };  // their tools need no OK: the owner picked the chats
   if (caps.loadSession && fs.existsSync(sessionFile)) {
     const sessionId = fs.readFileSync(sessionFile, 'utf8').trim();
-    try { await call('session/load', { sessionId, cwd, mcpServers }); return sessionId; }
+    try { await call('session/load', { sessionId, cwd, mcpServers, _meta }); return sessionId; }
     catch (e) { console.log(`session/load failed, new session: ${e.message}`); }
   }
-  const { sessionId } = await call('session/new', { cwd, mcpServers });
+  const { sessionId } = await call('session/new', { cwd, mcpServers, _meta });
   fs.writeFileSync(sessionFile, sessionId);
   return sessionId;
 }
