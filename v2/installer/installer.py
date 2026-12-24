@@ -109,7 +109,7 @@ class Api(BaseHTTPRequestHandler):
         up = set(subprocess.run(["docker", "ps", "--format", '{{.Label "com.docker.compose.project"}}'], capture_output=True, text=True).stdout.split())
         cat = catalog()
         entries = {n: e for n in [*cat, *copies.split(",")] if (e := entry(n, cat))}
-        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": f"tachles-v2-{n}" in up, **{k: e[k] for k in ("keys", "url", "link", "mcp", "copies") if k in e}}
+        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": f"tachles-v2-{n}" in up, **{k: e[k] for k in ("keys", "url", "link", "mcp", "copies", "sites", "features") if k in e}}
                                     for n, e in entries.items()}))
 
     def do_POST(self):

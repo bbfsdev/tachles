@@ -1,0 +1,20 @@
+# Web Browsing: galshan, a headless browser with no AI, built from the commit pinned in entry.json. It only opens pages
+# (no clicks or forms); private networks blocked in the kernel (it starts as root only to set that, then drops every
+# capability). The keeper holds its key and asks before a new site.
+name: tachles-v2-galshan
+services:
+  galshan:
+    build: ${SRC}
+    restart: unless-stopped
+    init: true
+    logging: { options: { max-size: 1m, max-file: "3" } }
+    read_only: true
+    tmpfs: [/tmp, "/var/lib/galshan:uid=10001", "/var/log/galshan:uid=10001"]
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, SETUID, SETGID, SETPCAP]   # used once at start (setup/container-start), then dropped
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1300m
+    environment: { CALLER_KEY: "${ASSISTANT}", OWNER_KEY: "${ADMIN_TOKEN}", GUARD_MINUTES: "0" }   # no guard of its own: the keeper asks
+    networks: { svc: { aliases: [galshan] }, default: {} }
+networks:
+  svc: { external: true, name: tachles-v2_svc }

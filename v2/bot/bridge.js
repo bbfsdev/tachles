@@ -10,7 +10,7 @@ fs.mkdirSync(cwd, { recursive: true });
 const agent = spawn('claude-agent-acp', [], { stdio: ['pipe', 'pipe', 'inherit'] });
 agent.on('exit', code => { console.log(`agent exited: ${code}`); process.exit(1); });
 
-let nextId = 1, reply = '', idle = 0;
+let nextId = 1, reply = '', idle = 0, restart = false;
 // The services the owner turned on that have tools (catalog "mcp"), reached through the keeper, which adds the token
 const services = () => fetch(`${keeper}/catalog`).then(r => r.json()).catch(() => null).then(c => c && Object.entries(c)
   .filter(([, e]) => e.on && e.mcp).map(([name]) => ({ type: 'http', name, url: `${keeper}/mcp/${name}`, headers: [] })));
@@ -57,8 +57,10 @@ async function ask(m) {  // Allow/Deny on the phone via the keeper bot; no answe
   send({ id: m.id, result: { outcome: o ? { outcome: 'selected', optionId: o.optionId } : { outcome: 'cancelled' } } });
 }
 
+const meta = mcpServers => ({ claudeCode: { options: { allowedTools: mcpServers.map(s => `mcp__${s.name}`) } } });  // their tools need no OK here: the keeper limits them
+
 async function session(caps, mcpServers) {
-  const _meta = { claudeCode: { options: { allowedTools: mcpServers.map(s => `mcp__${s.name}`) } } };  // their tools need no OK: the owner picked the chats
+  const _meta = meta(mcpServers);
   if (caps.loadSession && fs.existsSync(sessionFile)) {
     const sessionId = fs.readFileSync(sessionFile, 'utf8').trim();
     try { await call('session/load', { sessionId, cwd, mcpServers, _meta }); return sessionId; }
@@ -71,17 +73,24 @@ async function session(caps, mcpServers) {
 
 (async () => {
   const init = await call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
-  const tools = await services() || [];
+  let tools = await services() || [];
   const sessionId = await session(init.agentCapabilities || {}, tools);
-  await call('session/set_mode', { sessionId, modeId: 'auto' });  // the settings default alone doesn't apply over ACP
+  const auto = () => call('session/set_mode', { sessionId, modeId: 'auto' });  // the settings default alone doesn't apply over ACP
+  await auto();
   console.log(`session ${sessionId}`);
+  const refresh = async (exitOnFail = true) => {  // a service turned on or off: its tools, in the same conversation
+    const now = await services();  // null: the keeper didn't answer, keep the tools
+    if (!now || JSON.stringify(now) === JSON.stringify(tools)) return;
+    const late = new Promise((_, fail) => setTimeout(() => fail(new Error('no answer in 2 minutes')), 120e3).unref());
+    try { await Promise.race([call('session/load', { sessionId, cwd, mcpServers: now, _meta: meta(now) }), late]); await auto(); tools = now; }
+    catch (e) { console.log(`reload: ${e.message}`); if (exitOnFail) process.exit(0); restart = true; }  // a fresh start loads them; never with a message in hand
+  };
   for (;;) {
     let text;
     try {
       const r = await fetch(`${keeper}/next`);
-      if (r.status === 204) {  // idle: once a minute, a service turned on or off restarts the bot with its tools
-        const now = ++idle % 6 === 0 && await services();  // null: the keeper didn't answer, keep the tools
-        if (now && JSON.stringify(now) !== JSON.stringify(tools)) process.exit(0);
+      if (r.status === 204) {  // idle: check once a minute
+        if (++idle % 6 === 0) await refresh();
         continue;
       }
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -91,15 +100,17 @@ async function session(caps, mcpServers) {
       await new Promise(ok => setTimeout(ok, 5000));
       continue;
     }
-    reply = '';
     const stuck = setTimeout(() => {  // stuck: cancel, and if that doesn't help, restart
       send({ method: 'session/cancel', params: { sessionId } });
       setTimeout(() => process.exit(1), 60e3).unref();
     }, 15 * 60e3);
+    await refresh(false);  // a service turned on a moment ago is already usable for this message
+    reply = '';
     try { await call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] }); }
     catch (e) { reply += `\n[error: ${e.message}]`; }
     clearTimeout(stuck);
     await fetch(`${keeper}/reply`, { method: 'POST', body: reply.trim() || '(no reply)' })
       .then(r => r.ok || console.log(`keeper: reply HTTP ${r.status}`), e => console.log(`keeper: ${e.message}`));
+    if (restart) process.exit(0);  // a reload failed with a message in hand: a fresh start loads the tools cleanly
   }
 })().catch(e => { console.error(e); process.exit(1); });
