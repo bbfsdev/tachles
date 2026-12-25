@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Claude Code for tachles without auto mode (disabled org-wide Dec 25 2026): these tools run unasked; the rest
+# prompts (interactive) or is refused (-p). Sends, pushes and PR actions stay `ask` in .claude/settings.json.
+exec claude --permission-mode acceptEdits --allowedTools "Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch,ToolSearch,ListAgents,SendMessage,Agent,Skill,ReadNotifications,PushNotification,mcp__wa,mcp__mailbox,mcp__claude_ai_Gmail__search_threads,mcp__claude_ai_Gmail__get_thread,mcp__claude_ai_Gmail__get_message,mcp__claude_ai_Google_Calendar__list_events,mcp__claude_ai_Google_Calendar__get_event,mcp__claude_ai_Slack__slack_read_channel,mcp__claude_ai_Slack__slack_read_thread,mcp__claude_ai_Slack__slack_search_public_and_private,mcp__claude_ai_Slack__slack_search_users,mcp__claude_ai_Slack__slack_read_user_profile,mcp__claude_ai_Google_Drive__read_file_content" "$@"

@@ -34,9 +34,10 @@ Owner, accounts, org and mail scope: @~/.config/tachles/owner.env (local, never 
   goes to the task's session: `bin/tachles ask <id> "<question>"` (resumes it, or starts one if none).
   That session writes `tasks/<id>/answer.md` and one `## Updates` line.
   A task may hold several PRs and branches; still one session. Only one run per task at a time (tasks/<id>/.lock).
-  Opening a task interactively (tmux window, resume) always uses auto mode and names both the window and the
+  Opening a task interactively (tmux window, resume) always goes through `bin/claude-tachles` (auto mode is off
+  org-wide; it pre-approves the tools tasks need) and names both the window and the
   session by its name (`name:`, else the task id; `(P0)` prefix while P0, as in TASKS.md's Session column):
-  `tmux new-window -n '<name>' "claude --resume <sid> -n '<name>' --permission-mode auto"`
+  `tmux new-window -n '<name>' "bin/claude-tachles --resume <sid> -n '<name>'"`
   (new: `--session-id <uuid>` instead of `--resume <sid>`).
   A task reviewing someone else's PR is marked `(R)`, no space: `(R)<repo>#<N>/<task>` (short repo name as in the
   digest, e.g. `(R)orders#91/ack-profile-events-after-handling`); one covering several PRs: `(R)<id>`.
