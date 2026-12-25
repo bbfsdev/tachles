@@ -25,18 +25,15 @@ ALLOW = set(os.environ.get("ALLOW_HOSTS", "api.anthropic.com,platform.claude.com
 inbox = queue.Queue()
 told = set()  # strangers already told their ID
 asks = {}  # open Allow/Deny questions: id -> Queue(1); a tap or the timeout pops it, the first one wins
-slots = threading.BoundedSemaphore(3)
+slots, svc_slots, svc_quiet = threading.BoundedSemaphore(3), {}, {}  # per service: one open question; no answer: quiet 10 minutes
 INSTALLER = "http://installer:8081"
-want = {}  # what the keeper waits for from the owner: "token" (the AI bot's), or "signin" (an assistant's code)
+want = {}  # what the keeper waits for from the owner: token, signin, phone, copy, or an action's input
 offered = {}  # catalog name -> when the bot last offered it
-denied = {}  # (service, site) -> until when the owner's Deny holds: asking again and again can't wear the owner down
-handlers = {}  # service -> its owner actions, as its last menu showed them (GET /features with the admin key)
-site_menus = {}  # message id -> (service, allowed, blocked, logins) as that menu showed them: a tap removes what it showed
-read_login = {}  # service -> (login, when): the last page read behind a login
+handlers = {}  # service -> {button name: action}, as its last menu showed them (its features path, with the admin key)
 tapped = set()  # catalog messages already answered
 SERVICES = "/home/keeper/services.json"  # per catalog entry: its generated keys, the assistant's token, the chats it may read
-services_lock, sites_lock = threading.Lock(), threading.Lock()  # sites_lock: one change to the allowed sites at a time
-picker, picker_lock = {}, threading.Lock()  # the open chat list: name, chats, on (ticked ids), page, msg; one tap at a time
+services_lock = threading.Lock()
+picker, picker_lock = {}, threading.Lock()  # the open tick list: q, items, on (ticked ids), done, page, msg; one tap at a time
 
 
 def note(who, text):
@@ -93,10 +90,6 @@ def services():
     return json.load(open(SERVICES)) if os.path.exists(SERVICES) else {}
 
 
-def sites(name):
-    return services().get(name, {}).get("sites", [])
-
-
 def service(name, keys=(), **change):
     """Change one entry's record, creating the keys it lists that it lacks; written whole, then renamed into place."""
     with services_lock:
@@ -105,19 +98,40 @@ def service(name, keys=(), **change):
         e.update(change)
         for k in keys:
             e.setdefault("keys", {}).setdefault(k, secrets.token_urlsafe(32))
-        with open(SERVICES + ".tmp", "w") as f:
-            json.dump(s, f)
-        os.replace(SERVICES + ".tmp", SERVICES)
+        save(s)
         return e
+
+
+def save(s):
+    with open(SERVICES + ".tmp", "w") as f:
+        json.dump(s, f)
+    os.replace(SERVICES + ".tmp", SERVICES)
+
+
+def drop_web_data():
+    """Websites and logins were the keeper's before galshan kept them: none stay here."""
+    s = services()
+    if any([e.pop(k, None) is not None for e in s.values() for k in ("sites", "logins")]):
+        save(s)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None  # a 3xx is an error: a service can't send the keeper, and its key, anywhere else
+
+
+plain = urllib.request.build_opener(NoRedirect).open  # for every call to a service
 
 
 def gw(name, path, body=None, method=None, timeout=120):
     """A service's admin API, with the key only the keeper has. Retries while it starts."""
-    req = urllib.request.Request(bot_catalog()[name]["url"] + path, body and json.dumps(body).encode(), method=method, headers={
+    if not path.startswith("/"):  # the path may come from the service: it must not name another host
+        raise ValueError(f"bad path {path[:50]!r}")
+    req = urllib.request.Request(bot_catalog()[name]["url"] + path, None if body is None else json.dumps(body).encode(), method=method, headers={
         "Authorization": f"Bearer {services()[name]['keys']['ADMIN_TOKEN']}", "Content-Type": "application/json"})
     for i in range(10):
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with plain(req, timeout=timeout) as r:
                 return json.load(r)
         except OSError as err:  # retry only while it isn't listening yet (or restarts), not a refusal or a hang
             if i == 9 or not isinstance(getattr(err, "reason", err), (ConnectionError, socket.gaierror)):
@@ -186,20 +200,8 @@ def extensions():
 def menu(name):
     """One service's settings: link it, or which chats the assistant reads; turn it off."""
     e, rows = catalog()[name], [button("Turn off", f"x:off:{name}")]
-    rows = actions(name) + rows if e.get("features") else rows
+    rows = actions(name, e["features"]) + rows if e.get("features") else rows
     rows += [button("Add another account", f"x:add:{name.partition('-')[0]}")] if e.get("copies") else []
-    if e.get("sites"):  # web browsing: the sites the owner allowed or blocked, each removable
-        al, L = sites(name), logins(name)  # a website with a login is listed too: its logins are in its own menu
-        s = sorted({*al, *(h for v in L.values() for h in v["hosts"])})[:20]
-        d, ls = sorted(h for (n, h), t in list(denied.items()) if n == name and t > time.time())[:10], sorted(L)
-        msg = say(f"{e['title']}: {len(s)} websites, {len(d)} blocked for now. Tap one for its options and logins; a new site asks you first.",
-                  [button(f"✓ {h}" + (" 🔑" if any(h in v["hosts"] for v in L.values()) else ""), f"s:a{i}") for i, h in enumerate(s)]
-                  + [button(f"⛔ {h}", f"s:d{i}") for i, h in enumerate(d)]
-                  + [button("Add website", f"x:site:{name}")] + ([button("Forget all sites", f"x:forget:{name}")] if al else []) + rows)
-        site_menus[msg["message_id"]] = (name, s, d, ls)
-        while len(site_menus) > 20:
-            site_menus.pop(next(iter(site_menus)))
-        return
     if e.get("link") != "phone":
         return say(e["title"], rows)
     try:
@@ -214,13 +216,20 @@ def menu(name):
         [button("Choose chats", f"x:chats:{name}")] + rows)
 
 
-def actions(name):
+def actions(name, path):
     """The service's own list of what the owner can do: a button each, so a new one needs no change here."""
     try:
-        handlers[name] = gw(name, "/features", timeout=10)["features"]
-    except Exception:  # not answering: the menu still opens
+        handlers[name] = hs = {}
+        for f in gw(name, path, timeout=10)["features"][:20]:
+            hs.setdefault(cut(f["name"]), f)  # a button finds its action by name; the first one wins
+        return [button(f.get("title") or f["name"], f"h:{name}:{k}") for k, f in hs.items()]
+    except Exception:  # not answering, or a list it can't read: the menu still opens, Turn off with it
         return []
-    return [button(f.get("title") or f["name"], f"h:{name}:{i}") for i, f in enumerate(handlers[name])]
+
+
+def cut(s):
+    """An action's name as a button carries it: Telegram's button data is 64 bytes at most."""
+    return s.encode()[:30].decode(errors="ignore")
 
 
 def shown(x):
@@ -232,22 +241,38 @@ def shown(x):
     return str(x)
 
 
-def run_action(name, i, args=None):
-    """A tap on one: ask each input it needs in the chat, "Sure?" if it changes something, then show its answer."""
-    f, args = handlers[name][i], args or {}
-    title = f.get("title") or f["name"]
+def run_action(name, f, args=None):
+    """A tap on one: ask each input it needs in the chat (text, a secret, a file, buttons or a tick list), "Sure?" if it
+    changes something without asking anything, then show its answer; an answer's "next" says what to do then."""
+    args, title = args or {}, f.get("title") or f["name"]
+    if f["method"] == "GET" and any(p.get("x-secret") or p.get("x-file") for p in f.get("input", {}).get("properties", {}).values()):
+        return say(f"{title}: the service asks for a secret in a GET; not done.")  # it would go in the address, and so in logs
     if todo := [k for k in f.get("input", {}).get("required", []) if k not in args]:
+        k, p = todo[0], f["input"]["properties"].get(todo[0], {})
+        q, more = f"{title}: {(p.get('description') or k).rstrip('?.')}?", lambda v: run_action(name, f, {**args, k: v})
+        if "enum" in p:
+            return say(f"{title}: not done.") if (c := choose(q, [str(o) for o in p["enum"]])) is None else more(p["enum"][c])
+        hide = "file" if p.get("x-file") else "secret" if p.get("x-secret") else ""
+        if "x-options" in p:
+            return locked(ticks, q, gw(name, p["x-options"]), more)
         want.clear()
-        want["action"] = (name, i, args, todo[0])
-        return say(f"{title}: {f['input']['properties'].get(todo[0], {}).get('description') or todo[0]}?")
-    if f["method"] != "GET" and choose(f"{title}: {f.get('summary', '')}. Sure?", ["Yes", "No"]) != 0:
+        want["action"] = {"name": name, "f": f, "args": args, "key": k, "hide": hide}
+        return say(q + {"file": " Send the file; it is deleted from this chat right away.", "secret": " It is deleted from this chat right away."}.get(hide, ""))
+    if f["method"] != "GET" and not args and choose(f"{title}: {f.get('summary', '')}. Sure?", ["Yes", "No"]) != 0:
         return say(f"{title}: not done.")
     try:
         get = f["method"] == "GET"  # a GET's inputs go in the address
-        out = gw(name, f["path"] + (f"?{urllib.parse.urlencode(args)}" if get and args else ""), None if get else args, method=f["method"])
+        out = gw(name, f["path"] + (f"?{urllib.parse.urlencode(args, doseq=True)}" if get and args else ""), None if get else args, method=f["method"])
     except urllib.error.HTTPError as err:
-        out = (json.loads(err.read() or b"{}") or {}).get("error") or f"HTTP {err.code}"
-    say(f"{title}:\n{shown(out)}"[:4000])
+        try:
+            out = json.loads(err.read() or b"{}").get("error") or f"HTTP {err.code}"
+        except (ValueError, AttributeError):  # not a JSON object: an HTML error page
+            out = f"HTTP {err.code}"
+    nxt = out.pop("next", None) if isinstance(out, dict) else None
+    nxt = nxt if isinstance(nxt, dict) else {}
+    say(f"{title}:\n{nxt.get('text') or shown(out)}"[:4000])
+    if (nxt.get("action") or {}).get("input", {}).get("required"):  # only one that asks the owner: a service can't loop it
+        run_action(name, nxt["action"])
 
 
 def ask_phone(name, first=""):
@@ -282,8 +307,8 @@ def turn_on(name, code=None):
     if e.get("link") == "phone" and st != "ok":
         return say(f"{e['title']} is on and still starting. {e['title']} in /extensions links it in a minute.")
     say(f"{e['title']} is ready. Open @{tg('getMe')['username']} and say hi." if e["kind"] == "assistant" else f"{e['title']} is on.")
-    if e["kind"] == "assistant" and "galshan" not in services() and "galshan" in catalog():  # web browsing is on from the start
-        bg(turn_on, "galshan")
+    if e["kind"] == "assistant":  # what comes with the assistant, the first time
+        bg(lambda: [turn_on(n) for n, x in catalog().items() if x.get("with_assistant") and n not in services()])  # one after another: one sign-in at a time
 
 
 def link(name, phone):
@@ -306,23 +331,34 @@ def link(name, phone):
     say(f"Not linked yet. {t} in /extensions for a new code.")
 
 
-def chats(name, page=0, msg=None):
-    """Checkboxes: the chats the assistant may read, newest first, 10 per page; all by default."""
-    if msg is None:
-        picker.clear()
-        picker.update(name=name, chats=gw(name, "/admin/chats"))
-        picker["on"] = {c["id"] for c in picker["chats"]} if (had := services().get(name, {}).get("chats", "*")) == "*" else set(had)
-        if not picker["chats"]:
-            return say("No chats yet: WhatsApp is still loading them. Try again in a few minutes.")
-    picker["page"], cs = page, picker["chats"][page * 10:page * 10 + 10]
-    rows = [button(("☑ " if c["id"] in picker["on"] else "☐ ") + flat(c["name"] or c["id"].split("@")[0], 40), f"c:{page * 10 + i}")
+def ticks(q, items, done):
+    """A tick list: items [{id, name, on}], 10 per page -> done(the ticked ids, or "*": all, new ones too)."""
+    if not items:
+        return say(f"{q} Nothing to choose from yet: try again in a few minutes.")
+    picker.clear()
+    picker.update(q=q, items=items, done=done, on={x["id"] for x in items if x.get("on")})
+    draw(0)
+
+
+def draw(page, msg=None):
+    picker["page"], cs = page, picker["items"][page * 10:page * 10 + 10]
+    rows = [button(("☑ " if c["id"] in picker["on"] else "☐ ") + flat(c.get("name") or c["id"].split("@")[0], 40), f"c:{page * 10 + i}")
             for i, c in enumerate(cs)]
-    nav = [{"text": t, "callback_data": f"c:p{p}"} for t, p, ok in (("◀", page - 1, page), ("▶", page + 1, len(picker["chats"]) > page * 10 + 10)) if ok]
+    nav = [{"text": t, "callback_data": f"c:p{p}"} for t, p, ok in (("◀", page - 1, page), ("▶", page + 1, len(picker["items"]) > page * 10 + 10)) if ok]
     rows += [nav] if nav else []
-    rows += [button("All chats, new ones too", "c:all"), button(f"Only the ticked ({len(picker['on'])})", "c:save")]
+    rows += [button("All, new ones too", "c:all"), button(f"Only the ticked ({len(picker['on'])})", "c:save")]
     if msg:
         return tg("editMessageReplyMarkup", KEEPER, chat_id=OWNER, message_id=msg, reply_markup={"inline_keyboard": rows})
-    picker["msg"] = say("Which chats may your assistant read? Tap to tick, then Save.", rows)["message_id"]
+    picker["msg"] = say(f"{picker['q']} Tap to tick, then save.", rows)["message_id"]
+
+
+def chats(name):
+    """WhatsApp's chats the assistant may read (its keeper code until the gateway lists them as an action)."""
+    had = services().get(name, {}).get("chats", "*")
+    cs = gw(name, "/admin/chats")
+    cs += [{"id": i, "on": True} for i in set(had) - {c["id"] for c in cs}] if had != "*" else []  # allowed, not listed now: kept
+    ticks("Which chats may your assistant read?", [{**c, "on": had == "*" or c["id"] in had} for c in cs],
+          lambda v: (share(name, v), say(f"Your assistant may read {reads(v)} in {bot_catalog()[name]['title']}.")))
 
 
 def share(name, chats):
@@ -341,98 +377,15 @@ def locked(f, *args):
 def tick(arg, msg):
     if picker.get("msg") != msg:
         return say("That list is old: /extensions for a new one.")
-    name = picker["name"]
     if arg in ("save", "all"):
-        share(name, chosen := "*" if arg == "all" else sorted(picker["on"]))
-        n = reads(chosen)
+        chosen, done = "*" if arg == "all" else sorted(picker["on"]), picker["done"]
+        tg("editMessageReplyMarkup", KEEPER, chat_id=OWNER, message_id=msg, reply_markup={"inline_keyboard": []})  # done says how it went
         picker.clear()
-        return tg("editMessageText", KEEPER, chat_id=OWNER, message_id=msg, text=f"Your assistant may read {n} in {bot_catalog()[name]['title']}.")
+        return bg(done, chosen)  # outside the lock: it may ask more
     if arg.startswith("p"):
-        return chats(name, int(arg[1:]), msg)
-    picker["on"] ^= {picker["chats"][int(arg)]["id"]}
-    chats(name, picker["page"], msg)
-
-
-def unsite(arg, msg):
-    """A tap in the Web Browsing menu: a site or login opens its own small menu; there, x = remove (or unblock), n = rename."""
-    if not (m := site_menus.get(msg)):
-        return say("That list is old: /extensions for a new one.")
-    name, allowed, blocked, ls = m
-    act, arg = (arg[0], arg[1:]) if arg[0] in "xni" else ("", arg)
-    host = {"a": allowed, "d": blocked, "l": ls}[arg[0]][int(arg[1:])]
-    if not act:
-        return options(m, arg, {"a": f"✓ {host}", "d": f"⛔ {host}", "l": f"🔑 Login {host}"}[arg[0]])
-    if act == "i":  # a login: sign in again under its name (new cookies or password)
-        return add_login(name, *((logins(name).get(host, {}).get("hosts", [host])[0], host) if arg[0] == "l" else (host,)))
-    if act == "n":
-        want.clear()
-        want["rename"] = (name, host)
-        return say(f"A new name for login {host} (letters, digits or -, up to 20):")
-    if arg[0] == "l":
-        with sites_lock:
-            service(name, logins={k: v for k, v in logins(name).items() if k != host})
-        drop_session(name, host)
-        return say(f"Login {host} removed: its password or cookies are gone from here.")
-    if arg[0] == "d":
-        denied.pop((name, host), None)
-        return say(f"{host} isn't blocked any more: it asks you again.")
-    with sites_lock:  # a website goes with its logins
-        gone = [k for k, v in logins(name).items() if host in v["hosts"]]
-        service(name, sites=[h for h in sites(name) if h != host], logins={k: v for k, v in logins(name).items() if k not in gone})
-    for k in gone:
-        drop_session(name, k)
-    say(f"{host} isn't allowed any more: it asks you again." + (f" Its logins are gone too: {', '.join(gone)}." if gone else ""))
-
-
-def options(m, arg, text):
-    """One site's or login's own menu: sign in or rename, and remove (or unblock)."""
-    name, allowed, _, ls = m
-    L, h = (logins(name), allowed[int(arg[1:])]) if arg[0] == "a" else ({}, None)  # a website's menu: its logins, each with its own menu
-    sub = say(text, [button(f"🔑 {x}", f"s:l{j}") for j, x in enumerate(ls) if h in L.get(x, {}).get("hosts", [])]
-              + {"a": [button("Sign in", f"s:i{arg}")], "l": [button("Sign in again", f"s:i{arg}"), button("Rename", f"s:n{arg}")]}.get(arg[0], [])
-              + [button({"d": "Unblock", "a": "Remove website"}.get(arg[0], "Remove"), f"s:x{arg}")])
-    site_menus[sub["message_id"]] = m
-
-
-def ask_site(name):
-    want.clear()
-    want["site"] = name
-    say("Which website? Send its address, e.g. news.example.com.")
-
-
-def add_site(name, text):
-    if not (h := host_of(t if "://" in (t := text.strip()) else "https://" + t)) or " " in t:
-        want["site"] = name
-        return say("That isn't a website address. Send it like news.example.com.")
-    with sites_lock:
-        service(name, sites=sorted({*sites(name), h}))
-    options((name, [h], [], sorted(logins(name))), "a0", f"✓ {h} is allowed. To read it as you, sign in:")
-
-
-def rename_login(name, old, new):
-    if not re.fullmatch(r"[a-z0-9-]{1,20}", new := new.strip().lower()) or new == "public" or new in logins(name):
-        want["rename"] = (name, old)
-        return say("Letters, digits or -, up to 20, a name not used yet, e.g. work-2.")
-    with sites_lock:
-        if old not in (ls := logins(name)):
-            return say(f"There is no login {old} any more.")
-        service(name, logins={(new if k == old else k): v for k, v in ls.items()})
-    drop_session(name, old)  # its session is kept by name: the new name starts a new one
-    say(f"Login {old} is now {new}.")
-
-
-def drop_session(name, label):
-    """galshan forgets the session it saved for a login, so a removed or replaced login leaves nothing behind."""
-    try:
-        gw(name, "/forget", {"site": label}, timeout=10)
-    except Exception as e:
-        print(f"forget {label}: {e}")
-
-
-def forget(name):
-    with sites_lock:
-        service(name, sites=[])
-    say("Forgotten: each site asks you again.")
+        return draw(int(arg[1:]), msg)
+    picker["on"] ^= {picker["items"][int(arg)]["id"]}
+    draw(picker["page"], msg)
 
 
 def choose(text, options, wait=230):
@@ -457,165 +410,13 @@ def choose(text, options, wait=230):
     return choice
 
 
-def host_of(url):
-    """The site name the browser uses: www. and Unicode folded (a look-alike shows as xn--...); "" if it can't be read."""
-    try:
-        return (urllib.parse.urlsplit(url).hostname or "").removeprefix("www.").encode("idna").decode()
-    except (UnicodeError, ValueError):
-        return ""
-
-
-def logins(name):
-    return services().get(name, {}).get("logins", {})
-
-
-def on_site(host, login):
-    return any(host == h or host.endswith("." + h) for h in login["hosts"])
-
-
-def site_ok(name, body):
-    """Web browsing: a page on a site the owner hasn't allowed asks first; a login name adds that login, for its own site
-    only -> (True (go), False (denied), None (busy asking) or a reason, the body to send)."""
-    try:
-        req = json.loads(body)
-        if req.get("method") != "tools/call":
-            return True, body
-        args = req["params"]["arguments"]
-        url, label = str(args["url"]), str(args.get("site") or "public")
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return True, body  # the service refuses what it can't read
-    host = host_of(url)
-    if not host or "\\" in url:  # a browser may read such an address as another site
-        return "Give a full http(s) address.", body
-    if "login" in args:  # only the keeper adds a login (one the owner added), never the assistant
-        return "There is no login field: name a login in site.", body
-    unq, al, L = urllib.parse.unquote, sites(name), logins(name)
-    inner = {host_of("https://" + h) for h in re.findall(r"(?i)(?:https?:[/\\]+|(?<==)//)([^\s/\\?&#\"'<>]+)", unq(unq(url.partition("//")[2])))} - {host, None, ""}
-    if new := sorted(h for h in inner if h not in al and not any(on_site(h, x) for x in L.values())):
-        return f"The address carries an address on {new[0]}: open that one directly (a new site asks the owner).", body  # else a redirect could carry data there
-    if label == "public":  # a page on a login's site uses that login, even if the assistant didn't name it
-        if len(fit := sorted(k for k, x in L.items() if on_site(host, x))) > 1:
-            return f"Several logins fit {host}: {', '.join(fit)}. Name one in site.", body
-        label = fit[0] if fit else label
-    if label != "public":  # adding the login was the owner's OK for its site
-        if not (login := L.get(label)):
-            return f"No login called {label}; the tool's description lists them.", body
-        if not on_site(host, login):
-            return f"The {label} login is only for {', '.join(login['hosts'])}.", body
-        args["site"], args["login"] = label, {k: login[k] for k in ("page", "user", "password", "cookies") if k in login}
-        read_login[name] = (label, time.time())
-        return True, json.dumps(req).encode()
-    if host in al:
-        return True, body
-    if denied.get((name, host), 0) > time.time():
-        return False, body
-    if not slots.acquire(False):  # a looping bot must not flood the owner
-        return None, body
-    last, at = read_login.get(name, ("", 0))
-    try:  # right after a page behind a login: say so, the page may be what makes it ask
-        choice = choose(f"Your assistant wants to read {host}" + (f" (it just read {last})" if time.time() - at < 1800 else ""),
-                        ["Allow this site", "Just once", "Deny"], 120)
-    finally:
-        slots.release()
-    if choice == 0:
-        with sites_lock:
-            service(name, sites=sorted({*sites(name), host}))
-    elif choice != 1:  # Deny: an hour; no answer: 10 minutes, so an away owner isn't asked every 2 minutes
-        denied[(name, host)] = time.time() + (3600 if choice == 2 else 600)
-    return choice in (0, 1), body
-
-
-def add_login(name, host=None, label=None):
-    want.clear()
-    if label:  # sign in again: same name and site
-        want["login"] = {"name": name, "step": "kind", "host": host, "label": label}
-        return say(f"Sign in to {host} again as {label}. How does the assistant log in?", [button("Username and password", f"x:lpw:{name}"),
-                                                                                          button("Cookies from my browser", f"x:lck:{name}")])
-    want["login"] = {"name": name, "step": "label", "host": host} if host else {"name": name, "step": "host"}
-    say(f"Sign in to {host}. A short name for this login, e.g. work (letters, digits or -, up to 20)." if host else
-        "Add a login. Which site? Send its address, e.g. example.com (its subdomains are included).")
-
-
-def login_kind(name, kind):
-    if (lg := want.get("login") or {}).get("step") != "kind":
-        return say("That's from an old question: /extensions to start again.")
-    lg["step"] = "page" if kind == "password" else "cookies"
-    say(f"Send the address of {lg['host']}'s login page." if kind == "password" else
-        f"Log in to {lg['host']} in your browser, copy its cookies (e.g. with the Get cookies.txt LOCALLY extension: cookies.txt or JSON; if it signs in on another site, "
-        "add that site's cookies too) "
-        "and paste them here, or send the cookies.txt file. They're deleted from this chat right away.")
-
-
 def file_text(doc):
-    """A file the owner sent in the keeper chat (cookies.txt or JSON) -> its text; "" if too big."""
+    """A file the owner sent in the keeper chat -> its text; "" if too big."""
     if doc.get("file_size", 0) > 200000:
         return ""
     path = tg("getFile", KEEPER, file_id=doc["file_id"])["file_path"]
     with urllib.request.urlopen(f"https://api.telegram.org/file/bot{KEEPER}/{path}", timeout=60) as r:
         return r.read(200000).decode(errors="replace")
-
-
-TRACKERS = ("_ga", "_gid", "_gat", "_gcl", "_fbp", "_fbc", "_hj", "_clck", "_clsk", "_uet", "_tt", "__utm", "_pk_", "_scid", "_rdt")
-
-
-def cookies_of(text):
-    """cookies.txt lines or a JSON list from a browser extension -> the browser's cookie form: all of them, the owner
-    picked what to export (the site, and its sign-in site if it signs in elsewhere)."""
-    try:
-        rows = [(c["domain"], c.get("path", "/"), c.get("secure", False), c.get("expirationDate", c.get("expires", -1)), c["name"], c["value"], c.get("httpOnly", False))
-                for c in json.loads(text)]
-    except (ValueError, TypeError, KeyError):
-        rows = [(f[0].removeprefix("#HttpOnly_"), f[2], f[3] == "TRUE", f[4], f[5], f[6], f[0].startswith("#HttpOnly_"))
-                for line in text.splitlines() if len(f := line.strip().split("\t")) == 7 and (not line.startswith("#") or line.startswith("#HttpOnly_"))]
-    return [{"name": n, "value": v, "domain": d, "path": pa or "/", "secure": bool(se), "httpOnly": bool(ho), "expires": float(ex) if float(ex or 0) > 0 else -1}
-            for d, pa, se, ex, n, v, ho in rows if d]
-
-
-def login_step(lg, text):
-    """One answer while adding a login: site, short name, how (buttons), then a login page + username + password, or cookies."""
-    t = text.strip()
-    again = lambda question: (want.update(login=lg), say(question))
-    if lg["step"] == "host":
-        if not (h := host_of(t if "://" in t else "https://" + t)) or " " in t:
-            return again("That isn't a site address. Send it like example.com.")
-        lg.update(host=h, step="label")
-        return again("A short name for this login, e.g. work (letters, digits or -, up to 20).")
-    if lg["step"] == "label":
-        if not re.fullmatch(r"[a-z0-9-]{1,20}", t := t.lower()) or t == "public":
-            return again("Letters, digits or -, up to 20, e.g. work.")
-        lg.update(label=t, step="kind")
-        want["login"] = lg
-        return say("How does the assistant log in?", [button("Username and password", f"x:lpw:{lg['name']}"),
-                                                      button("Cookies from my browser", f"x:lck:{lg['name']}")])
-    if lg["step"] == "page":
-        if not on_site(host_of(t), {"hosts": [lg["host"]]}) or not t.startswith("https://"):
-            return again(f"Send the login page's full address on {lg['host']}, starting with https://.")
-        lg.update(page=t, step="user")
-        return again("The username:")
-    if lg["step"] == "user":
-        lg.update(user=text, step="password")  # as typed: spaces may belong to it
-        return again("The password (deleted from this chat right away):")
-    if lg["step"] == "password":
-        entry = {"page": lg["page"], "user": lg["user"], "password": text}
-    elif not (new := cookies_of(t)):
-        if "more" in lg:  # not more cookies: adding is done
-            return say("Use /extensions to turn things on or off; talk to your assistant in its own chat.")
-        return again("No cookies in that. Paste the cookies.txt or JSON the extension gives, or send its file.")
-    elif all(c["name"].startswith(TRACKERS) for c in new):
-        return again(f"Only tracking cookies in that ({', '.join(sorted({c['name'] for c in new})[:4])}), no login. Export while logged in, "
-                     "on the site's own tab (and then its sign-in site's), and send the file.")
-    else:
-        entry = {"cookies": lg.get("more", []) + new}
-    if len(json.dumps(entry)) > 250000:  # it goes with every page read
-        return again("Too many cookies: export only this site's (and its sign-in site's).")
-    with sites_lock:
-        service(lg["name"], logins={**logins(lg["name"]), lg["label"]: {"hosts": [lg["host"]], **entry}})
-    drop_session(lg["name"], lg["label"])  # galshan starts again from what was just saved
-    if on := sorted({c["domain"].lstrip(".") for c in entry.get("cookies", [])}):  # another site's cookies may follow
-        want["login"] = {**lg, "more": entry["cookies"]}
-    say(f"Login {lg['label']} saved for {lg['host']}" + (f" (cookies of {', '.join(on)})" if on else "") + ": the assistant can read its pages as you. /extensions, Web Browsing, removes it."
-        + (" If it signs in on another site, paste that site's cookies now too." if on else "")
-        + (" Telegram cuts pastes this long: if it doesn't work, send the file instead." if len(t) >= 4000 else ""))
 
 
 def turn_off(name):
@@ -677,19 +478,15 @@ def on_keeper(u):
             bg(locked, tick, q["data"][2:], q["message"]["message_id"])
             return bg(tg, "answerCallbackQuery", KEEPER, callback_query_id=q["id"])
         if q["data"].startswith("h:"):  # one of a service's own actions
-            _, name, i = q["data"].split(":")
-            bg(run_action, name, int(i))
+            _, name, i = q["data"].split(":", 2)
+            bg(lambda: run_action(name, handlers[name][i]))  # in the thread: an old button says it didn't work
             return bg(tg, "answerCallbackQuery", KEEPER, callback_query_id=q["id"])
-        if q["data"].startswith("s:"):  # a site in the Web Browsing menu
-            bg(unsite, q["data"][2:], q["message"]["message_id"])
-            return bg(tg, "answerCallbackQuery", KEEPER, callback_query_id=q["id"])
-        if q["data"].startswith("x:"):  # catalog buttons: x:on|off|no|menu|link|chats|add|forget|login|lpw|lck:<name>; only the first tap counts, the buttons go away
+        if q["data"].startswith("x:"):  # catalog buttons: x:on|off|no|menu|link|chats|add:<name>; only the first tap counts, the buttons go away
             _, act, name = q["data"].split(":")
             if ok := q["message"]["message_id"] not in tapped:
                 tapped.add(q["message"]["message_id"])
-                if act != "no":
-                    bg({"on": turn_on, "off": turn_off, "menu": menu, "link": ask_phone, "chats": lambda n: locked(chats, n), "add": add, "forget": forget, "site": ask_site,
-                        "lpw": lambda n: login_kind(n, "password"), "lck": lambda n: login_kind(n, "cookies")}[act], name)
+                if f := {"on": turn_on, "off": turn_off, "menu": menu, "link": ask_phone, "chats": lambda n: locked(chats, n), "add": add}.get(act):
+                    bg(f, name)  # an old button of a removed act does nothing
         else:  # Allow/Deny: <ask id>:<option>
             ask_id, _, i = q["data"].partition(":")
             if ok := asks.pop(ask_id, None):
@@ -705,36 +502,30 @@ def on_keeper(u):
         return
     m, sender = private(u, files=True)
     if m:
-        m.setdefault("text", "")  # a file: read only while adding a login
+        m.setdefault("text", "")  # a file: read only when an action asks for one
     if m and sender == OWNER:
-        cookie_like = "document" in m or "\t" in m["text"] or m["text"].lstrip().startswith(("# Netscape", "[{"))
-        if "more" in want.get("login", {}) and not cookie_like:
-            want.pop("login")  # done adding cookies: this message is something else
         note("owner > keeper", m["text"].split()[0] if m["text"] == "/extensions" or m["text"].startswith("/start") else "(hidden)")  # what the owner pastes here may be a secret
         if m["text"] == "/extensions" or m["text"].startswith("/start"):
             want.clear()  # a command ends any wait for a token or code
             bg(extensions if m["text"] == "/extensions" else setup)
-        elif "document" in m and not want.get("login"):
-            bg(say, "Files are read only while adding a login.")
+        elif (asked := want.get("action", {}).get("hide")) != "file" and ("document" in m or not asked and re.match(r"\s*(\[\s*\{|# Netscape)|.*\t", m["text"])):
+            bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])  # a file or pasted cookies, unasked: it may hold secrets
+            bg(say, "Deleted: files and cookies are read only when an action in /extensions asks for them.")
         elif want.pop("token", None):
             bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])  # don't keep the token in the chat
             bg(set_token, m["text"].strip())
-        elif (lg := want.get("login")) and lg["step"] != "kind":
-            if lg["step"] in ("password", "cookies"):
+        elif a := want.get("action"):  # an input an action asked for
+            if a["hide"]:
                 bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])  # not kept in the chat
-            if lg["step"] == "cookies" and "document" not in m:  # Telegram splits a long paste: its parts come within moments
-                lg.setdefault("parts", []).append(m["text"])
-                if len(lg["parts"]) == 1:
-                    threading.Timer(3, lambda: want.get("login") is lg and (want.pop("login"), bg(login_step, lg, "\n".join(lg.pop("parts"))))).start()
+            if m.get("document", {}).get("file_size", 0) > 200000:
+                bg(say, "That file is too big. Send a smaller one.")
+                return
+            go = lambda v: run_action(a["name"], a["f"], {**a["args"], a["key"]: v})
+            if a["hide"] == "file" and "document" not in m:  # a pasted file
+                pasted("action", a, m["text"], go)
             else:
-                want.pop("login")  # here, not in the thread: the next message must not see it
-                bg(lambda: login_step(lg, m["text"] or file_text(m["document"])))
-        elif a := want.pop("action", None):  # an input an action asked for
-            bg(run_action, *a[:2], {**a[2], a[3]: m["text"].strip()})
-        elif name := want.pop("site", None):
-            bg(add_site, name, m["text"])
-        elif r := want.pop("rename", None):
-            bg(rename_login, *r, m["text"])
+                want.pop("action")  # here, not in the thread: the next message must not see it
+                bg(lambda: go(file_text(m["document"]) if "document" in m else m["text"] if a["hide"] else m["text"].strip()))
         elif name := want.pop("copy", None):
             bg(add, name, m["text"])
         elif name := want.pop("phone", None):
@@ -743,9 +534,6 @@ def on_keeper(u):
             bg(say, "That doesn't look like a code. Paste just the code, or /extensions to start over.")
         elif name := want.pop("signin", None):
             bg(turn_on, name, m["text"].strip())
-        elif cookie_like:  # cookies, but no login is being added
-            bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])
-            bg(say, "Deleted: start with /extensions, Web Browsing, the site, Sign in, then send it.")
         else:
             bg(say, "Use /extensions to turn things on or off; talk to your assistant in its own chat.")
     elif m and not OWNER and m["text"] == f"/start {PAIR[0]}" and time.time() < PAIR[1]:
@@ -756,31 +544,11 @@ def on_keeper(u):
         bg(setup)
 
 
-def with_logins(name, body):
-    """tools/list: the site field takes a login name, and the keeper's own logins tool names them. Fixed text: the
-    assistant keeps a tool list for its whole session, so what changes is asked for when needed."""
-    try:
-        out = json.loads(body)
-        for t in out["result"]["tools"]:
-            if (f := t.get("inputSchema", {}).get("properties", {}).get("site")) is not None:
-                f.pop("enum", None)
-                f["description"] = "public, or one of the owner's logins (the logins tool lists them). A page on a login's site uses that login by itself."
-        out["result"]["tools"].append({"name": "logins", "inputSchema": {"type": "object", "properties": {}},
-                                       "description": "The owner's logins for web browsing now: each name and its sites (never what is in them)."})
-        return json.dumps(out).encode()
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return body
-
-
-def logins_tool(name, body):
-    """A call to the logins tool -> the keeper's answer (the logins now); anything else -> None."""
-    try:
-        if (req := json.loads(body)).get("method") != "tools/call" or req["params"]["name"] != "logins":
-            return None
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return None
-    text = "\n".join(f"{k}: {', '.join(v['hosts'])}" for k, v in sorted(logins(name).items())) or "No logins yet: the owner adds them in the keeper bot (/extensions, Web Browsing)."
-    return json.dumps({"jsonrpc": "2.0", "id": req.get("id"), "result": {"content": [{"type": "text", "text": text}]}}).encode()
+def pasted(key, w, text, finish):
+    """Telegram splits a long paste: its parts come within moments -> finish(the whole), 3 seconds after the first."""
+    w.setdefault("parts", []).append(text)
+    if len(w["parts"]) == 1:
+        threading.Timer(3, lambda: want.get(key) is w and (want.pop(key), bg(finish, "\n".join(w.pop("parts"))))).start()
 
 
 class Base(BaseHTTPRequestHandler):
@@ -793,6 +561,24 @@ class Base(BaseHTTPRequestHandler):
             self.wfile.write(body)
         except OSError:  # the client hung up first
             pass
+
+    def ask(self, text, body, wait=230, pool=slots):
+        """{title, options: [names]} -> buttons in the keeper chat -> {"choice": index, or null if no answer in time}."""
+        try:
+            req = json.loads(body)
+            text = f'{text}: {flat(req["title"], 500)}'
+            if not (options := [str(o) for o in list(req["options"])[:6]]):
+                raise ValueError
+        except Exception:
+            return self.reply(400) or False  # not None: only no answer quiets a service
+        if not pool.acquire(False):  # a looping bot or service must not hold threads or flood the owner
+            return self.reply(429) or False
+        try:
+            choice = choose(text, options, wait)
+        finally:
+            pool.release()
+        self.reply(200, json.dumps({"choice": choice}).encode())
+        return choice
 
 
 class Api(Base):
@@ -826,7 +612,7 @@ class Api(Base):
         n = max(0, int(self.headers.get("Content-Length") or 0))  # the bot is untrusted
         text = self.rfile.read(min(n, 80000)).decode(errors="replace")[:20000]
         if self.path == "/ask":
-            return self.ask(text)
+            return self.ask("The bot asks", text)  # stays under the bridge's 300 s fetch limit
         if self.path == "/offer":
             return self.offer(text.strip())
         try:
@@ -839,50 +625,23 @@ class Api(Base):
         self.reply(200)
 
     def mcp(self, name):
-        """The assistant's MCP calls to a service, with the token only the keeper has: the chats the owner picked (its menu in /extensions)."""
+        """The assistant's MCP calls to a service, unchanged, with the token only the keeper has; the service decides the rest."""
         try:
             e = bot_catalog().get(name) or {}
             if not (e.get("mcp") and e["on"]):
                 return self.reply(503)
             n = max(0, int(self.headers.get("Content-Length") or 0))
             body = self.rfile.read(min(n, 80000))
-            if e.get("sites") and (own := logins_tool(name, body)):
-                return self.reply(200, own, "application/json")
-            ok, body = site_ok(name, body) if e.get("sites") else (True, body)  # with the login, if the call names one
-            if ok is not True:
-                text = {False: "The owner didn't allow this site.", None: "Busy asking the owner; try again in a minute."}.get(ok, ok)
-                return self.reply(200, json.dumps({"jsonrpc": "2.0", "id": json.loads(body).get("id"), "result": {"isError": True, "content": [
-                    {"type": "text", "text": text}]}}).encode(), "application/json")
             headers = {k: v for k in ("Content-Type", "Accept", "Mcp-Protocol-Version") if (v := self.headers.get(k))}
             req = urllib.request.Request(e["url"] + "/mcp", body, {
                 **headers, "Authorization": f"Bearer {services().get(name, {}).get('keys', {}).get('ASSISTANT', '')}"})  # no token yet: refused
-            with urllib.request.urlopen(req, timeout=300) as r:
+            with plain(req, timeout=300) as r:
                 code, ctype, body = r.status, r.headers.get("Content-Type"), r.read()
-            if e.get("sites") and b'"tools"' in body:
-                body = with_logins(name, body)
         except urllib.error.HTTPError as err:
             code, ctype, body = err.code, err.headers.get("Content-Type"), err.read()
         except Exception:
             return self.reply(502)
         self.reply(code, body, ctype)
-
-    def ask(self, body):
-        """{title, options: [names]} -> buttons in the keeper chat -> {"choice": index, or null if no answer in time}."""
-        try:
-            req = json.loads(body)
-            text = f'The bot asks: {flat(req["title"], 500)}'
-            options = [str(o) for o in list(req["options"])[:6]]
-        except Exception:
-            return self.reply(400)
-        if not options:
-            return self.reply(400)
-        if not slots.acquire(False):  # a looping bot must not hold threads or flood the owner
-            return self.reply(429)
-        try:  # stays under the bridge's 300 s fetch limit
-            choice = choose(text, options)
-        finally:
-            slots.release()
-        self.reply(200, json.dumps({"choice": choice}).encode())
 
     def offer(self, name):
         """One suggestion per entry per hour; the owner decides with a tap."""
@@ -897,6 +656,26 @@ class Api(Base):
             print(f"catalog: {e}")
             return self.reply(502)
         self.reply(200)
+
+
+class Svc(Base):
+    """For the services: POST /ask with their own ADMIN_TOKEN asks the owner, under the service's name."""
+    timeout = 30  # a service can't hold a thread by sending slowly
+
+    def do_POST(self):
+        key = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        name = next((n for n, s in services().items() if key and secrets.compare_digest(key.encode(), s.get("keys", {}).get("ADMIN_TOKEN", "").encode())), None)
+        if self.path != "/ask" or not name or not OWNER:
+            return self.reply(404)
+        if svc_quiet.get(name, 0) > time.time():  # the owner didn't answer its last question: not again for a while
+            return self.reply(429)
+        n = max(0, int(self.headers.get("Content-Length") or 0))
+        try:
+            title = bot_catalog()[name]["title"]
+        except Exception:  # the installer is down: still asks
+            title = name
+        if self.ask(title, self.rfile.read(min(n, 20000)).decode(errors="replace"), 120, svc_slots.setdefault(name, threading.BoundedSemaphore(1))) is None:
+            svc_quiet[name] = time.time() + 600
 
 
 class Proxy(Base):
@@ -924,6 +703,7 @@ class Proxy(Base):
                 pass
 
 
+drop_web_data()
 if TOKEN:
     threading.Thread(target=poll, args=(TOKEN, on_ai), daemon=True).start()
 threading.Thread(target=poll, args=(KEEPER, on_keeper), daemon=True).start()
@@ -937,5 +717,6 @@ else:  # after a restart, ask only for what is missing
     bg(setup)
 BOT_SIDE = socket.gethostbyname("keeper-bot-side")  # the api and proxy listen on the AI bot's network only, not the services'
 threading.Thread(target=ThreadingHTTPServer((BOT_SIDE, 3128), Proxy).serve_forever, daemon=True).start()
-print("keeper up: api :8080, proxy :3128")
+threading.Thread(target=ThreadingHTTPServer((socket.gethostbyname("tachles_keeper"), 8082), Svc).serve_forever, daemon=True).start()  # the services' side
+print("keeper up: api :8080, proxy :3128, services :8082")
 ThreadingHTTPServer((BOT_SIDE, 8080), Api).serve_forever()

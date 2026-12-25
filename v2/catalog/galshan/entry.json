@@ -1,2 +1,2 @@
-{"title": "Web Browsing", "kind": "service", "source": "https://github.com/kolmanv/galshan@baabce49ce4c9af310fabfab23f2433d0747829d",
- "keys": ["ASSISTANT", "ADMIN_TOKEN"], "url": "http://galshan:8790", "mcp": true, "sites": true, "features": true}
+{"title": "Web Browsing", "kind": "service", "source": "https://github.com/kolmanv/galshan@8431a68e10529ab31f1248151978946362888ab6",
+ "keys": ["ASSISTANT", "ADMIN_TOKEN"], "url": "http://galshan:8790", "mcp": true, "features": "/features", "with_assistant": true}

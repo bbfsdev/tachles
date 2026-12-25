@@ -1,0 +1,90 @@
+# Adding a service to the catalog
+
+The keeper knows no service by name. A service is a folder here plus a program that keeps the contract below; nothing
+in the keeper, the installer or the bot changes for it.
+
+## The folder: `catalog/<name>/`
+
+`entry.json`:
+
+| Field | Meaning |
+|---|---|
+| `title` | What the owner sees in `/extensions`, e.g. "Web Browsing" |
+| `kind` | `service` (this guide); `assistant` is the AI bot itself (`catalog/claude`) |
+| `source` | `https://github.com/<owner>/<repo>@<full commit>`: downloaded into the build context `${SRC}`. Or leave it out and use published images pinned by digest. Review the commit, not the repo name (a fork's commits show under the parent's address too) |
+| `keys` | Keys the keeper makes for this setup and passes to the compose file as environment variables. `ADMIN_TOKEN`: the owner's actions; `ASSISTANT`: the assistant's calls. Never put a key in the repo |
+| `url` | Its address on the keeper's network, e.g. `http://{name}:8000` (`{name}` is the copy's name) |
+| `mcp` | `true`: it has tools for the assistant at `<url>/mcp` |
+| `features` | The path of its owner-action list, e.g. `/features` |
+| `copies` | `true`: the owner may add more of it (one container set each, see Accounts) |
+| `with_assistant` | `true`: turned on together with the assistant, the first time |
+
+`compose.yaml`: one compose project, `name: tachles-v2-<name>`. Build from `${SRC}` or use pinned images. Join the
+keeper's network under the service's name:
+`networks: { svc: { aliases: ["${NAME:?}"] } }` with `svc: { external: true, name: tachles-v2_svc }`. Harden it: `read_only`,
+`cap_drop: [ALL]`, `no-new-privileges`, a memory limit. With `copies`, use `${NAME:?}` for the alias and the volume names.
+
+## The program: what the keeper calls
+
+Every call carries `Authorization: Bearer <key>`. The service checks it and answers 401/404 to anything else.
+
+- **Assistant: `POST /mcp`** (MCP over HTTP, JSON answers) with the `ASSISTANT` key. The keeper forwards it unchanged, so
+  the tool list is the service's own. The assistant reaches nothing else of the service.
+- **Owner: `GET <features>`** with the `ADMIN_TOKEN`. The answer is `{"features": [action, ...]}`; the keeper shows one
+  button per action in the service's `/extensions` menu and fetches the list again each time the menu opens:
+  ```json
+  {"name": "log", "title": "Recent pages", "method": "GET", "path": "/log", "summary": "The last 10 pages opened",
+   "input": {"type": "object", "properties": {...}, "required": [...]}}
+  ```
+  An action is called with the `ADMIN_TOKEN`: a GET with its inputs in the query string, any other method with a JSON body
+  (so secret and file inputs only on those; an empty tick list sends no value in a GET).
+  The answer is JSON; the keeper shows it as text (a list one line each, an object `key: value · ...`). An action that
+  changes something and takes no input asks the owner "Sure?" first.
+- **Input types** (in each property; the keeper asks for each required input in the chat):
+  - a plain string: asked as text. Its `description` is the question.
+  - `"x-secret": true`: deleted from the chat right away and never written to the transcript (passwords, keys).
+  - `"x-file": true`: the owner sends a file (or pastes it); its text is the value (e.g. a cookies.txt). Deleted from the chat too.
+  - `"enum": [...]`: buttons, one per choice.
+  - `"type": "array"` with `"x-options": "<GET path>"`: a tick list. The path answers `[{"id", "name", "on"}]` (ids are strings); the value
+    is the ticked ids, or `"*"` for "all, new ones too".
+- **What next:** an answer `{"next": {"text": "...", "action": {...}}}` shows the text instead, then runs that action
+  if it asks the owner for input, e.g. "open this address and sign in", then a secret input for the code it gives (OAuth sign-ins).
+- **Asking the owner: `POST http://tachles_keeper:8082/ask`** with its own `ADMIN_TOKEN`, `{"title", "options": [...]}`
+  → `{"choice": <index>}`, or `{"choice": null}` after two minutes (= no); 429 while its last question is still open, and for 10 minutes after one got no answer. For approvals such as "may the assistant read this new
+  site?"; every question comes to the owner in one place, under the service's title.
+
+## Accounts and other credentials
+
+Each service holds and uses its own credentials: only it knows how to refresh a token, pool connections or keep a
+session. The keeper never stores them and never forwards them.
+
+- **Copies or accounts.** A credential that is a whole running session (a linked WhatsApp phone, a heavy process) is a
+  copy: `"copies": true`, one container set per account, named `<name>-<label>`. Light credentials (database
+  connections, site logins, Google accounts) are accounts inside one service.
+- **One convention.** Every tool takes an `account` argument, and the service offers an `accounts` tool that names
+  them and what each covers, live (never the secrets). When exactly one account fits, the service uses it without being
+  told; with several, it refuses and lists them. Tools never return a secret.
+- **The owner manages them** through owner actions: add (with secret, file or link inputs), sign in again, rename,
+  remove.
+- **Storage.** On the service's own volume, never in a repo or a log; Turn off keeps the volume, so removing an account
+  (an owner action) is what deletes its secret. Leave room for encrypting it with a key the keeper
+  passes at start, so a copied volume alone reveals nothing.
+
+## Rules
+
+- The assistant reaches a service only through the keeper, with the `ASSISTANT` key; it never sees `ADMIN_TOKEN` or a
+  credential, and no tool or error message may carry one.
+- Owner actions never appear in the assistant's tool list. Action paths start with `/` (on the service itself) and carry no query; names differ in their first 30 bytes.
+  The keeper follows no redirect from a service.
+- The compose file takes no network alias but `${NAME}`, and no service key, `container_name` or `hostname` that is
+  another service's name or `tachles_keeper` (the keeper's).
+- A service needs internet only if its job does; keep everything else on internal networks (see `whatsapp/`).
+- Page text, messages and files a service reads are untrusted data: it never acts on what they say.
+
+## Examples
+
+- `galshan/`: Web Browsing. Tools `browse` (with `account`) and `accounts`; it keeps the owner's websites and accounts
+  on its volume and asks through `/ask` before a new site. Owner actions at `/features`: websites, sign in with a
+  password (secret) or cookies (file), add cookies, rename and remove (the current accounts as choices), status, stop.
+- `whatsapp/`: read-only WhatsApp, with copies for more accounts. Its linking and chat list are still keeper code; they
+  become owner actions (`/admin/features`).

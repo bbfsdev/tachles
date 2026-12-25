@@ -1,6 +1,7 @@
 # Web Browsing: galshan, a headless browser with no AI, built from the commit pinned in entry.json. It only opens pages
 # (no clicks or forms); private networks blocked in the kernel (it starts as root only to set that, then drops every
-# capability). The keeper holds its key and asks before a new site.
+# capability). It keeps the owner's websites and accounts on its volume and asks the owner through the keeper before
+# a new site; the keeper holds its keys.
 name: tachles-v2-galshan
 services:
   galshan:
@@ -9,12 +10,15 @@ services:
     init: true
     logging: { options: { max-size: 1m, max-file: "3" } }
     read_only: true
-    tmpfs: [/tmp, "/var/lib/galshan:uid=10001", "/var/log/galshan:uid=10001"]
+    tmpfs: [/tmp, "/var/log/galshan:uid=10001"]
     cap_drop: [ALL]
     cap_add: [NET_ADMIN, SETUID, SETGID, SETPCAP]   # used once at start (setup/container-start), then dropped
-    security_opt: [no-new-privileges:true]
+    security_opt: [no-new-privileges:true, seccomp=unconfined]   # Chrome's sandbox needs user namespaces; it filters its pages itself
     mem_limit: 1300m
-    environment: { CALLER_KEY: "${ASSISTANT}", OWNER_KEY: "${ADMIN_TOKEN}", GUARD_MINUTES: "0" }   # no guard of its own: the keeper asks
+    environment: { CALLER_KEY: "${ASSISTANT}", OWNER_KEY: "${ADMIN_TOKEN}", ASK: "http://tachles_keeper:8082/ask" }
+    volumes: [galshan-data:/var/lib/galshan]   # the owner's websites, accounts, their sessions, and Stop (it holds across restarts)
     networks: { svc: { aliases: [galshan] }, default: {} }
 networks:
   svc: { external: true, name: tachles-v2_svc }
+volumes:
+  galshan-data: { name: tachles-v2_galshan-data }

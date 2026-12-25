@@ -18,7 +18,7 @@ services:
     env_file: ["${V2_SECRETS:-./secrets.env}"]
     environment: { TRANSCRIPT: "${TRANSCRIPT:-}" }   # dev only: TRANSCRIPT=1 writes both chats to the keeper's volume
     volumes: [keeper-data:/home/keeper]
-    networks: { inner: { aliases: [keeper-bot-side] }, ctl: {}, svc: {}, default: {} }   # keeper.py listens on inner only
+    networks: { inner: { aliases: [keeper-bot-side] }, ctl: {}, svc: { aliases: [tachles_keeper] }, default: {} }   # the bot's api on inner, the services' /ask on svc
     depends_on: [installer]
   installer:
     <<: *hardened
