@@ -2,7 +2,7 @@
 """No-AI watcher: new Slack, Gmail, Calendar and WhatsApp items since the last run. Plain rules route each one:
 pass → event line on stdout (state/events), unsure → state/candidates (the hourly Haiku sweep decides), drop → nothing.
 Read-only: GETs, Slack search/history, and only the wa tools list_chats/get_messages."""
-import datetime as D, glob, json, os, re, time, urllib.parse as P, urllib.request as R
+import datetime as D, glob, json, os, re, sys, time, urllib.parse as P, urllib.request as R
 from zoneinfo import ZoneInfo
 E, H = os.environ, os.path.expanduser; TZ = ZoneInfo(E.get('TZ_NAME', 'UTC')); ST = E.get('WATCH_STATE', 'state/watch.json')
 cur = json.load(open(ST)) if os.path.exists(ST) else {}; now = time.time(); since = cur.get('t', now - 3600); waseq = cur.get('wa', {})
@@ -11,11 +11,18 @@ tasks = '\n'.join(t for t in map(lambda f: open(f).read(), glob.glob('tasks/*/*/
 known = (set(re.findall(r'[\w.+-]+@[\w-]+\.[\w.]+', tasks.lower())) | set(E.get('MAIL_ALLOW', '').lower().split())) - {E['GMAIL'].lower()}
 kw = re.compile(E.get('WATCH_KEYWORDS') or r'(?!)', re.I); cand = open(E.get('WATCH_CANDIDATES', 'state/candidates'), 'a')
 env = lambda f: dict(l.strip().split('=', 1) for l in open(H(f)) if '=' in l)
-get = lambda url, hd, data=None: json.load(R.urlopen(R.Request(url, data, hd), timeout=30))
+def get(url, hd, data=None):   # waits out a rate limit (429) a few times, then gives up
+    for i in range(6):
+        try: return json.load(R.urlopen(R.Request(url, data, hd), timeout=30))
+        except R.HTTPError as e:
+            if e.code != 429 or i == 5: raise
+            time.sleep(int(e.headers.get('Retry-After') or 30))
+out = []   # written only after a full pass, so a failed run repeats nothing
 def ev(ok, link, ts, where, who, typ, gist):   # ok: True → event, None → candidate, False → drop
-    if ok is False or link in seen or float(ts) <= since: return
+    lag = 600 if where.startswith('Slack') else 0   # Slack search indexes late: look back, `seen` drops repeats
+    if ok is False or link in seen or float(ts) <= since - lag: return
     seen.add(link); line = '\t'.join([link, D.datetime.fromtimestamp(float(ts), TZ).strftime('%m-%d %H:%M'), where, who, typ, ' '.join(gist.split())[:300]])
-    print(line) if ok else cand.write(line + '\n')
+    out.append((ok, line))
 
 # Slack (user token, read scopes; all of this Slack is dev scope): DMs, mentions, own posts, threads with the owner,
 # WATCH_CHANNELS read in full, and every thread/channel linked from an open task
@@ -29,11 +36,16 @@ for q, typ in [('to:me', 'ask'), (f'<@{me}>', 'ask'), ('from:me', 'own-post'), (
               [(f'in:#{c} -from:me', 'thread-msg') for c in E.get('WATCH_CHANNELS', '').split()]:
     for m in sl('search.messages', query=f'{q} after:{day}', sort='timestamp', count=100)['messages']['matches']:
         c = m['channel']; ev(True, url(c['id'], m['ts']), m['ts'], 'Slack DM' if c.get('is_im') or c.get('is_mpim') else f"Slack #{c.get('name')}", m.get('username', ''), typ, m.get('text') or ' '.join(a.get('fallback') or a.get('text', '') for a in m.get('attachments', [])))
-for ch, p, th in set(re.findall(r'slack\.com/archives/(\w+)(?:/p(\d{16}))?(?:\?thread_ts=([\d.]+))?', tasks)):
-    root = th or (p and p[:10] + '.' + p[10:])
-    r = sl('conversations.replies', channel=ch, ts=root, oldest=since) if root else sl('conversations.history', channel=ch, oldest=since)
-    for m in r.get('messages', []):
-        if m.get('user') != me and not m.get('bot_id'): ev(True, url(ch, m['ts']), m['ts'], 'Slack task thread', who(m.get('user')), 'thread-msg', m.get('text', ''))
+linked = {(ch, th or (p and p[:10] + '.' + p[10:])) for ch, p, th in re.findall(r'slack\.com/archives/(\w+)(?:/p(\d{16}))?(?:\?thread_ts=([\d.]+))?', tasks)}
+page = 1
+while True:   # one workspace-wide search, not one replies call per linked thread (hundreds per run → 429)
+    r = sl('search.messages', query=f'after:{day}', sort='timestamp', count=100, page=page)['messages']
+    for m in r['matches']:
+        ch = m['channel']['id']; th = re.search(r'thread_ts=([\d.]+)', m.get('permalink', '')); root = th[1] if th else m['ts']
+        if ((ch, root) in linked or (ch, '') in linked and root == m['ts']) and m.get('user') not in (me, None, '') and not m.get('bot_id'):
+            ev(True, url(ch, m['ts']), m['ts'], 'Slack task thread', who(m['user']), 'thread-msg', m.get('text', ''))
+    if page >= r['paging']['pages'] or float(r['matches'][-1]['ts']) <= since - 600: break
+    page += 1
 
 # Gmail + Calendar (approved Google creds; GETs only). Mail: org address, a known sender (any address in an open task,
 # MAIL_ALLOW) or a task's thread → pass; other primary mail → candidate; promotions/social/forums are never fetched
@@ -56,7 +68,7 @@ for e in (e for cal in E.get('CALENDARS', 'primary').split() for e in gg(f'https
 
 # WhatsApp (wa MCP over HTTP, its own read-only access in wa.env; skipped until that file exists). Chat routing:
 # WA_SKIP → drop; WA_DEV_ALLOW / WA_ACK_GROUPS / linked from an open task (wa:<chat>) / WATCH_KEYWORDS → pass; else → candidate
-if os.path.exists(H('~/.config/tachles/wa.env')):
+def whatsapp():
     w = env('~/.config/tachles/wa.env'); wh = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream', 'User-Agent': 'tachles-watch/1',
         'CF-Access-Client-Id': w['WA_CF_ID'], 'CF-Access-Client-Secret': w['WA_CF_SECRET']}; n = iter(range(1, 10**6))
     def rpc(method, params=None):
@@ -76,4 +88,9 @@ if os.path.exists(H('~/.config/tachles/wa.env')):
             ts = D.datetime.fromisoformat(m['time']).replace(tzinfo=TZ).timestamp()
             ev(base if base is not None else (True if kw.search(body) else None), f"wa:{name} {m['time']}", ts, ('WA group ' if ch['chat_id'].endswith('@g.us') else 'WA DM ') + name,
                'me' if m['from_me'] else m.get('sender_name') or '', 'own-post' if m['from_me'] else 'thread-msg' if ch['chat_id'].endswith('@g.us') else 'ask', body)
-if ST == 'state/watch.json': json.dump({'t': now, 'wa': waseq}, open(ST, 'w'))   # cursors move only after a full, successful pass
+since = cur.get('wat', since); wat = now   # WA has its own time cursor: an outage there must not stop or skip the rest
+if os.path.exists(H('~/.config/tachles/wa.env')):
+    try: whatsapp()
+    except OSError as e: print(f'watch: WhatsApp skipped: {e}', file=sys.stderr); wat = since
+for ok, line in out: print(line) if ok else cand.write(line + '\n')
+if ST == 'state/watch.json': json.dump({'t': now, 'wa': waseq, 'wat': wat}, open(ST, 'w'))   # cursors move only after a full, successful pass
