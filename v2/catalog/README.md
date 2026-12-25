@@ -16,6 +16,7 @@ in the keeper, the installer or the bot changes for it.
 | `url` | Its address on the keeper's network, e.g. `http://{name}:8000` (`{name}` is the copy's name) |
 | `mcp` | `true`: it has tools for the assistant at `<url>/mcp` |
 | `features` | The path of its owner-action list, e.g. `/features` |
+| `first` | The name of an owner action to run right after it is turned on, e.g. `status` (which can lead on to linking it) |
 | `copies` | `true`: the owner may add more of it (one container set each, see Accounts) |
 | `with_assistant` | `true`: turned on together with the assistant, the first time |
 
@@ -86,5 +87,9 @@ session. The keeper never stores them and never forwards them.
 - `galshan/`: Web Browsing. Tools `browse` (with `account`) and `accounts`; it keeps the owner's websites and accounts
   on its volume and asks through `/ask` before a new site. Owner actions at `/features`: websites, sign in with a
   password (secret) or cookies (file), add cookies, rename and remove (the current accounts as choices), status, stop.
-- `whatsapp/`: read-only WhatsApp, with copies for more accounts. Its linking and chat list are still keeper code; they
-  become owner actions (`/admin/features`).
+- `whatsapp/`: read-only WhatsApp, with copies for more accounts. Owner actions at `/admin/features`: Status (not
+  linked: on to linking), Link with phone (a code to type in WhatsApp), Choose chats (a tick list; the gateway keeps the
+  pick and gives the assistant only those chats). `first: status` walks the owner into linking right after turning it on.
+  After the code is typed in WhatsApp, Status says it is linked (a service can't message the owner by itself). Upgrading
+  from a keeper that linked WhatsApp itself: Turn off and on once; the gateway keeps the link, the assistant's key and
+  the chosen chats.

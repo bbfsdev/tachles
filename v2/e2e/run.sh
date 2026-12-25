@@ -17,6 +17,7 @@ clean() {
   docker images --format '{{.Repository}}' | grep "^$PROJECT-" | xargs -r docker rmi >/dev/null 2>&1 || true
 }
 trap clean EXIT
+trap 'exit 130' INT TERM  # Ctrl-C cleans up too
 [ -s e2e/.tls/cert.pem ] || { mkdir -p e2e/.tls && openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=fakeclaude \
   -addext subjectAltName=DNS:fakeclaude -keyout e2e/.tls/key.pem -out e2e/.tls/cert.pem 2>/dev/null && chmod 644 e2e/.tls/key.pem; }  # the fake Claude's test certificate
 docker run --rm -i -v "${PROJECT}_bot-data:/d" alpine:3 sh -c 'cat > /d/.e2e-ca.pem && chown -R 1000:1000 /d' < e2e/.tls/cert.pem  # the bot trusts it
@@ -27,5 +28,11 @@ for d in catalog/*/; do  # local sources: SRC_<entry>=<clone>
   git -C "$src" archive --format=tar "$sha" | docker run --rm -i -v "${PROJECT}_src:/src" alpine:3 sh -c "mkdir -p /src/$n/$sha && tar -x -C /src/$n/$sha"
   echo "seeded $n@$sha"
 done
-dc up -d --build --quiet-pull 2>&1 | grep -v "^ *\(Container\|Network\|Volume\)" || true
-TG="http://$(dc port faketg 8081)" AI="http://$(dc port aiside 8000)" python3 -I e2e/scenarios.py
+out=$(dc up -d --build --quiet-pull 2>&1) || { echo "$out"; exit 1; }
+echo "$out" | grep -v "^ *\(Container\|Network\|Volume\)" || true
+TG="http://$(dc port faketg 8081)"
+for i in $(seq 30); do  # the fake Telegram listens
+  curl -sf "$TG/ctl/sent?since=0" >/dev/null && break
+  [ "$i" = 30 ] && { echo "the fake Telegram didn't start"; exit 1; }; sleep 1
+done
+TG="$TG" AI="http://$(dc port aiside 8000)" python3 -I e2e/scenarios.py

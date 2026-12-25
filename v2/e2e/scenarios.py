@@ -15,6 +15,7 @@ import urllib.request
 TG, AI, P = os.environ["TG"], os.environ["AI"], os.environ["PROJECT"]
 KT, AT, OWNER = "keeper:e2e-not-a-real-token", "ai:e2e-not-a-real-token", 4242
 SECRET = "E2E-SECRET-COOKIE-VALUE"  # must never show up in a log, a record or the chat
+PASSWORD = "SuperSecretPassword!"  # the-internet.herokuapp.com's public practice account: checked like a secret
 COOKIES = f"# Netscape HTTP Cookie File\n.example.com\tTRUE\t/\tTRUE\t0\tsid\t{SECRET}\n"
 start = cur = 0  # the bots' calls: where the step began, and after the last one a check matched
 
@@ -134,11 +135,16 @@ def waha(name, path, body=None):
 
 
 def link_whatsapp(name, title, phone):
-    said(f"{re.escape(title)} is on. Now link it: Send your WhatsApp number", timeout=900)
+    """All from the gateway's own actions: on -> Status (not linked) -> Link with phone -> the code -> Status (linked)."""
+    said(f"^{re.escape(title)} is on", timeout=900)
+    said("^Status:\nNot linked yet", timeout=120)
+    said("^Link with phone: Your WhatsApp number with the country code")
     send(phone)
-    said("Enter: E2ECODE1", timeout=300)
+    said("Enter: E2ECODE1\nThen tap Status", timeout=300)
     assert waha(name, "/ctl/link", {})["ok"], "the gateway didn't take the webhook"
-    said(f"{re.escape(title)} is linked. Your assistant can read all chats", timeout=120)
+    tap(menu(title), "^Status$")
+    digits = re.sub(r"\D", "", phone)
+    said(f"^Status:\nLinked to \\+{digits}. Your assistant reads all chats", timeout=120)
 
 
 # ---- the scenarios -----------------------------------------------------------------------------------------------
@@ -151,10 +157,18 @@ def pairing():
         time.sleep(1)
     else:
         raise AssertionError("the keeper printed no pairing link")
-    send("/start wrong-code")
-    send(f"/start {m[1]}")
+    code, owner = m[1], lambda: docker("exec", f"{P}-keeper-1", "cat", "/home/keeper/owner").strip()
+    for bad, who in (("wrong-code", 999), (code[:-1] + ("B" if code.endswith("A") else "A"), 999), (code + "x", OWNER), (code.lower() if code != code.lower() else code.upper(), OWNER)):
+        send(f"/start {bad}", **{"from": who})
+        wait(lambda c: c["token"] == KT and str(c["params"].get("chat_id")) == str(who) and "Wrong or expired code" in c["params"].get("text", ""), f"'wrong code' to {who}")
+    assert not owner(), "a wrong code paired"
+    send(f"/start {code}")
     said("^Paired")
     said("needs its own Telegram bot")
+    n = len(calls(0))
+    send(f"/start {code}", **{"from": 999})  # the used code pairs nobody else
+    time.sleep(2)
+    assert owner() == str(OWNER) and not [c for c in calls(n) if str(c["params"].get("chat_id")) == "999"], "the used code did something"
 
 
 def stranger_ignored():
@@ -241,7 +255,7 @@ def ask_for_new_site(choice, expect_ok):
     tap(said("Your assistant wants to read iana.org", timeout=90), choice)
     t.join(200)
     r = out.get("r", {})
-    assert (r.get("status") == 200) == expect_ok, r.get("error") or r.get("status")
+    assert r.get("status") == 200 if expect_ok else "didn't allow" in r.get("error", ""), r.get("error") or r.get("status")
 
 
 def denied_site_not_asked_again():
@@ -277,20 +291,19 @@ def whatsapp_messages_read():
 
 
 def choose_chats():
-    m = menu("WhatsApp")
-    assert "reads all chats" in m["params"]["text"], m["params"]["text"]
-    tap(m, "^Choose chats$")
-    lst = said("Which chats may your assistant read")
+    tap(menu("WhatsApp"), "^Choose chats$")
+    lst = said("^Choose chats: Which chats may your assistant read")
     tap(lst, "Bob|333")
     time.sleep(1)
     tap(current(lst), "Family|222")
     time.sleep(1)
     tap(current(lst), r"^Only the ticked \(1\)$")
-    said("Your assistant may read 1 chats in WhatsApp")
+    said("^Choose chats:\nYour assistant may read 1 chat\\.")
     t = mcp_text("whatsapp", "list_chats", {})
     assert "111@c.us" in t and "333@c.us" not in t and "222@g.us" not in t, t[:300]
-    assert "hello from bob" not in mcp_text("whatsapp", "get_messages", {"chat_id": "333@c.us"})
-    assert "hello family" not in mcp_text("whatsapp", "search_messages", {"query": "hello"})
+    assert json.loads(mcp_text("whatsapp", "get_messages", {"chat_id": "333@c.us"})).get("messages") == [], "an unticked chat's messages"
+    t = mcp_text("whatsapp", "search_messages", {"query": "hello"})
+    assert "hello from alice" in t and "hello family" not in t and "hello from bob" not in t, t[:300]
 
 
 def second_whatsapp():
@@ -304,7 +317,8 @@ def second_whatsapp():
     work, home = mcp_text("whatsapp-work", "list_chats", {}), mcp_text("whatsapp", "list_chats", {})
     assert "444@c.us" in work and "111@c.us" not in work, work[:300]
     assert "444@c.us" not in home, home[:300]
-    assert "work hello" not in mcp_text("whatsapp", "search_messages", {"query": "hello"})
+    t = mcp_text("whatsapp", "search_messages", {"query": "hello"})
+    assert "hello from alice" in t and "work hello" not in t, t[:300]
     r = record()
     assert all(r["whatsapp"]["keys"][k] != r["whatsapp-work"]["keys"][k] for k in r["whatsapp"]["keys"]), "the two copies share a key"
 
@@ -362,15 +376,9 @@ def keeper_restarts():
     r = later(mcp, "browse", {"url": "https://www.python.org/"})
     said("wants to read python.org", timeout=90)
     keys = json.dumps(record(), sort_keys=True)
-    docker("restart", f"{P}-keeper-1")
+    restart_keeper()
     out = r(120).get("r", {})
     assert "can't reach the keeper" in out.get("error", "") or "e" in r(1), f"not an unreachable keeper: {out}"
-    for _ in range(30):  # the keeper is back
-        try:
-            urllib.request.urlopen(f"{AI}/health", timeout=5).read()
-            break
-        except OSError:
-            time.sleep(1)
     send("/extensions")
     said("Tap to turn on", timeout=30)  # still paired: no new pairing
     assert json.dumps(record(), sort_keys=True) == keys, "the keeper's record changed"
@@ -378,6 +386,78 @@ def keeper_restarts():
     r = later(mcp, "browse", {"url": "https://www.python.org/"})
     tap(said("wants to read python.org", timeout=90), "^Just once$")  # not held as denied: the owner never said no
     assert r().get("r", {}).get("status") == 200
+
+
+def restart_keeper():
+    docker("restart", f"{P}-keeper-1")
+    for _ in range(30):
+        try:
+            return urllib.request.urlopen(f"{AI}/health", timeout=5).read()
+        except OSError:
+            time.sleep(1)
+    raise AssertionError("the keeper didn't come back")
+
+
+def old_buttons_after_restart():
+    m = menu()
+    r = later(mcp, "browse", {"url": "https://www.rust-lang.org/"})
+    q = said("wants to read rust-lang.org", timeout=90)
+    restart_keeper()
+    r(120)
+    tap(q, "^Allow this site$")  # nobody waits for it now: too late, nothing saved
+    wait(lambda c: c["method"] == "answerCallbackQuery" and c["params"].get("text") == "too late", "too late for the old Allow")
+    tap(m, "^Status$")  # a service's own buttons still work
+    said("^Status:", timeout=60)
+    tap(menu(), "^Websites$")
+    assert "rust-lang.org" not in said("^Websites:")["params"]["text"], "an old Allow was saved"
+
+
+def password_sign_in():
+    """A real login form (a public practice site): the account reads the members' page; a wrong password doesn't."""
+    page = "https://the-internet.herokuapp.com/"
+    for name, pw in (("tester", PASSWORD), ("wrongpw", "not-the-password1")):
+        tap(menu(), "^Sign in with a password$")
+        t = fill("Sign in with a password", {"Which website": "the-internet.herokuapp.com", "short name": name,
+                                             "login page": page + "login", ": The username": "tomsmith", ": The password": pw})
+        assert f"Account {name} saved" in t, t
+        for _ in range(2):  # a public site: one more try if it didn't answer
+            if "net::" not in (o := mcp("browse", {"url": page + "secure", "account": name})).get("error", ""):
+                break
+        assert "net::" not in o.get("error", ""), f"{name}: the practice site didn't answer: {o['error']}"
+        ok = bool(o.get("logged_in")) and "Secure Area" in (o.get("text") or "")
+        assert ok == (pw == PASSWORD), f"{name}: logged_in={o.get('logged_in')} {o.get('error') or (o.get('text') or '')[:200]}"
+
+
+def bot_boxed_in():
+    """From inside the bot: no service, installer, fake or host answers; the keeper's proxy lets through only the AI's API."""
+    bot = f"{P}-claude-bot-1"
+    host = docker("network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}").strip()
+    targets = [["keeper", 8082], [host, 22], ["host.docker.internal", 22], ["1.1.1.1", 443], ["example.com", 443]]
+    for c in docker("ps", "--format", "{{.Names}}").split():
+        if c.startswith(P) and c != bot:
+            info = json.loads(docker("inspect", c))[0]
+            ports = {int(k.split("/")[0]) for k in info["Config"].get("ExposedPorts") or {}} | {3000, 8000, 8080, 8082}
+            ips = [n["IPAddress"] for k, n in info["NetworkSettings"]["Networks"].items() if n["IPAddress"] and not k.endswith("_inner")]
+            targets += [[ip, p] for ip in ips for p in sorted(ports)]
+    js = r"""const net = require('net');
+const tcp = (host, port) => new Promise(ok => { const s = net.connect({ host, port, timeout: 3000 });
+  s.on('connect', () => { s.destroy(); ok('open'); }); s.on('timeout', () => { s.destroy(); ok('timeout'); }); s.on('error', e => ok(e.code)); });
+const proxied = host => new Promise(ok => { const s = net.connect(3128, 'keeper', () => s.write(`CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\n\r\n`));
+  s.setTimeout(10000, () => { s.destroy(); ok('timeout'); }); s.on('data', d => { s.destroy(); ok(d.toString().split('\r\n')[0]); }); s.on('error', e => ok(e.code)); });
+(async () => { const out = {};
+  await Promise.all(JSON.parse(process.argv[1]).map(async ([h, p]) => { out[`${h}:${p}`] = await tcp(h, p); }));
+  for (const h of ['example.com', 'api.anthropic.com', 'faketg', 'fakeclaude']) out[`proxy ${h}`] = await proxied(h);
+  console.log(JSON.stringify(out)); })();"""
+    out = json.loads(subprocess.run(["docker", "exec", bot, "node", "-e", js, json.dumps(targets)], capture_output=True, text=True, timeout=600).stdout)
+    assert " 200" in out.pop("proxy fakeclaude"), "the AI's API isn't reachable"  # the control: the check itself works
+    assert tcp_open(bot, "keeper", 8080), "the keeper's bot api isn't reachable"
+    bad = {k: v for k, v in out.items() if v == "open" or (k.startswith("proxy") and " 200" in v)}
+    assert not bad, f"the bot reaches: {bad}"
+
+
+def tcp_open(container, host, port):
+    js = f"require('net').connect({port}, '{host}').on('connect', () => (console.log('open'), process.exit())).on('error', () => process.exit())"
+    return "open" in docker("exec", container, "node", "-e", js)
 
 
 def junk_from_a_service():
@@ -438,15 +518,13 @@ def claude_on():
 
 
 def ai_result(pattern):
-    """The bot's answer after a tool call. Service tools need no OK by design (bridge.js allowedTools), but when Claude
-    Code asks anyway (its auto mode can't run against the fake API), the owner taps Yes."""
+    """The bot's answer after a tool call: a service's tool never asks the owner (the keeper limits it)."""
     n = len(calls(0))
     for _ in range(120):
         if r := [c for c in calls(n) if c["token"] == AT and c["method"] == "sendMessage" and re.search(pattern, c["params"].get("text", ""), re.S)]:
             return r[0]
-        for q in [c for c in calls(n) if to_owner(c) and c["method"] == "sendMessage" and c["params"].get("text", "").startswith("The bot asks")]:
-            tap(q, "^Yes$")
-            n = max(n, q["n"] + 1)
+        if q := [c for c in calls(n) if to_owner(c) and "The bot asks" in c["params"].get("text", "")]:
+            raise AssertionError(f"the owner was asked: {q[0]['params']['text']}")
         time.sleep(1)
     raise AssertionError(f"no AI bot result /{pattern}/")
 
@@ -475,12 +553,12 @@ def no_secrets_leaked():
             where[f"{c} log"] = r.stdout + r.stderr
     where["keeper transcript"] = docker("exec", f"{P}-keeper-1", "cat", "/home/keeper/transcript.txt")
     where["chat"] = json.dumps([c["params"].get("text", "") for c in calls(0)])
-    bad = [w for w, text in where.items() if SECRET in text or AT in text]
+    bad = [w for w, text in where.items() if SECRET in text or AT in text or PASSWORD in text]
     assert not bad, f"a secret shows in: {bad}"
 
 
 STEPS = [
-    ("pairing with the code from the keeper's log", pairing),
+    ("pairing: wrong codes are told so and pair nobody; the right one pairs; the used one pairs nobody else", pairing),
     ("a stranger gets no answer", stranger_ignored),
     ("the AI bot's token: checked, kept, deleted from the chat", ai_token),
     ("Web Browsing turned on: built, started, keeper keeps its keys only", web_browsing_on),
@@ -489,6 +567,7 @@ STEPS = [
     ("Sign in with cookies sent as a file: deleted, account listed", cookies_as_file),
     ("Add cookies pasted as text: deleted, added", cookies_pasted),
     ("two accounts on one site: must name one; each works; refused off its site; remove one", two_accounts_one_site),
+    ("Sign in with a password on a real login form: it reads as you; a wrong password doesn't", password_sign_in),
     ("cookies nobody asked for: deleted", unasked_cookies_deleted),
     ("the AI reads an allowed site with no question", read_allowed_site),
     ("a new site asks the owner: Just once -> read", lambda: ask_for_new_site("^Just once$", True)),
@@ -502,11 +581,13 @@ STEPS = [
     ("two questions at once: one reaches the owner, the other is told busy; other calls don't wait", two_questions_at_once),
     ("galshan restarts while asking: the cut call fails once, a late tap saves nothing", service_restarts_while_asking),
     ("the keeper restarts: still paired, record kept, an unanswered question isn't a no", keeper_restarts),
+    ("old buttons after a keeper restart: a service's work, an old Allow saves nothing", old_buttons_after_restart),
     ("junk questions from a service: wrong key, bad bodies, huge ones cut, a second refused", junk_from_a_service),
     ("an oversized file: deleted, refused, nothing saved", oversized_file),
     ("stray taps: a stranger's does nothing, a used list's second tap does nothing", stray_taps),
     ("Claude turned on: the real bot built and started", claude_on),
     ("the owner writes to the bot; it answers through the keeper", bot_answers),
+    ("the bot is boxed in: nothing but the keeper and, through it, the AI's API", bot_boxed_in),
     ("the bot reads a website with the browse tool, through the keeper", bot_browses),
     ("the bot reads WhatsApp: only the chosen chat", bot_reads_whatsapp_as_allowed),
     ("no secret in any log, record, transcript or chat message", no_secrets_leaked),

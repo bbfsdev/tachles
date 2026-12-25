@@ -30,7 +30,6 @@ class Svc(BaseHTTPRequestHandler):
         calls.append((m, self.path, body, self.headers.get("Authorization")))
         p = self.path.split("?")[0]
         if p == "/features": return self.out(200, {"features": FEATURES})
-        if p == "/admin/chats": return self.out(200, [{"id": "1@c.us", "name": "Mom"}, {"id": "2@g.us", "name": ""}])
         if p == "/opts": return self.out(200, [{"id": "a", "name": "Alpha", "on": True}, {"id": "b", "name": "Beta"}])
         if p == "/redir": return self.out(302, None, {"Location": f"http://127.0.0.1:{LEAK.server_port}/leak"})
         if p == "/start-oauth": return self.out(200, {"next": {"text": "Open https://example.com/auth and sign in.", "action":
@@ -98,6 +97,7 @@ K["bg"](K["locked"], K["tick"], "save", m); ok_ = says('"ids": ["a", "b"]'); ok_
 sent.clear(); tap("h:fake:oauth"); check("next text shown", says("Open https://example.com/auth")); check("next action asks its secret", says("The code? It is deleted"))
 msg("ABC"); check("next action called with the code", says('"code": "ABC"'))
 sent.clear(); n0 = len(calls); tap("h:fake:loop"); time.sleep(1.5); check("next without input is not followed (no loop)", len([c for c in calls[n0:] if c[1] == "/loop"]) == 1)
+check("next without input: a button for it", any(e[0] == "say" and e[2] and e[2]["inline_keyboard"][0][0]["callback_data"] == "h:fake:loop" for e in sent))
 sent.clear(); tap("h:fake:redir"); check("redirect not followed", says("HTTP 302") and not any(c[0] == "LEAKED" for c in calls))
 sent.clear(); tap("h:fake:evil"); check("path to another host refused", says("didn't work") and not any("@" in c[1] for c in calls))
 sent.clear(); tap("h:fake:getsecret"); check("secret in a GET refused", says("secret in a GET"))
@@ -106,15 +106,12 @@ sent.clear(); tap("h:fake:file"); check("file input asks for the file", says("Se
 check("pasted parts joined after 3 s", says('"f": "part1\\npart2"', 6))
 sent.clear(); tap("h:fake:gone"); check("unknown/old button -> didn't work", says("didn't work"))
 FEATURES.insert(0, FEATURES.pop(2)); rows = K["actions"]("fake", "/features"); sent.clear(); tap("h:fake:status"); check("reordered list: button still runs its own action", says("Status:"))
+K["handlers"].clear(); sent.clear(); tap("h:fake:status"); check("after a restart a button reads the list again", says("Status:"))
+o = {k: K[k] for k in ("inst", "catalog", "TOKEN")}; K.update(TOKEN="t", inst=lambda *a, **k: None,
+                                                      catalog=lambda *a: {"fake": dict(o["catalog"]()["fake"], first="status")})
+K["handlers"].clear(); sent.clear(); K["turn_on"]("fake"); check("turn on runs the first action", says("Fake is on.") and says("Status:")); K.update(o)
 check("admin key sent to the service", all(c[3] == "Bearer ADM" for c in calls if c[0] != "LEAKED"))
 
-sent.clear(); json.dump({"fake": {"keys": {"ADMIN_TOKEN": "ADM"}, "chats": ["1@c.us", "9@c.us"]}}, open(svcfile, "w"))
-K["bg"](K["locked"], K["chats"], "fake"); wait(lambda: any(e[0] == "say" and "Which chats" in e[1] for e in sent))
-tl = [e for e in sent if e[0] == "say" and "Which chats" in e[1]][-1]; kb = json.dumps(tl[2], ensure_ascii=False)
-check("WA chats: allowed ticked, unnamed shows its number, unlisted allowed kept", "☑ Mom" in kb and "☐ 2" in kb and "☑ 9" in kb)
-K["bg"](K["locked"], K["tick"], "save", tl[3]); check("WA chats: save -> share + message", says("may read 2 chats in Fake"))
-check("WA chats: PUT /admin/clients/assistant with chats", any(c[1] == "/admin/clients/assistant" and '"chats": ["1@c.us", "9@c.us"]' in c[2] for c in calls))
-check("WA chats: kept in services.json", json.load(open(svcfile))["fake"]["chats"] == ["1@c.us", "9@c.us"])
 json.dump({"fake": {"keys": {"ADMIN_TOKEN": "ADM"}, "title": "x"}}, open(svcfile, "w"))
 
 sent.clear(); want = K["want"]; want.clear()
@@ -134,7 +131,7 @@ sent.clear(); K["on_keeper"]({"message": {"message_id": 505, "text": '[\n  {"nam
 check("unasked pretty-printed JSON cookies deleted", any(e[0] == "deleteMessage" and e[3] == 505 for e in sent))
 json.dump({"galshan": {"keys": {"A": "x"}, "sites": ["a.example"], "logins": {"w": {}}}, "wa": {"chats": "*"}}, open(svcfile, "w"))
 K["drop_web_data"](); d = json.load(open(svcfile))
-check("old web data dropped from the keeper", d == {"galshan": {"keys": {"A": "x"}}, "wa": {"chats": "*"}})
+check("old web data dropped from the keeper", d == {"galshan": {"keys": {"A": "x"}}, "wa": {}})
 json.dump({"fake": {"keys": {"ADMIN_TOKEN": "ADM"}, "title": "x"}}, open(svcfile, "w"))
 
 # services' /ask

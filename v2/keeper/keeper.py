@@ -28,11 +28,11 @@ asks = {}  # open Allow/Deny questions: id -> Queue(1); a tap or the timeout pop
 slots, svc_slots, svc_quiet = threading.BoundedSemaphore(3), {}, {}  # per service: one open question; no answer: quiet 10 minutes
 INSTALLER = "http://installer:8081"
 TG = os.environ.get("TG_API", "https://api.telegram.org")  # a stand-in in end-to-end runs (e2e/)
-want = {}  # what the keeper waits for from the owner: token, signin, phone, copy, or an action's input
+want = {}  # what the keeper waits for from the owner: token, signin, copy, or an action's input
 offered = {}  # catalog name -> when the bot last offered it
 handlers = {}  # service -> {button name: action}, as its last menu showed them (its features path, with the admin key)
 tapped = set()  # catalog messages already answered
-SERVICES = "/home/keeper/services.json"  # per catalog entry: its generated keys, the assistant's token, the chats it may read
+SERVICES = "/home/keeper/services.json"  # per catalog entry: its generated keys (the assistant's token among them)
 services_lock = threading.Lock()
 picker, picker_lock = {}, threading.Lock()  # the open tick list: q, items, on (ticked ids), done, page, msg; one tap at a time
 
@@ -110,9 +110,9 @@ def save(s):
 
 
 def drop_web_data():
-    """Websites and logins were the keeper's before galshan kept them: none stay here."""
+    """Websites, logins and WhatsApp's chat choice were the keeper's before the services kept them: none stay here."""
     s = services()
-    if any([e.pop(k, None) is not None for e in s.values() for k in ("sites", "logins")]):
+    if any([e.pop(k, None) is not None for e in s.values() for k in ("sites", "logins", "chats")]):
         save(s)
 
 
@@ -146,21 +146,6 @@ def starting(f):
             if i == 9 or not isinstance(getattr(err, "reason", err), (ConnectionRefusedError, socket.gaierror)):
                 raise
             time.sleep(3)
-
-
-def linked(name, tries=30):
-    """The gateway's status; after a (re)start it takes up to a minute to know "ok" (linked) or "needs_human" (not)."""
-    for _ in range(tries):
-        if (st := gw(name, "/admin/status")["status"]) in ("ok", "needs_human"):
-            break
-        time.sleep(3)
-    if st == "ok" and "chats" not in services().get(name, {}):  # linked, but the assistant's token never got there
-        share(name, "*")
-    return st
-
-
-def reads(chats):
-    return "all chats" if chats == "*" else f"{len(chats)} chats"
 
 
 def setup():
@@ -207,33 +192,28 @@ def extensions():
 
 
 def menu(name):
-    """One service's settings: link it, or which chats the assistant reads; turn it off."""
+    """One service's settings: its own actions, another account, turn it off."""
     e, rows = catalog()[name], [button("Turn off", f"x:off:{name}")]
     rows = actions(name, e["features"]) + rows if e.get("features") else rows
     rows += [button("Add another account", f"x:add:{name.partition('-')[0]}")] if e.get("copies") else []
-    if e.get("link") != "phone":
-        return say(e["title"], rows)
-    try:
-        st = linked(name, 1)
-    except Exception:  # whatever is wrong with it, Turn off stays reachable
-        return say(f"{e['title']}: not answering", rows)
-    if st in ("needs_human", "pairing"):  # pairing: a code given earlier may have lapsed
-        return say(f"{e['title']}: not linked", [button("Link", f"x:link:{name}")] + rows)
-    if st != "ok":
-        return say(f"{e['title']}: not ready ({st}), try again in a minute", rows)
-    say(f"{e['title']}: linked, the assistant reads {reads(services().get(name, {}).get('chats', '*'))}",
-        [button("Choose chats", f"x:chats:{name}")] + rows)
+    say(e["title"], rows)
 
 
 def actions(name, path):
     """The service's own list of what the owner can do: a button each, so a new one needs no change here."""
     try:
-        handlers[name] = hs = {}
+        hs = {}
         for f in gw(name, path, timeout=10)["features"][:20]:
             hs.setdefault(cut(f["name"]), f)  # a button finds its action by name; the first one wins
-        return [button(f.get("title") or f["name"], f"h:{name}:{k}") for k, f in hs.items()]
-    except Exception:  # not answering, or a list it can't read: the menu still opens, Turn off with it
+        handlers[name] = hs  # whole, never half-read: a tap may come meanwhile
+        return [act_button(name, f) for f in hs.values()]
+    except Exception as e:  # not answering, or a list it can't read: the menu still opens, Turn off with it
+        print(f"{name} actions: {e}")
         return []
+
+
+def act_button(name, f):
+    return button(f.get("title") or f["name"], f"h:{name}:{cut(f['name'])}")
 
 
 def cut(s):
@@ -271,7 +251,7 @@ def run_action(name, f, args=None):
         return say(f"{title}: not done.")
     try:
         get = f["method"] == "GET"  # a GET's inputs go in the address
-        out = gw(name, f["path"] + (f"?{urllib.parse.urlencode(args, doseq=True)}" if get and args else ""), None if get else args, method=f["method"])
+        out = gw(name, f["path"] + (f"?{urllib.parse.urlencode(args, doseq=True)}" if get and args else ""), None if get else args, method=f["method"], timeout=300)  # a first link can take minutes
     except urllib.error.HTTPError as err:
         try:
             out = json.loads(err.read() or b"{}").get("error") or f"HTTP {err.code}"
@@ -279,15 +259,17 @@ def run_action(name, f, args=None):
             out = f"HTTP {err.code}"
     nxt = out.pop("next", None) if isinstance(out, dict) else None
     nxt = nxt if isinstance(nxt, dict) else {}
-    say(f"{title}:\n{nxt.get('text') or shown(out)}"[:4000])
-    if (nxt.get("action") or {}).get("input", {}).get("required"):  # only one that asks the owner: a service can't loop it
-        run_action(name, nxt["action"])
+    a = nxt.get("action") or {}
+    ask = a.get("input", {}).get("required")  # only one that asks the owner is run: a service can't loop it
+    b = None if ask else handlers.get(name, {}).get(cut(a.get("name", "")))  # else a button, for one of its listed actions
+    say(f"{title}:\n{nxt.get('text') or shown(out)}"[:4000], b and [act_button(name, b)])
+    if ask:
+        run_action(name, a)
 
 
-def ask_phone(name, first=""):
-    want.clear()  # one question at a time: the answer goes to the last one asked
-    want["phone"] = name
-    say(first + "Send your WhatsApp number with the country code, e.g. +44 7700 900123.")
+def tap_action(name, i):
+    name in handlers or actions(name, catalog()[name]["features"])  # after a restart its list is read again
+    run_action(name, handlers[name][i])  # a gone button: KeyError, said as didn't work
 
 
 def add(name, label=None):
@@ -311,33 +293,16 @@ def turn_on(name, code=None):
         want["signin"] = name
         return say(f"Sign in to {e['title']}: {link}\nThen paste the code you get here.")
     cached[0] = 0  # a new copy: the bot's catalog and the service calls see it now
-    if e.get("link") == "phone" and (st := linked(name)) == "needs_human":
-        return ask_phone(name, f"{e['title']} is on. Now link it: ")
-    if e.get("link") == "phone" and st != "ok":
-        return say(f"{e['title']} is on and still starting. {e['title']} in /extensions links it in a minute.")
     say(f"{e['title']} is ready. Open @{tg('getMe')['username']} and say hi." if e["kind"] == "assistant" else f"{e['title']} is on.")
+    if (first := e.get("first")) and e.get("features"):  # what to do right away, e.g. link it: the service's own action, once it answers
+        for _ in range(6):  # each try waits up to 30 s for a starting service
+            if actions(name, e["features"]) and cut(first) in handlers[name]:
+                run_action(name, handlers[name][cut(first)]); break
+            time.sleep(3)
+        else:
+            say(f"{e['title']}: its settings are in /extensions.")
     if e["kind"] == "assistant":  # what comes with the assistant, the first time
         bg(lambda: [turn_on(n) for n, x in catalog().items() if x.get("with_assistant") and n not in services()])  # one after another: one sign-in at a time
-
-
-def link(name, phone):
-    """A code to type in WhatsApp (Telegram is usually on the same phone, which can't scan its own screen), then wait."""
-    t = bot_catalog()[name]["title"]
-    try:
-        code = gw(name, "/admin/pair", {"phone": phone}, timeout=200)["code"]  # a first start of WhatsApp Web is slow
-    except urllib.error.HTTPError as err:
-        if err.code == 409:
-            return say(f"{t} can't take a new link now: it is linked already, or still starting. Try Link again in a minute.")
-        return ask_phone(name, "That number didn't work. " if err.code == 400 else "WhatsApp didn't answer, try again. ")
-    say(f"On your phone: WhatsApp > Settings > Linked devices > Link a device > Link with phone number instead. Enter: {code}")
-    for i in range(60):
-        time.sleep(5)
-        if (s := gw(name, "/admin/status"))["status"] == "needs_human" and i > 2:  # the pairing failed: say why now
-            return say(f"Not linked: {flat(s['detail'], 200)}. {t} in /extensions to try again.")
-        if s["status"] == "ok":
-            share(name, chats := services().get(name, {}).get("chats", "*"))  # a re-link keeps the owner's limit
-            return say(f"{t} is linked. Your assistant can read {reads(chats)}; {t} in /extensions changes it.")
-    say(f"Not linked yet. {t} in /extensions for a new code.")
 
 
 def ticks(q, items, done):
@@ -359,22 +324,6 @@ def draw(page, msg=None):
     if msg:
         return tg("editMessageReplyMarkup", KEEPER, chat_id=OWNER, message_id=msg, reply_markup={"inline_keyboard": rows})
     picker["msg"] = say(f"{picker['q']} Tap to tick, then save.", rows)["message_id"]
-
-
-def chats(name):
-    """WhatsApp's chats the assistant may read (its keeper code until the gateway lists them as an action)."""
-    had = services().get(name, {}).get("chats", "*")
-    cs = gw(name, "/admin/chats")
-    cs += [{"id": i, "on": True} for i in set(had) - {c["id"] for c in cs}] if had != "*" else []  # allowed, not listed now: kept
-    ticks("Which chats may your assistant read?", [{**c, "on": had == "*" or c["id"] in had} for c in cs],
-          lambda v: (share(name, v), say(f"Your assistant may read {reads(v)} in {bot_catalog()[name]['title']}.")))
-
-
-def share(name, chats):
-    """The assistant's token on the service, for these chats ("*": all, new ones too)."""
-    token = service(name, ["ASSISTANT"])["keys"]["ASSISTANT"]  # made once, under the lock; never sent to the installer
-    gw(name, "/admin/clients/assistant", {"token": token, "chats": chats}, "PUT")
-    service(name, chats=chats)
 
 
 def locked(f, *args):
@@ -488,13 +437,13 @@ def on_keeper(u):
             return bg(tg, "answerCallbackQuery", KEEPER, callback_query_id=q["id"])
         if q["data"].startswith("h:"):  # one of a service's own actions
             _, name, i = q["data"].split(":", 2)
-            bg(lambda: run_action(name, handlers[name][i]))  # in the thread: an old button says it didn't work
+            bg(tap_action, name, i)
             return bg(tg, "answerCallbackQuery", KEEPER, callback_query_id=q["id"])
-        if q["data"].startswith("x:"):  # catalog buttons: x:on|off|no|menu|link|chats|add:<name>; only the first tap counts, the buttons go away
+        if q["data"].startswith("x:"):  # catalog buttons: x:on|off|no|menu|add:<name>; only the first tap counts, the buttons go away
             _, act, name = q["data"].split(":")
             if ok := q["message"]["message_id"] not in tapped:
                 tapped.add(q["message"]["message_id"])
-                if f := {"on": turn_on, "off": turn_off, "menu": menu, "link": ask_phone, "chats": lambda n: locked(chats, n), "add": add}.get(act):
+                if f := {"on": turn_on, "off": turn_off, "menu": menu, "add": add}.get(act):
                     bg(f, name)  # an old button of a removed act does nothing
         else:  # Allow/Deny: <ask id>:<option>
             ask_id, _, i = q["data"].partition(":")
@@ -537,8 +486,6 @@ def on_keeper(u):
                 bg(lambda: go(file_text(m["document"]) if "document" in m else m["text"] if a["hide"] else m["text"].strip()))
         elif name := want.pop("copy", None):
             bg(add, name, m["text"])
-        elif name := want.pop("phone", None):
-            bg(link, name, m["text"].strip())
         elif "signin" in want and " " in m["text"].strip():
             bg(say, "That doesn't look like a code. Paste just the code, or /extensions to start over.")
         elif name := want.pop("signin", None):
@@ -551,6 +498,8 @@ def on_keeper(u):
         OWNER = sender
         say("Paired. Sign-ins, approvals and /extensions come here.")
         bg(setup)
+    elif m and not OWNER and m["text"].startswith("/start"):
+        bg(tg, "sendMessage", KEEPER, chat_id=sender, text="Wrong or expired code. Use the link in the keeper's log; restart the keeper for a new one.")
 
 
 def pasted(key, w, text, finish):

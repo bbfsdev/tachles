@@ -10,7 +10,7 @@ fs.mkdirSync(cwd, { recursive: true });
 const agent = spawn('claude-agent-acp', [], { stdio: ['pipe', 'pipe', 'inherit'] });
 agent.on('exit', code => { console.log(`agent exited: ${code}`); process.exit(1); });
 
-let nextId = 1, reply = '', idle = 0, restart = false;
+let nextId = 1, reply = '', idle = 0, restart = false, tools = [];
 // The services the owner turned on that have tools (catalog "mcp"), reached through the keeper, which adds the token
 const services = () => fetch(`${keeper}/catalog`).then(r => r.json()).catch(() => null).then(c => c && Object.entries(c)
   .filter(([, e]) => e.on && e.mcp).map(([name]) => ({ type: 'http', name, url: `${keeper}/mcp/${name}`, headers: [] })));
@@ -50,6 +50,11 @@ function handle(m) {
 
 async function ask(m) {  // Allow/Deny on the phone via the keeper bot; no answer = deny
   const { options = [], toolCall } = m.params || {};
+  const name = toolCall?._meta?.claudeCode?.toolName || '';  // a service's tool needs no OK: the keeper limits it (the managed
+  if (tools.some(s => name.startsWith(`mcp__${s.name}__`))) {  // settings ignore any allow rule from here)
+    const o = options.find(o => o.kind === 'allow_once');
+    if (o) return send({ id: m.id, result: { outcome: { outcome: 'selected', optionId: o.optionId } } });
+  }
   const { choice } = await fetch(`${keeper}/ask`, { method: 'POST', body: JSON.stringify({ title: toolCall?.title || 'a tool', options: options.map(o => o.name) }) })
     .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
     .catch(e => (console.log(`ask: ${e.message}`), {}));
@@ -57,23 +62,20 @@ async function ask(m) {  // Allow/Deny on the phone via the keeper bot; no answe
   send({ id: m.id, result: { outcome: o ? { outcome: 'selected', optionId: o.optionId } : { outcome: 'cancelled' } } });
 }
 
-const meta = mcpServers => ({ claudeCode: { options: { allowedTools: mcpServers.map(s => `mcp__${s.name}`) } } });  // their tools need no OK here: the keeper limits them
-
 async function session(caps, mcpServers) {
-  const _meta = meta(mcpServers);
   if (caps.loadSession && fs.existsSync(sessionFile)) {
     const sessionId = fs.readFileSync(sessionFile, 'utf8').trim();
-    try { await call('session/load', { sessionId, cwd, mcpServers, _meta }); return sessionId; }
+    try { await call('session/load', { sessionId, cwd, mcpServers }); return sessionId; }
     catch (e) { console.log(`session/load failed, new session: ${e.message}`); }
   }
-  const { sessionId } = await call('session/new', { cwd, mcpServers, _meta });
+  const { sessionId } = await call('session/new', { cwd, mcpServers });
   fs.writeFileSync(sessionFile, sessionId);
   return sessionId;
 }
 
 (async () => {
   const init = await call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
-  let tools = await services() || [];
+  tools = await services() || [];
   const sessionId = await session(init.agentCapabilities || {}, tools);
   const auto = () => call('session/set_mode', { sessionId, modeId: 'auto' });  // the settings default alone doesn't apply over ACP
   await auto();
@@ -82,7 +84,7 @@ async function session(caps, mcpServers) {
     const now = await services();  // null: the keeper didn't answer, keep the tools
     if (!now || JSON.stringify(now) === JSON.stringify(tools)) return;
     const late = new Promise((_, fail) => setTimeout(() => fail(new Error('no answer in 2 minutes')), 120e3).unref());
-    try { await Promise.race([call('session/load', { sessionId, cwd, mcpServers: now, _meta: meta(now) }), late]); await auto(); tools = now; }
+    try { await Promise.race([call('session/load', { sessionId, cwd, mcpServers: now }), late]); await auto(); tools = now; }
     catch (e) { console.log(`reload: ${e.message}`); if (exitOnFail) process.exit(0); restart = true; }  // a fresh start loads them; never with a message in hand
   };
   for (;;) {
