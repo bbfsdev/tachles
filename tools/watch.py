@@ -41,7 +41,7 @@ for page in range(1, 101):   # one workspace-wide search, not one replies call p
     r = sl('search.messages', query=f'after:{day}', sort='timestamp', count=100, page=page)['messages']
     for m in r['matches']:
         ch, u = m['channel']['id'], m.get('user'); th = re.search(r'thread_ts=([\d.]+)', m.get('permalink', ''))
-        if linked & {(ch, th[1] if th else m['ts']), (ch, '')} and u and u != me and float(m['ts']) > since - LAG and not user(u).get('is_bot'):   # search has no bot_id
+        if linked & ({(ch, th[1])} if th else {(ch, m['ts']), (ch, '')}) and u and u != me and float(m['ts']) > since - LAG and not user(u).get('is_bot'):   # search has no bot_id
             ev(True, url(ch, m['ts']), m['ts'], 'Slack task thread', user(u).get('real_name', u), 'thread-msg', m.get('text', ''))
     if not r['matches'] or page >= r['paging']['pages'] or float(r['matches'][-1]['ts']) <= since - LAG: break
 
