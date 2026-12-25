@@ -2,7 +2,7 @@
 """No-AI watcher: new Slack, Gmail, Calendar and WhatsApp items since the last run. Plain rules route each one:
 pass → event line on stdout (state/events), unsure → state/candidates (the hourly Haiku sweep decides), drop → nothing.
 Read-only: GETs, Slack search/history, and only the wa tools list_chats/get_messages."""
-import datetime as D, glob, json, os, re, sys, time, urllib.parse as P, urllib.request as R
+import datetime as D, functools, glob, json, os, re, sys, time, urllib.parse as P, urllib.request as R
 from zoneinfo import ZoneInfo
 E, H = os.environ, os.path.expanduser; TZ = ZoneInfo(E.get('TZ_NAME', 'UTC')); ST = E.get('WATCH_STATE', 'state/watch.json')
 cur = json.load(open(ST)) if os.path.exists(ST) else {}; now = time.time(); since = cur.get('t', now - 3600); waseq = cur.get('wa', {})
@@ -17,7 +17,7 @@ def get(url, hd, data=None):   # waits out a rate limit (429) a few times, then 
         except R.HTTPError as e:
             if e.code != 429 or i == 5: raise
             time.sleep(int(e.headers.get('Retry-After') or 30))
-LAG = 0 if 'shadow' in DONE else 3600   # Slack search indexes late: look back, `seen` drops repeats (shadow keeps none)
+LAG = 0 if E.get('SHADOW') else 3600   # Slack search indexes late: look back, `seen` drops repeats (shadow keeps none)
 out = []   # written only after a full pass, so a failed run repeats nothing
 def ev(ok, link, ts, where, who, typ, gist):   # ok: True → event, None → candidate, False → drop
     if ok is False or link in seen or float(ts) <= since - (LAG if where.startswith('Slack') else 0): return
@@ -28,10 +28,10 @@ def ev(ok, link, ts, where, who, typ, gist):   # ok: True → event, None → ca
 # WATCH_CHANNELS read in full, and every thread/channel linked from an open task
 tok = {'Authorization': 'Bearer ' + env('~/.config/tachles/slack.env')['SLACK_USER_TOKEN']}
 sl = lambda m, **p: get(f'https://slack.com/api/{m}?' + P.urlencode(p), tok)
-me, users = sl('auth.test')['user_id'], {}
-user = lambda u: users[u] if u in users else users.setdefault(u, sl('users.info', user=u).get('user', {}))
+me = sl('auth.test')['user_id']
+user = functools.cache(lambda u: sl('users.info', user=u).get('user', {}))
 url = lambda ch, ts: f"https://{E['SLACK_WORKSPACE']}.slack.com/archives/{ch}/p{ts.replace('.', '')}"
-day = D.date.fromtimestamp(since - 86400)
+day = D.date.fromtimestamp(since - LAG - 86400)
 for q, typ in [('to:me', 'ask'), (f'<@{me}>', 'ask'), ('from:me', 'own-post'), ('is:thread with:me -from:me', 'thread-msg')] + \
               [(f'in:#{c} -from:me', 'thread-msg') for c in E.get('WATCH_CHANNELS', '').split()]:
     for m in sl('search.messages', query=f'{q} after:{day}', sort='timestamp', count=100)['messages']['matches']:
@@ -41,7 +41,7 @@ for page in range(1, 101):   # one workspace-wide search, not one replies call p
     r = sl('search.messages', query=f'after:{day}', sort='timestamp', count=100, page=page)['messages']
     for m in r['matches']:
         ch, u = m['channel']['id'], m.get('user'); th = re.search(r'thread_ts=([\d.]+)', m.get('permalink', ''))
-        if ((ch, th[1] if th else m['ts']) in linked or (ch, '') in linked) and u and u != me and float(m['ts']) > since - LAG and not user(u).get('is_bot'):   # search has no bot_id
+        if linked & {(ch, th[1] if th else m['ts']), (ch, '')} and u and u != me and float(m['ts']) > since - LAG and not user(u).get('is_bot'):   # search has no bot_id
             ev(True, url(ch, m['ts']), m['ts'], 'Slack task thread', user(u).get('real_name', u), 'thread-msg', m.get('text', ''))
     if not r['matches'] or page >= r['paging']['pages'] or float(r['matches'][-1]['ts']) <= since - LAG: break
 
