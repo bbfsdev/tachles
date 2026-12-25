@@ -17,10 +17,10 @@ def get(url, hd, data=None):   # waits out a rate limit (429) a few times, then 
         except R.HTTPError as e:
             if e.code != 429 or i == 5: raise
             time.sleep(int(e.headers.get('Retry-After') or 30))
+LAG = 0 if 'shadow' in DONE else 3600   # Slack search indexes late: look back, `seen` drops repeats (shadow keeps none)
 out = []   # written only after a full pass, so a failed run repeats nothing
 def ev(ok, link, ts, where, who, typ, gist):   # ok: True → event, None → candidate, False → drop
-    lag = 600 if where.startswith('Slack') else 0   # Slack search indexes late: look back, `seen` drops repeats
-    if ok is False or link in seen or float(ts) <= since - lag: return
+    if ok is False or link in seen or float(ts) <= since - (LAG if where.startswith('Slack') else 0): return
     seen.add(link); line = '\t'.join([link, D.datetime.fromtimestamp(float(ts), TZ).strftime('%m-%d %H:%M'), where, who, typ, ' '.join(gist.split())[:300]])
     out.append((ok, line))
 
@@ -28,8 +28,8 @@ def ev(ok, link, ts, where, who, typ, gist):   # ok: True → event, None → ca
 # WATCH_CHANNELS read in full, and every thread/channel linked from an open task
 tok = {'Authorization': 'Bearer ' + env('~/.config/tachles/slack.env')['SLACK_USER_TOKEN']}
 sl = lambda m, **p: get(f'https://slack.com/api/{m}?' + P.urlencode(p), tok)
-me, names = sl('auth.test')['user_id'], {}
-who = lambda u: names.get(u) or names.setdefault(u, sl('users.info', user=u).get('user', {}).get('real_name', u or '?'))
+me, users = sl('auth.test')['user_id'], {}
+user = lambda u: users[u] if u in users else users.setdefault(u, sl('users.info', user=u).get('user', {}))
 url = lambda ch, ts: f"https://{E['SLACK_WORKSPACE']}.slack.com/archives/{ch}/p{ts.replace('.', '')}"
 day = D.date.fromtimestamp(since - 86400)
 for q, typ in [('to:me', 'ask'), (f'<@{me}>', 'ask'), ('from:me', 'own-post'), ('is:thread with:me -from:me', 'thread-msg')] + \
@@ -37,15 +37,13 @@ for q, typ in [('to:me', 'ask'), (f'<@{me}>', 'ask'), ('from:me', 'own-post'), (
     for m in sl('search.messages', query=f'{q} after:{day}', sort='timestamp', count=100)['messages']['matches']:
         c = m['channel']; ev(True, url(c['id'], m['ts']), m['ts'], 'Slack DM' if c.get('is_im') or c.get('is_mpim') else f"Slack #{c.get('name')}", m.get('username', ''), typ, m.get('text') or ' '.join(a.get('fallback') or a.get('text', '') for a in m.get('attachments', [])))
 linked = {(ch, th or (p and p[:10] + '.' + p[10:])) for ch, p, th in re.findall(r'slack\.com/archives/(\w+)(?:/p(\d{16}))?(?:\?thread_ts=([\d.]+))?', tasks)}
-page = 1
-while True:   # one workspace-wide search, not one replies call per linked thread (hundreds per run → 429)
+for page in range(1, 101):   # one workspace-wide search, not one replies call per linked thread (hundreds per run → 429)
     r = sl('search.messages', query=f'after:{day}', sort='timestamp', count=100, page=page)['messages']
     for m in r['matches']:
-        ch = m['channel']['id']; th = re.search(r'thread_ts=([\d.]+)', m.get('permalink', '')); root = th[1] if th else m['ts']
-        if ((ch, root) in linked or (ch, '') in linked and root == m['ts']) and m.get('user') not in (me, None, '') and not m.get('bot_id'):
-            ev(True, url(ch, m['ts']), m['ts'], 'Slack task thread', who(m['user']), 'thread-msg', m.get('text', ''))
-    if page >= r['paging']['pages'] or float(r['matches'][-1]['ts']) <= since - 600: break
-    page += 1
+        ch, u = m['channel']['id'], m.get('user'); th = re.search(r'thread_ts=([\d.]+)', m.get('permalink', ''))
+        if ((ch, th[1] if th else m['ts']) in linked or (ch, '') in linked) and u and u != me and float(m['ts']) > since - LAG and not user(u).get('is_bot'):   # search has no bot_id
+            ev(True, url(ch, m['ts']), m['ts'], 'Slack task thread', user(u).get('real_name', u), 'thread-msg', m.get('text', ''))
+    if not r['matches'] or page >= r['paging']['pages'] or float(r['matches'][-1]['ts']) <= since - LAG: break
 
 # Gmail + Calendar (approved Google creds; GETs only). Mail: org address, a known sender (any address in an open task,
 # MAIL_ALLOW) or a task's thread → pass; other primary mail → candidate; promotions/social/forums are never fetched
@@ -84,13 +82,14 @@ def whatsapp():
         name = ch['name'] or ch['chat_id']; base = False if name in lst('WA_SKIP') else True if name in lst('WA_DEV_ALLOW') + lst('WA_ACK_GROUPS') or f'wa:{name}' in tasks else None
         for m in wa('get_messages', chat_id=ch['chat_id'], limit=50)['messages']:
             if m['seq'] <= waseq.get(ch['chat_id'], 0): continue
-            waseq[ch['chat_id']] = m['seq']; body = m.get('body') or m.get('transcript') or f"({m['type']} {m.get('duration') or ''} {m.get('filename') or ''})"
+            body = m.get('body') or m.get('transcript') or f"({m['type']} {m.get('duration') or ''} {m.get('filename') or ''})"
             ts = D.datetime.fromisoformat(m['time']).replace(tzinfo=TZ).timestamp()
             ev(base if base is not None else (True if kw.search(body) else None), f"wa:{name} {m['time']}", ts, ('WA group ' if ch['chat_id'].endswith('@g.us') else 'WA DM ') + name,
                'me' if m['from_me'] else m.get('sender_name') or '', 'own-post' if m['from_me'] else 'thread-msg' if ch['chat_id'].endswith('@g.us') else 'ask', body)
+            waseq[ch['chat_id']] = m['seq']
 since = cur.get('wat', since); wat = now   # WA has its own time cursor: an outage there must not stop or skip the rest
 if os.path.exists(H('~/.config/tachles/wa.env')):
     try: whatsapp()
-    except OSError as e: print(f'watch: WhatsApp skipped: {e}', file=sys.stderr); wat = since
+    except Exception as e: print(f'watch: WhatsApp skipped: {e}', file=sys.stderr); wat = since
 for ok, line in out: print(line) if ok else cand.write(line + '\n')
 if ST == 'state/watch.json': json.dump({'t': now, 'wa': waseq, 'wat': wat}, open(ST, 'w'))   # cursors move only after a full, successful pass
