@@ -2,7 +2,7 @@
 # (no clicks or forms); private networks blocked in the kernel (it starts as root only to set that, then drops every
 # capability). It keeps the owner's websites and accounts on its volume and asks the owner through the keeper before
 # a new site; the keeper holds its keys.
-name: tachles-v2-galshan
+name: ${PROJECT:-tachles-v2}-galshan
 services:
   galshan:
     build: ${SRC}
@@ -19,6 +19,6 @@ services:
     volumes: [galshan-data:/var/lib/galshan]   # the owner's websites, accounts, their sessions, and Stop (it holds across restarts)
     networks: { svc: { aliases: [galshan] }, default: {} }
 networks:
-  svc: { external: true, name: tachles-v2_svc }
+  svc: { external: true, name: "${PROJECT:-tachles-v2}_svc" }
 volumes:
-  galshan-data: { name: tachles-v2_galshan-data }
+  galshan-data: { name: "${PROJECT:-tachles-v2}_galshan-data" }

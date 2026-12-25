@@ -1,6 +1,6 @@
 # The AI bot (Claude): no keys, no host access; on the inner network only, so it reaches nothing but the keeper,
 # whose proxy lets through only the AI provider. Started by the installer when the owner picks it.
-name: tachles-v2-claude
+name: ${PROJECT:-tachles-v2}-claude
 services:
   bot:
     build: ../../bot
@@ -20,6 +20,6 @@ services:
     volumes: [bot-data:/home/bot]
     networks: [inner]
 networks:
-  inner: { external: true, name: tachles-v2_inner }
+  inner: { external: true, name: "${PROJECT:-tachles-v2}_inner" }
 volumes:
-  bot-data: { name: tachles-v2_bot-data }
+  bot-data: { name: "${PROJECT:-tachles-v2}_bot-data" }

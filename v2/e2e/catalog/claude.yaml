@@ -1,0 +1,9 @@
+# End-to-end runs only: the real bot talks to the fake Claude API (e2e/fakeclaude) through the keeper's proxy, over
+# HTTPS with a test certificate (e2e/run.sh puts it in the bot's volume); a token setting counts as signed in, so
+# the browser sign-in is skipped.
+services:
+  bot:
+    environment:
+      ANTHROPIC_BASE_URL: https://fakeclaude
+      CLAUDE_CODE_OAUTH_TOKEN: e2e-not-a-real-token
+      NODE_EXTRA_CA_CERTS: /home/bot/.e2e-ca.pem

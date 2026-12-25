@@ -2,7 +2,7 @@
 # keeper    = no AI, holds every key and both Telegram connections; pairs the owner, then offers the catalog.
 # installer = no AI, the only part with Docker; reachable by the keeper only, starts catalog entries by name.
 # The AI bot itself is a catalog entry (catalog/claude), started by the installer after the owner signs in.
-name: tachles-v2
+name: ${PROJECT:-tachles-v2}   # another name: a separate copy (end-to-end runs, e2e/)
 x-hardened: &hardened
   restart: unless-stopped
   init: true
@@ -23,7 +23,7 @@ services:
   installer:
     <<: *hardened
     build: ./installer
-    environment: { DOCKER_CONFIG: /tmp/docker, PYTHONUNBUFFERED: "1", DOCKER_BUILDKIT: "0" }   # classic builds: the host downloads images, so no internet here
+    environment: { PROJECT: "${PROJECT:-tachles-v2}", DOCKER_CONFIG: /tmp/docker, PYTHONUNBUFFERED: "1", DOCKER_BUILDKIT: "0" }   # classic builds: the host downloads images, so no internet here
     volumes: ["/var/run/docker.sock:/var/run/docker.sock", "./catalog:/v2/catalog:ro", "./bot:/v2/bot:ro", "src:/v2/src:ro"]
     networks: [ctl]
 networks:
@@ -32,5 +32,5 @@ networks:
   ctl: { internal: true, driver_opts: { com.docker.network.bridge.inhibit_ipv4: "true" } }   # keeper <-> installer
   svc: { internal: true, driver_opts: { com.docker.network.bridge.inhibit_ipv4: "true" } }   # keeper <-> services (catalog), not the AI bot
 volumes:
-  src: { name: tachles-v2_src }   # the fetcher's downloads (installer.py fetch)
+  src: { name: "${PROJECT:-tachles-v2}_src" }   # the fetcher's downloads (installer.py fetch)
   keeper-data:

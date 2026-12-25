@@ -2,7 +2,7 @@
 # with internet; the gateway keeps the messages, on a private network with WAHA and one with the keeper. The keeper holds
 # the keys (generated per setup) and gives the assistant only the chats the owner picked. Each account is a copy: NAME is
 # whatsapp, or whatsapp-<label>, with its own containers, data and address.
-name: tachles-v2-whatsapp
+name: ${PROJECT:-tachles-v2}-whatsapp
 x-common: &common
   restart: unless-stopped
   init: true
@@ -48,7 +48,7 @@ services:
     networks: { wa: {}, svc: { aliases: ["${NAME:?}"] } }
 networks:
   wa: { internal: true }
-  svc: { external: true, name: tachles-v2_svc }
+  svc: { external: true, name: "${PROJECT:-tachles-v2}_svc" }
 volumes:
-  waha-data: { name: "tachles-v2_${NAME:?}-waha" }
-  gateway-data: { name: "tachles-v2_${NAME:?}-gateway" }
+  waha-data: { name: "${PROJECT:-tachles-v2}_${NAME:?}-waha" }
+  gateway-data: { name: "${PROJECT:-tachles-v2}_${NAME:?}-gateway" }

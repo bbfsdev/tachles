@@ -8,7 +8,9 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CATALOG = "/v2/catalog"  # one folder per entry: entry.json + compose.yaml
-SRC = "/v2/src"  # sources the fetcher downloaded: the volume tachles-v2_src, read-only here
+P = os.environ.get("PROJECT", "tachles-v2")  # the install's name: its catalog projects, networks and volumes start with it
+OVERRIDES = os.environ.get("OVERRIDES", "")  # end-to-end runs only: <dir>/<entry>.yaml is added to that entry's compose file
+SRC = "/v2/src"  # sources the fetcher downloaded: the volume <P>_src, read-only here
 FETCHER = "alpine/git@sha256:9715cfe170c5ace9f686bf65e325bca30296b8ad7ba20a910e4db2df17a224d5"
 FETCH = 't="/src/.tmp-$3"; rm -rf "$t" && git init -q "$t" && cd "$t" && timeout 590 git fetch -q --depth 1 "$1" "$2" && git checkout -q FETCH_HEAD && rm -rf .git && rm -rf "/src/$3" && mkdir "/src/$3" && mv "$t" "/src/$3/$2"'  # one tree per entry
 pending = {}  # name -> the sign-in process waiting for its code (.link: the link it gave)
@@ -35,7 +37,8 @@ def entry(name, cat=None):
 
 
 def compose(name, *args):  # each copy is its own project: containers, networks and volumes (NAME in the compose file)
-    return ["docker", "compose", "-f", f"{CATALOG}/{base(name)}/compose.yaml", "-p", f"tachles-v2-{name}", *args]
+    o = [f"{OVERRIDES}/{base(name)}.yaml"] if OVERRIDES and os.path.isfile(f"{OVERRIDES}/{base(name)}.yaml") else []
+    return ["docker", "compose", "-f", f"{CATALOG}/{base(name)}/compose.yaml", *(["-f", *o] if o else []), "-p", f"{P}-{name}", *args]
 
 
 def source(name, e):
@@ -57,11 +60,11 @@ def fetch(name, e):
     if os.path.isdir(s[2]):
         return True
     try:
-        p = subprocess.run(["docker", "run", "--rm", "--name", f"fetch-{name}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "512m", "--pids-limit", "64",
-                            "-v", "tachles-v2_src:/src", "--entrypoint", "sh", FETCHER, "-c", FETCH, "-", *s[:2], name],
+        p = subprocess.run(["docker", "run", "--rm", "--name", f"{P}-fetch-{name}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "512m", "--pids-limit", "64",
+                            "-v", f"{P}_src:/src", "--entrypoint", "sh", FETCHER, "-c", FETCH, "-", *s[:2], name],
                            capture_output=True, text=True, timeout=600)
     except subprocess.TimeoutExpired:
-        subprocess.run(["docker", "rm", "-f", f"fetch-{name}"], capture_output=True)  # killing `docker run` leaves it running
+        subprocess.run(["docker", "rm", "-f", f"{P}-fetch-{name}"], capture_output=True)  # killing `docker run` leaves it running
         return print(f"{name} fetch: timed out")
     if p.returncode:
         print(f"{name} fetch: {p.stderr[-2000:]}")
@@ -109,7 +112,7 @@ class Api(BaseHTTPRequestHandler):
         up = set(subprocess.run(["docker", "ps", "--format", '{{.Label "com.docker.compose.project"}}'], capture_output=True, text=True).stdout.split())
         cat = catalog()
         entries = {n: e for n in [*cat, *copies.split(",")] if (e := entry(n, cat))}
-        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": f"tachles-v2-{n}" in up, **{k: e[k] for k in ("keys", "url", "link", "mcp", "copies", "features", "with_assistant") if k in e}}
+        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": f"{P}-{n}" in up, **{k: e[k] for k in ("keys", "url", "link", "mcp", "copies", "features", "with_assistant") if k in e}}
                                     for n, e in entries.items()}))
 
     def do_POST(self):

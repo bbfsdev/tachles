@@ -1,0 +1,6 @@
+# End-to-end runs only (the installer adds it when OVERRIDES is set): the fake WAHA in place of WhatsApp Web.
+# Everything else, the gateway included, is the real compose file.
+services:
+  waha:
+    build: !override { context: /v2/e2e/fakewaha }
+    ports: ["127.0.0.1::3000"]

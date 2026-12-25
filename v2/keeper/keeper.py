@@ -27,6 +27,7 @@ told = set()  # strangers already told their ID
 asks = {}  # open Allow/Deny questions: id -> Queue(1); a tap or the timeout pops it, the first one wins
 slots, svc_slots, svc_quiet = threading.BoundedSemaphore(3), {}, {}  # per service: one open question; no answer: quiet 10 minutes
 INSTALLER = "http://installer:8081"
+TG = os.environ.get("TG_API", "https://api.telegram.org")  # a stand-in in end-to-end runs (e2e/)
 want = {}  # what the keeper waits for from the owner: token, signin, phone, copy, or an action's input
 offered = {}  # catalog name -> when the bot last offered it
 handlers = {}  # service -> {button name: action}, as its last menu showed them (its features path, with the admin key)
@@ -46,7 +47,7 @@ def note(who, text):
 def tg(method, token=None, **params):
     if method in ("sendMessage", "editMessageText") and params.get("chat_id") == OWNER:
         note("keeper" if token == KEEPER else "ai", params["text"])
-    req = urllib.request.Request(f"https://api.telegram.org/bot{token or TOKEN}/{method}", json.dumps(params).encode(),
+    req = urllib.request.Request(f"{TG}/bot{token or TOKEN}/{method}", json.dumps(params).encode(),
                                  {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.load(r)["result"]
@@ -129,12 +130,20 @@ def gw(name, path, body=None, method=None, timeout=120):
         raise ValueError(f"bad path {path[:50]!r}")
     req = urllib.request.Request(bot_catalog()[name]["url"] + path, None if body is None else json.dumps(body).encode(), method=method, headers={
         "Authorization": f"Bearer {services()[name]['keys']['ADMIN_TOKEN']}", "Content-Type": "application/json"})
+    def go():
+        with plain(req, timeout=timeout) as r:
+            return json.load(r)
+    return starting(go)
+
+
+def starting(f):
+    """f(), again while the service isn't listening yet (it starts or restarts): only when nothing reached it, so a
+    call it may have acted on is never sent twice (a dropped connection, a refusal or a hang is not retried)."""
     for i in range(10):
         try:
-            with plain(req, timeout=timeout) as r:
-                return json.load(r)
-        except OSError as err:  # retry only while it isn't listening yet (or restarts), not a refusal or a hang
-            if i == 9 or not isinstance(getattr(err, "reason", err), (ConnectionError, socket.gaierror)):
+            return f()
+        except OSError as err:
+            if i == 9 or not isinstance(getattr(err, "reason", err), (ConnectionRefusedError, socket.gaierror)):
                 raise
             time.sleep(3)
 
@@ -415,7 +424,7 @@ def file_text(doc):
     if doc.get("file_size", 0) > 200000:
         return ""
     path = tg("getFile", KEEPER, file_id=doc["file_id"])["file_path"]
-    with urllib.request.urlopen(f"https://api.telegram.org/file/bot{KEEPER}/{path}", timeout=60) as r:
+    with urllib.request.urlopen(f"{TG}/file/bot{KEEPER}/{path}", timeout=60) as r:
         return r.read(200000).decode(errors="replace")
 
 
@@ -635,8 +644,10 @@ class Api(Base):
             headers = {k: v for k in ("Content-Type", "Accept", "Mcp-Protocol-Version") if (v := self.headers.get(k))}
             req = urllib.request.Request(e["url"] + "/mcp", body, {
                 **headers, "Authorization": f"Bearer {services().get(name, {}).get('keys', {}).get('ASSISTANT', '')}"})  # no token yet: refused
-            with plain(req, timeout=300) as r:
-                code, ctype, body = r.status, r.headers.get("Content-Type"), r.read()
+            def go():
+                with plain(req, timeout=300) as r:
+                    return r.status, r.headers.get("Content-Type"), r.read()
+            code, ctype, body = starting(go)  # right after a (re)start the service may not listen yet
         except urllib.error.HTTPError as err:
             code, ctype, body = err.code, err.headers.get("Content-Type"), err.read()
         except Exception:
@@ -712,7 +723,7 @@ if not OWNER:
         name = tg("getMe", KEEPER)["username"]
     except Exception:
         name = "<keeper bot>"
-    print(f"pair (once, 10 minutes; restart the keeper for a new link): https://t.me/{name}?start={PAIR[0]}")
+    print(f"pair (once, 10 minutes; restart the keeper for a new link): https://t.me/{name}?start={PAIR[0]}\n", end="", flush=True)  # one write: no other thread's line glued to the link
 else:  # after a restart, ask only for what is missing
     bg(setup)
 BOT_SIDE = socket.gethostbyname("keeper-bot-side")  # the api and proxy listen on the AI bot's network only, not the services'

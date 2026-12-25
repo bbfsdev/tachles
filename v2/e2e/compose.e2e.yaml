@@ -1,0 +1,23 @@
+# End-to-end runs: the real stack (compose.yaml) plus a stand-in Telegram, and a relay to the keeper's bot side for
+# scenarios that play the AI bot. Used by e2e/run.sh with its own project name, so it never touches a real install.
+services:
+  keeper:
+    environment: { TG_API: "http://faketg:8081", TRANSCRIPT: "1", ALLOW_HOSTS: fakeclaude }   # its proxy lets the bot reach only the fake Claude
+  installer:   # e2e/catalog/<entry>.yaml swaps in fakes of the outside world (WhatsApp Web, Claude's API)
+    environment: { OVERRIDES: /v2/e2e/catalog }
+    volumes: ["./e2e:/v2/e2e:ro"]
+  faketg:
+    image: python:3.13-slim-trixie
+    command: ["python", "-u", "/e2e/faketg.py"]
+    volumes: ["./e2e:/e2e:ro"]
+    ports: ["127.0.0.1::8081"]
+  fakeclaude:
+    image: python:3.13-slim-trixie
+    command: ["python", "-u", "/e2e/fakeclaude/fakeclaude.py", "/e2e/.tls/cert.pem", "/e2e/.tls/key.pem"]
+    volumes: ["./e2e:/e2e:ro"]
+  aiside:
+    image: python:3.13-slim-trixie
+    command: ["python", "-u", "/e2e/relay.py", "keeper-bot-side:8080"]
+    volumes: ["./e2e:/e2e:ro"]
+    networks: [inner, default]
+    ports: ["127.0.0.1::8000"]

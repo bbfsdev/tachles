@@ -19,9 +19,9 @@ in the keeper, the installer or the bot changes for it.
 | `copies` | `true`: the owner may add more of it (one container set each, see Accounts) |
 | `with_assistant` | `true`: turned on together with the assistant, the first time |
 
-`compose.yaml`: one compose project, `name: tachles-v2-<name>`. Build from `${SRC}` or use pinned images. Join the
+`compose.yaml`: one compose project, `name: ${PROJECT:-tachles-v2}-<name>`. Build from `${SRC}` or use pinned images. Join the
 keeper's network under the service's name:
-`networks: { svc: { aliases: ["${NAME:?}"] } }` with `svc: { external: true, name: tachles-v2_svc }`. Harden it: `read_only`,
+`networks: { svc: { aliases: ["${NAME:?}"] } }` with `svc: { external: true, name: "${PROJECT:-tachles-v2}_svc" }`. Harden it: `read_only`,
 `cap_drop: [ALL]`, `no-new-privileges`, a memory limit. With `copies`, use `${NAME:?}` for the alias and the volume names.
 
 ## The program: what the keeper calls
