@@ -220,9 +220,10 @@ for t in ts: t.start()
 for t in ts: t.join(10)
 K["actions"] = o; check("offers at the same time: one reaches the owner", sorted(codes) == [200, 429, 429, 429, 429] and len([x for x in sent if x[0] == "say"]) == 1)
 sent.clear()
+K["tg"] = lambda *a, **p: (time.sleep(0.5), tg(*a, **p)); t0 = time.time()
 for _ in 1, 2: K["on_ai"]({"message": {"text": "hi", "from": {"id": 77}, "chat": {"id": 77, "type": "private"}}}, None)
-wait(lambda: sent); time.sleep(0.2)
-check("a stranger: told their ID, once", [e[1] for e in sent] == ["Your Telegram ID is 77. Not allowed yet."])
+quick = time.time() - t0 < 0.3; wait(lambda: sent); time.sleep(0.2); K["tg"] = tg
+check("a stranger: told their ID, once, not holding up the owner's messages", quick and [e[1] for e in sent] == ["Your Telegram ID is 77. Not allowed yet."])
 codes, hits = [], []
 class Busy(BaseHTTPRequestHandler):  # Telegram answering with each of codes in turn, then OK
     def log_message(self, *a): pass
