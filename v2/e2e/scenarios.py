@@ -242,7 +242,7 @@ def web_browsing_on():
     said("Starting Web Browsing")
     said("Web Browsing is on", timeout=1500)
     g = record()["galshan"]
-    assert sorted(g) == ["keys"] and sorted(g["keys"]) == ["ADMIN_TOKEN", "ASSISTANT"], f"keeper record: {sorted(g)}"
+    assert sorted(g) == ["keys", "started"] and sorted(g["keys"]) == sorted(g["started"]) == ["ADMIN_TOKEN", "ASSISTANT"], f"keeper record: {sorted(g)}"
 
 
 def owner_buttons():
