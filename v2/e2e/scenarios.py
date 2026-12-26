@@ -684,6 +684,22 @@ def a_task_works():
     assert not left.strip(), f"still running: {left}"
 
 
+def more_tasks_than_places():
+    """Three places, main has one: three tasks at once all get their turn."""
+    for n in "abc":
+        send(f"e2e: open task {n} job: {n * 3}", token=AT)
+        ai_result(f"RESULT: .*main/{n}")
+    for _ in range(90):
+        if docker("logs", f"{P}-claude-bot-1").count("start main/c") and all(s in all_mail() for s in ("did aaa", "did bbb", "did ccc")):
+            return
+        time.sleep(1)
+    raise AssertionError("a task never got a place")
+
+
+def all_mail():
+    return docker("exec", f"{P}-keeper-1", "python", "-c", "import sqlite3; print(sqlite3.connect('/home/keeper/mailbox.db').execute('select text from messages').fetchall())")
+
+
 def a_failing_task_is_told():
     """A task whose AI fails: tried once more, then main is told; it isn't started for ever."""
     send("e2e: open task bad broken job", token=AT)
@@ -803,6 +819,7 @@ STEPS = [
     ("a file from one session to another, only from the work folder; an ended task starts again", a_task_gets_a_file),
     ("two sessions in a loop: stopped at the limit, the owner decides", two_sessions_dont_loop),
     ("sessions and mail kept after a restart; nothing without a key", sessions_shown_and_kept),
+    ("more tasks than places: each gets its turn", more_tasks_than_places),
     ("no secret in any log, record, transcript or chat message", no_secrets_leaked),
 ]
 

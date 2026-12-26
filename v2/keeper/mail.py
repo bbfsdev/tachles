@@ -91,7 +91,7 @@ class Mailbox:
 
     def owner_spoke(self):
         """The owner wrote to the assistant: every conversation's count starts again, and what was held goes on."""
-        with self.lock:
+        with self.together():
             self.time("owner", time.time())
             self.asked.clear()
             self.restatus("new", "owner", "status = 'held'")
@@ -112,7 +112,7 @@ class Mailbox:
     def give_up(self, a):
         """It failed twice in a row: it waits for a new message, and its parent is told."""
         self.turn(a["address"], False)
-        self.restatus("unread", "keeper", "recipient = ? AND status = 'new'", a["address"])  # or it would start again and again
+        self.restatus("unread", "keeper", "recipient = ? AND (status = 'new' OR status = 'read' AND kind IN ('question', 'task'))", a["address"])  # told again, but only when something new comes
         i = self.run("INSERT INTO messages (sender, recipient, pair, kind, text, time) VALUES ('keeper', ?, 'keeper', 'note', ?, ?)", a["parent"],
                      f"{a['address']} failed twice in a row (an error, or no end after 15 minutes) and stopped. Its messages stay open. A new message makes it try again.", time.time()).lastrowid
         self.status(i, "new", "keeper")
@@ -129,9 +129,9 @@ class Mailbox:
 
     def news(self, address):
         """A line when something new came: every unread message's id and kind, never its text."""
-        with self.lock:
+        with self.together():
             new = self.rows("SELECT * FROM mail WHERE recipient = ? AND status IN ('new', 'unread')", address)
-            if all(m["status"] == "unread" for m in new):
+            if not any(m["status"] == "new" for m in new):
                 new = []
             self.restatus("unread", address, "recipient = ? AND status = 'new'", address)  # told; it doesn't start a session by itself any more
             was_cut = self.at(address)["cuts"]
@@ -140,7 +140,7 @@ class Mailbox:
 
     def decide(self, message, go):
         """The owner's tap on a held message: the conversation goes on (counted anew), or stops until they write again."""
-        with self.lock:
+        with self.together():
             m = self.row("SELECT * FROM mail WHERE id = ? AND status = 'held'", message)
             if m:
                 self.time(("go " if go else "stop ") + m["pair"], time.time())
@@ -151,13 +151,13 @@ class Mailbox:
     def clean(self, now=None):
         """Handled mail goes 90 days after it was handled, a file 30 days after it was fetched (90 if never). Unhandled mail stays."""
         now, day = now or time.time(), 86400
-        with self.lock:
+        with self.together():
             old = [m["id"] for m in self.rows("SELECT id, kind, status, (SELECT max(time) FROM statuses WHERE message = mail.id) AS last FROM mail")
                    if m["last"] < now - 90 * day and (m["status"] in ("done", "declined", "stopped") or m["status"] == "read" and m["kind"] not in ("question", "task"))]
             for i in old:
                 self.run("DELETE FROM messages WHERE id = ?", i)
                 self.run("DELETE FROM statuses WHERE message = ?", i)
-            self.run("DELETE FROM files WHERE (fetched < ? OR fetched IS NULL AND time < ?) AND id NOT IN (SELECT file FROM messages WHERE file IS NOT NULL)", now - 30 * day, now - 90 * day)
+            self.run("DELETE FROM files WHERE (fetched < ? OR fetched IS NULL AND time < ?) AND id NOT IN (SELECT file FROM mail WHERE file IS NOT NULL AND status IN ('new', 'unread', 'held'))", now - 30 * day, now - 90 * day)
 
     def put_file(self, who, name, data):
         """-> its number, or None when the caller's files take too much already."""

@@ -16,11 +16,6 @@ const IDLE = (env.IDLE_MINUTES || 10) * 6;  // polls of 10 s: a project or a tas
 fs.mkdirSync(cwd, { recursive: true });
 
 const agent = spawn(ai.command, [], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...env, MAIL_KEY: key, WORK: cwd } });  // mailfile's
-process.on('exit', () => {  // nothing of this session runs on in the shared box: its AI, and commands that hang
-  for (const p of fs.readdirSync('/proc').filter(Number)) {
-    try { if (fs.readFileSync(`/proc/${p}/environ`, 'utf8').includes(`MAIL_KEY=${key}`)) process.kill(p, 'SIGKILL'); } catch {}
-  }
-});
 agent.on('exit', code => { console.log(`agent exited: ${code}`); process.exit(1); });
 
 let nextId = 1, reply = '', idle = 0, restart = false, tools = [], stuck = null, answered = true, lost = false, full = false;
@@ -75,7 +70,7 @@ async function ask(m) {  // Allow/Deny on the phone via the keeper bot; no answe
   // No OK needed: web search, the catalog (turning an entry on still asks), files for a message, a service's tools (the
   // keeper limits them), the mailbox, its own note
   const free = t.search || /^(catalog( [\w-]+)?|mailfile (put [\w./-]+|get \d+))$/.test(t.command)
-    || t.service && [mailbox, ...tools].some(s => s.name === t.service) || t.writes && path.resolve(cwd, t.writes) === `${cwd}/note.md`;
+    || t.service && [mailbox, ...tools].some(s => s.name === t.service) || t.writes && path.resolve(cwd, t.writes) === `${cwd}/note.md` && !fs.lstatSync(`${cwd}/note.md`, { throwIfNoEntry: false })?.isSymbolicLink();
   const once = free && options.find(o => o.kind === 'allow_once');
   if (once) return send({ id: m.id, result: { outcome: { outcome: 'selected', optionId: once.optionId } } });
   if (stuck && answered) watch(sessionId);  // a question (4 minutes at most) isn't being stuck, unless the last one got no answer
@@ -109,6 +104,7 @@ async function session(caps, mcpServers) {
 }
 
 (async () => {
+  const slow = setTimeout(() => process.exit(1), 5 * 60e3);  // its AI hangs while starting
   const init = await call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
   tools = await services() || [];
   const sessionId = await session(init.agentCapabilities || {}, tools);
@@ -117,6 +113,7 @@ async function session(caps, mcpServers) {
     return setMode(sessionId, ai.modes.ask);  // not the mode it was last in: that may edit files unasked
   });
   await auto();
+  clearTimeout(slow);
   console.log(`session ${address} ${sessionId}`);
   let first = '?fresh';
   const refresh = async (exitOnFail = true) => {  // a service turned on or off: its tools, in the same conversation

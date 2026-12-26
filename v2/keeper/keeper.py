@@ -491,7 +491,7 @@ def sessions():
     """/sessions: what the sessions are doing and their last messages; the owner can see all of it."""
     names = [f"{'· ' if a['address'] != 'main' else ''}{a['address']}: {a['state']}" + (f", {quoted(a['title'][:60])}" if a["address"] != "main" else "") for a in MAIL.who("main") if a["state"] != "closed"]
     last = [f"#{m['id']} {m['sender']} → {m['recipient']} ({m['kind']}, {m['status']}): {quoted(m['text'][:150])}" for m in MAIL.rows("SELECT * FROM mail ORDER BY id DESC LIMIT 10")]
-    say("\n".join(["Sessions", *names, "", "Last messages", *(reversed(last) if last else ["none yet"]), "", "/limit website/fix-login 20: how many messages it may exchange without you."])[:4000])
+    say("\n".join(["Sessions", *names[:20], *([f"and {len(names) - 20} more"] if len(names) > 20 else []), "", "Last messages", *(reversed(last) if last else ["none yet"]), "", "/limit website/fix-login 20: how many messages it may exchange without you."])[:3500])
 
 
 def limit(text):

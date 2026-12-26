@@ -1,9 +1,10 @@
 // Starts one bridge.js (its own AI process) per session: the main chat always, a project or a task when it has mail. They
 // share this container, its files and the AI's sign-in; each gets only its own key.
 const { fork } = require('child_process');
+const fs = require('fs');
 
 const { KEEPER_URL: keeper, BOT_KEY: key, ...env } = process.env;
-const running = new Map(), MAX = 6;  // about 300 MB each while running
+const running = new Map(), MAX = env.MAX_SESSIONS || 6;  // about 300 MB each while running
 let failed = [];
 const pause = ms => new Promise(ok => setTimeout(ok, ms));
 
@@ -13,6 +14,9 @@ function start(s) {
     .on('error', e => { console.log(`${s.address}: ${e.message}`); running.delete(s.address); })
     .on('exit', async code => {
       console.log(`end ${s.address}: ${code}`);
+      for (const p of fs.readdirSync('/proc').filter(Number)) {  // nothing it started runs on: its AI, a hung command
+        try { if (fs.readFileSync(`/proc/${p}/environ`, 'utf8').includes(`MAIL_KEY=${s.key}`)) process.kill(p, 'SIGKILL'); } catch {}
+      }
       if (code !== 0) { await pause(10e3); failed.push(s.address); }
       running.delete(s.address);
     }));
