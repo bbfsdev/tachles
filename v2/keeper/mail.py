@@ -145,7 +145,11 @@ class Mailbox:
         self.run("UPDATE addresses SET topic = ? WHERE address = ?", topic, address)
 
     def topic_gone(self, topic):
-        self.run("UPDATE addresses SET topic = NULL WHERE topic = ?", topic)
+        """-> was it the main chat's?"""
+        with self.together():
+            main = self.at("main")["topic"] == topic
+            self.run("UPDATE addresses SET topic = NULL WHERE topic = ?", topic)
+        return main
 
     def waiting(self, running, failed=()):
         """Sessions to start: main always, another one when it has new mail, or once more when it failed. failed: those whose

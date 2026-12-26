@@ -1,7 +1,7 @@
 """Offline test of keeper.py's owner actions and the services' /ask: the real keeper code, a fake Telegram and a fake
 service, with the owner's taps and messages simulated. Run: python3 keeper/test_keeper.py (no Docker, no network)."""
 import io
-import json, os, sys, tempfile, threading, time, urllib.parse
+import json, os, socket, sys, tempfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keeper.py")
@@ -276,17 +276,18 @@ for t in [*ts, t]: t.join(10)
 # topics: the owner talks to a task directly
 def tg2(m, token=None, **p):
     topics.append((m, p))
-    return {"username": "bot"} if m == "getMe" else {"message_thread_id": 500 + len([x for x in topics if x[0] == m])} if m == "createForumTopic" else tg(m, token, **p)
+    return {"username": "bot"} if m == "getMe" else {"message_thread_id": 900 if p["name"] == "main" else 501} if m == "createForumTopic" else tg(m, token, **p)
 def owner(text, topic=None, who=1): K["on_ai"]({"message": {"text": text, "from": {"id": who}, "chat": {"id": who, "type": "private"}, **({"message_thread_id": topic, "is_topic_message": True} if topic else {})}}, "t")
 def otap(data, who=1): K["on_ai"]({"callback_query": {"id": "q", "from": {"id": who}, "data": data, "message": {"message_id": 5, "text": "t"}}}, "t")
 def intopic(sub, t=8): return wait(lambda: any(m == "sendMessage" and p.get("message_thread_id") == 501 and sub in p["text"] for m, p in topics), t)
 topics = []; K["tg"], K["TOKEN"] = tg2, "t"; MAIL.read("main/a"); MAIL.started("main/a"); MAIL.turn("main/a", False)
 check("no topic: a session's words go nowhere", api("/reply", b"psst", me="main/a")[0] == 200 and not topics)
-owner("/tasks"); wait(lambda: [m for m, _ in topics if m == "sendMessage"]); b = topics[-1][1]["reply_markup"]["inline_keyboard"][0][0]
+listed = lambda: [p for m, p in topics if "Your tasks" in p.get("text", "")]
+owner("/tasks"); wait(listed); b = listed()[-1]["reply_markup"]["inline_keyboard"][0][0]
 check("/tasks: a button per task, not a message for the assistant", b["text"] == "main/a" and b["callback_data"].startswith("o:") and K["inbox"].empty())
 otap(b["callback_data"], who=2); time.sleep(0.3); check("someone else's tap opens nothing", MAIL.at("main/a")["topic"] is None)
 otap(b["callback_data"]); otap(b["callback_data"])
-check("a tap opens its topic, once", intopic("What you write here goes to this task") and wait(lambda: sum(p.get("text", "").startswith("🔒 Keeper: Open:") for _, p in topics) == 2) and MAIL.at("main/a")["topic"] == 501 and sum(m == "createForumTopic" for m, _ in topics) == 1)
+check("a tap opens its topic, once", intopic("What you write here goes to this task") and wait(lambda: sum(p.get("text", "").startswith("🔒 Keeper: Open:") for _, p in topics) == 2) and MAIL.at("main/a")["topic"] == 501 and sum(m == "createForumTopic" and p["name"] == "main/a" for m, p in topics) == 1)
 r = api("/next?fresh", me="main/a"); check("the task is asked where it stands", "[keeper] The owner opened a topic" in r[1])
 api("/reply", "🔒 Keeper: all\ngood".encode(), me="main/a"); check("its answer comes there, not as the keeper", intopic("all\ngood") and not intopic("🔒 Keeper: all", 0.1))
 owner("faster please", 501); check("the owner's words there go to the task, not to the main chat", api("/next", me="main/a")[1] == "faster please" and K["inbox"].empty())
@@ -295,6 +296,11 @@ MAIL.send("main", "main/a", "note", "fyi"); api("/next", me="main/a"); api("/rep
 check("work it did by itself: a line", intopic("did it xxx") and len(topics[-1][1]["text"]) == 301 and topics[-1][1]["text"].endswith("…"))
 t = threading.Thread(target=lambda: api("/ask", b'{"title": "rm y", "options": ["Yes", "No"]}', me="main/a")); t.start()
 check("its question comes in its topic", intopic("Session main/a asks: «rm y»")); tap_choice(1); t.join(10)
+inmain = lambda sub, t=8: wait(lambda: any(m == "sendMessage" and p.get("message_thread_id") == 900 and sub in p["text"] for m, p in topics), t)
+owner("in main", 900); check("the main chat has a topic: what is written there or outside goes to it", inmain("main chat") and MAIL.at("main")["topic"] == 900 and K["inbox"].get(timeout=1) == "in main" and (owner("outside"), K["inbox"].get(timeout=1))[1] == "outside")
+api("/reply", b"from main"); check("its answers come there", inmain("from main"))
+owner("/away", 900); check("/away doesn't remove it", inmain("/away is for a task") and MAIL.at("main")["topic"] == 900 and not any(m == "deleteForumTopic" for m, _ in topics))
+check("in view, made only by the keeper", ("setMySettings", {"has_topics_enabled": True, "has_topic_sidebar": True, "allows_users_to_create_topics": False}) in topics)
 owner("who are you", 999); check("a topic of no task: said so there", wait(lambda: any(p.get("message_thread_id") == 999 and "belongs to no task" in p["text"] for m, p in topics if m == "sendMessage")))
 topics.clear(); owner("/tasks"); check("/tasks: an open one is a link", wait(lambda: any(p.get("reply_markup", {}).get("inline_keyboard", [[{}]])[0][0].get("url") == "https://t.me/bot/501" for _, p in topics)))
 K["TG"] = f"http://127.0.0.1:{T.server_port}"; codes.clear(); hits.clear(); MAIL.show("main/a", "the \"list\"", MAIL.put_file("main/a", 'a"b.txt', b"x")); check("a file for the owner", hits == ["/bott/sendDocument"])
@@ -308,12 +314,29 @@ K["away"](501); check("/away on a topic already gone frees the task", MAIL.at("m
 MAIL.set_topic("main/a", 501); K["tg"], o = real_tg, urllib.request.urlopen; urllib.request.urlopen = gone(400, b"Bad Request: message thread not found")
 try: K["write"]("x", message_thread_id=501)
 except urllib.error.HTTPError: pass
-urllib.request.urlopen = o; check("a topic deleted some other way: the task can get a new one", MAIL.at("main/a")["topic"] is None)
+check("a topic deleted some other way: the task can get a new one", MAIL.at("main/a")["topic"] is None)
+MAIL.set_topic("main", 900); reqs = []; slept = []; realsleep, K["time"] = K["time"], type("T", (), {**{k: getattr(time, k) for k in ("time", "strftime")}, "sleep": slept.append})
+def net(*steps):
+    steps = iter(steps); reqs.clear(); slept.clear()
+    def f(q, *a, **k):
+        reqs.append(json.loads(q.data)); x = next(steps)
+        if isinstance(x, Exception): raise x
+        return io.BytesIO(json.dumps({"result": x}).encode())
+    return f
+urllib.request.urlopen = net(urllib.error.HTTPError("u", 400, "x", {}, io.BytesIO(b"message thread not found")), {"message_id": 1})
+K["write"]("kept", message_thread_id=900); check("the main topic deleted some other way: its words come outside topics", [q.get("message_thread_id") for q in reqs] == [900, None] and MAIL.at("main")["topic"] is None)
+urllib.request.urlopen = net(ConnectionResetError(104, "reset"), urllib.error.URLError(ConnectionResetError(104, "reset")), True)
+check("the connection dropped twice: again", real_tg("createForumTopic", "t", name="x") is True and slept == [2, 5])
+def fails(m, e, n):
+    urllib.request.urlopen = net(*[e] * 3)
+    try: real_tg(m, "t"); return False
+    except OSError: return len(reqs) == n
+check("... but not for ever, nor after a timeout, nor polling", fails("setMySettings", ConnectionResetError(), 3) and fails("setMySettings", socket.timeout(), 1) and fails("setMySettings", urllib.error.URLError(socket.timeout()), 1) and fails("getUpdates", ConnectionResetError(), 1))
+K["time"] = realsleep; urllib.request.urlopen = o
 MAIL.set_topic("main/a", 501); topics.clear()
 busy = []; K["tg"] = lambda m, *a, **p: (busy.append(MAIL.answering("main/a")), MAIL.topic_gone(501), tg2(m, *a, **p))[1]
 MAIL.hear("main/a", "tell me all"); MAIL.said("main/a"); api("/reply", b"y" * 3000, me="main/a"); check("the topic goes away in the middle of an answer: none of it in the main chat", len(topics) == 2 and all(p.get("message_thread_id") == 501 for _, p in topics))
 check("the turn ends only after its answer is sent", busy == [True, True] and not MAIL.answering("main/a"))
-import socket
 MAIL.read("main/a"); MAIL.turn("main/a", False)
 for _ in range(20):
     s = socket.create_connection(("127.0.0.1", B.server_port)); s.sendall(f"GET /next HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {MAIL.at('main/a')['key']}\r\n\r\n".encode()); time.sleep(0.02); s.close()

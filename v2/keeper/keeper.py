@@ -66,7 +66,8 @@ def tg(method, token=None, **params):
                 return json.load(r)["result"]
         except urllib.error.HTTPError as e:
             if e.code == 400 and params.get("message_thread_id") and b"thread not found" in e.read():
-                MAIL.topic_gone(params["message_thread_id"])  # deleted some other way: /tasks offers the task again
+                if MAIL.topic_gone(params.pop("message_thread_id")):  # deleted some other way: /tasks offers the task again
+                    return tg(method, token, **params)  # the main chat's words are never lost: outside topics
             if wait is None or method != "sendMessage" or e.code != 429 and e.code < 500:  # only messages are worth waiting for
                 raise
             try:
@@ -74,6 +75,10 @@ def tg(method, token=None, **params):
             except Exception:  # it didn't say how long
                 pass
             if wait > 30:  # an open question must end before the bot gives up on it (300 s)
+                raise
+            time.sleep(wait)
+        except OSError as e:  # the connection dropped: again, whatever it was; a timeout took long enough, and polling goes on by itself
+            if wait is None or method == "getUpdates" or isinstance(getattr(e, "reason", e), socket.timeout):
                 raise
             time.sleep(wait)
 
@@ -441,7 +446,7 @@ def post(text, rows, ai=False, **where):
     only the keeper sends buttons and gets the taps -> (the bot that sent it, its text, the message)."""
     if ai and TOKEN:
         try:  # the buttons, which the assistant can't send, are what is the keeper's
-            return TOKEN, f"🔒 Keeper: {text}{TAIL}", keeper_says(text + TAIL, rows, **where)
+            return TOKEN, f"🔒 Keeper: {text}{TAIL}", keeper_says(text + TAIL, rows, **(where or thread("main")))
         except Exception as e:  # e.g. the owner never opened the assistant's chat: the keeper chat then
             print(f"telegram: {e}")
     return KEEPER, text, say(text, rows)
@@ -559,6 +564,26 @@ def topic_link(address, topic):
     return {"text": f"● {address}", "url": f"https://t.me/{username(TOKEN)}/{topic}"}
 
 
+topics_lock = threading.Lock()
+
+
+def new_topic(address):
+    tg("setMySettings", has_topics_enabled=True, has_topic_sidebar=True, allows_users_to_create_topics=False)  # topics in the owner's chat, always in view, made and deleted only here
+    topic = tg("createForumTopic", chat_id=OWNER, name=address[:128])["message_thread_id"]
+    MAIL.set_topic(address, topic)
+    return topic
+
+
+def main_topic():
+    """The main chat has a topic too, always: Telegram's "All Messages" mixes every topic's messages. Without one it goes on outside topics."""
+    try:
+        with topics_lock:
+            if OWNER and TOKEN and not thread("main"):
+                keeper_says("Your assistant's main chat. Tasks have topics of their own: /tasks.", message_thread_id=new_topic("main"))
+    except Exception as e:  # e.g. the owner never opened the chat: at their first message then
+        print(f"topics: {e}")
+
+
 def tasks(page=0, msg=None, **where):
     """/tasks: the open projects and tasks; ● has a topic (a link to it), a tap on another opens one. Only the owner does."""
     for a in MAIL.rows("SELECT topic FROM addresses WHERE topic"):  # one that went some other way, e.g. with the whole chat, is freed (tg)
@@ -566,6 +591,7 @@ def tasks(page=0, msg=None, **where):
             tg("sendChatAction", chat_id=OWNER, action="typing", message_thread_id=a["topic"])
         except Exception as e:
             print(f"topics: {e}")
+    main_topic()
     all_ = MAIL.rows("SELECT rowid, address, topic FROM addresses WHERE address != 'main' AND (closed IS NULL OR topic) ORDER BY topic IS NULL, opened DESC")
     if not all_:
         return keeper_says("No tasks yet. Ask your assistant to open one.", **where)
@@ -583,9 +609,6 @@ def tasks(page=0, msg=None, **where):
     keeper_says(text, rows, **where)
 
 
-topics_lock = threading.Lock()
-
-
 def open_topic(arg, msg, **where):
     if arg.startswith("p"):
         return tasks(int(arg[1:]), msg)
@@ -594,9 +617,7 @@ def open_topic(arg, msg, **where):
         if not a:
             return keeper_says("That task is closed.", **where)
         if not (topic := a["topic"]):
-            tg("setMySettings", has_topics_enabled=True, allows_users_to_create_topics=False)  # topics in the owner's chat, made and deleted only here
-            topic = tg("createForumTopic", chat_id=OWNER, name=a["address"][:128])["message_thread_id"]
-            MAIL.set_topic(a["address"], topic)
+            topic = new_topic(a["address"])
             MAIL.hear(a["address"], "[keeper] The owner opened a topic for you and reads it. In two or three lines: where this stands, and what you need from them, if anything.", "keeper")
             keeper_says(f"{quoted(a['title'])} What you write here goes to this task. /away puts it away: the topic and its messages go, the task goes on.", message_thread_id=topic)
     keeper_says("Open:", [[topic_link(a["address"], topic)]], **where)
@@ -630,14 +651,18 @@ def topic_of(m):
 def on_words(text, **where):
     """The owner's message in the assistant's chat: a command for the keeper, a session's (in its topic), or the main chat's."""
     topic = where.get("message_thread_id")
+    a = MAIL.at_topic(topic) if topic else MAIL.at("main")
+    main = a and a["address"] == "main"
     if text == "/tasks":
         here(tasks, **where)
     elif text == "/away":
-        here(away, **where) if topic else bg(keeper_says, "/away is for a task's topic: write it there.")
-    elif not topic:
+        bg(keeper_says, "/away is for a task's topic: write it there.", **where) if main else here(away, **where)
+    elif main:  # its topic, or outside topics
+        if not a["topic"]:
+            bg(main_topic)
         inbox.put(text)
         MAIL.owner_spoke()
-    elif (a := MAIL.at_topic(topic)) and not a["closed"]:
+    elif a and not a["closed"]:
         MAIL.hear(a["address"], text)
     else:
         bg(keeper_says, "This task is closed: the main chat can open it again." if a else "This topic belongs to no task. /away removes it.", **where)
@@ -1075,6 +1100,7 @@ if not OWNER:
     print(f"pair (once, 10 minutes; restart the keeper for a new link): https://t.me/{name}?start={PAIR[0]}\n", end="", flush=True)  # one write: no other thread's line glued to the link
 else:  # after a restart, ask only for what is missing
     bg(setup)
+    bg(main_topic)
 threading.Thread(target=watch, daemon=True).start()
 BOT_SIDE = socket.gethostbyname("keeper-bot-side")  # the api and proxy listen on the AI bot's network only, not the services'
 threading.Thread(target=ThreadingHTTPServer((BOT_SIDE, 3128), Proxy).serve_forever, daemon=True).start()

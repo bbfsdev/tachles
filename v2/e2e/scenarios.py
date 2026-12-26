@@ -711,7 +711,7 @@ def topic_of_a_task():
     ai_result("RESULT: .*main/chat")
     send("/tasks", token=AT)
     tap(said("Your tasks"), "^main/chat$")
-    t = wait(lambda c: c["method"] == "createForumTopic", "topic", since=start)["message_id"]
+    t = wait(lambda c: c["method"] == "createForumTopic" and c["params"]["name"] == "main/chat", "topic", since=start)["message_id"]
     in_topic(t, "e2e echo: .*where this stands")
     send("hello task", token=AT, thread=t)
     in_topic(t, "^e2e echo: hello task$")
@@ -725,7 +725,10 @@ def topic_of_a_task():
     send("still you?", token=AT, thread=t)
     in_topic(t, "^e2e echo: still you\\?$")
     send("and main?", token=AT)
-    assert "message_thread_id" not in ai_said("^e2e echo: and main\\?$")["params"]
+    m = next(c for c in calls(0) if c["method"] == "createForumTopic" and c["params"]["name"] == "main")["message_id"]
+    in_topic(m, "^e2e echo: and main\\?$")
+    send("in its topic", token=AT, thread=m)
+    in_topic(m, "^e2e echo: in its topic$")
     send("/away", token=AT, thread=t)
     wait(lambda c: c["method"] == "deleteForumTopic" and c["params"]["message_thread_id"] == t, "the topic gone", since=start)
 
