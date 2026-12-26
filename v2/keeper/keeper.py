@@ -538,8 +538,13 @@ def show(text, f, topic):
 
 
 def tell(address, text):
+    def go():
+        try:
+            keeper_says(text, **where)
+        except Exception as e:  # the topic is gone: nobody to tell
+            print(f"topics: {e}")
     if where := thread(address):
-        bg(keeper_says, text, **where)
+        bg(go)
 
 
 MAIL.on_show, MAIL.tell = show, tell

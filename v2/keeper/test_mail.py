@@ -142,7 +142,7 @@ M.hear("main/top", "again"); M.said("main/top"); M.turn("main/top", True); M.wai
 check("cut off while answering: it finds the owner's words", "cut off" in M.news("main/top") and M.read("main/top", "open")[-1]["text"] == "again" and M.answering("main/top"))
 M.hear("main/top", "B"); cutmsg = M.news("main/top"); M.turn("main/top", True)
 check("... before what they wrote since", M.said("main/top") == "" and "cut off" in cutmsg and (M.turn("main/top", False), M.said("main/top"))[1] == "B")
-M.hear("main/top", "C"); c = M.row("SELECT max(id) AS i FROM messages")["i"]; M.read("main/top", c); M.mark("main/top", c, "done"); M.turn("main/top", False)
+M.hear("main/top", "C"); c = M.row("SELECT max(id) AS i FROM messages")["i"]; M.read("main/top", c); M.mark("main/top", c, "done"); M.send("main/top", "main", "answer", "x", re=c); M.turn("main/top", False)
 check("reading or marking the owner's words doesn't swallow them", M.said("main/top") == "C")
 M.turn("main/top", True); M.waiting(["main"], ["main/top"]); M.started("main/top"); M.news("main/top")
 said_ = []; M.tell = lambda a, t: said_.append((a, t)); M.turn("main/top", True); M.waiting(["main"], ["main/top"])

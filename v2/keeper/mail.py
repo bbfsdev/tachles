@@ -262,7 +262,7 @@ class Mailbox:
             if ask:
                 self.asked.add(pair)
             i = self.put(me, to, pair, kind, text, "held" if hold else "new", "mailbox", re, file)
-            if kind in ("answer", "done") and (q := self.row("SELECT * FROM mail WHERE id = ? AND recipient = ?", re, me)) and q["status"] != "done":
+            if kind in ("answer", "done") and (q := self.row("SELECT * FROM mail WHERE id = ? AND recipient = ?", re, me)) and q["status"] != "done" and q["kind"] != "said":
                 self.status(re, "done", me)
         if ask:
             self.on_hold(self.row("SELECT * FROM messages WHERE id = ?", i))
