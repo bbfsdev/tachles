@@ -76,7 +76,7 @@ def tg(method, token=None, file=None, **params):
             with urllib.request.urlopen(req, timeout=120 if file else 60) as r:
                 return json.load(r)["result"]
         except urllib.error.HTTPError as e:
-            if e.code == 400 and params.get("message_thread_id") and b"thread not found" in e.read():
+            if e.code == 400 and params.get("message_thread_id") and re.search(b"thread not found|TOPIC_ID_INVALID", e.read()):  # sending there, changing it
                 if MAIL.topic_gone(t := params.pop("message_thread_id")):  # deleted some other way: /tasks offers the task again
                     was_main.add(t)
                 if t in was_main:
@@ -593,9 +593,9 @@ def main_topic():
 
 def tasks(page=0, msg=None, **where):
     """/tasks: the open projects and tasks; ● has a topic (a link to it), a tap on another opens one. Only the owner does."""
-    for a in MAIL.rows("SELECT topic FROM addresses WHERE topic"):  # one that went some other way, e.g. with the whole chat, is freed (tg)
+    for a in MAIL.rows("SELECT address, topic FROM addresses WHERE topic"):  # one that went some other way, e.g. with the whole chat, is freed (tg): its own name again changes and shows nothing
         try:
-            tg("sendChatAction", chat_id=OWNER, action="typing", message_thread_id=a["topic"])
+            tg("editForumTopic", chat_id=OWNER, message_thread_id=a["topic"], name=a["address"][:128])
         except Exception as e:
             print(f"topics: {e}")
     main_topic()

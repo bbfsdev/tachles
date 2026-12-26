@@ -318,7 +318,11 @@ MAIL.set_topic("main/a", 501); K["tg"], o = real_tg, urllib.request.urlopen; url
 try: K["write"]("x", message_thread_id=501)
 except urllib.error.HTTPError: pass
 check("a topic deleted some other way: the task can get a new one", MAIL.at("main/a")["topic"] is None)
-MAIL.set_topic("main", 900); reqs = []; slept = []; realsleep, K["time"] = K["time"], type("T", (), {**{k: getattr(time, k) for k in ("time", "strftime")}, "sleep": slept.append})
+real = K["tg"]; MAIL.set_topic("main", 900); MAIL.set_topic("main/a", 501); topics.clear()
+def dead(q, *a, **k): raise urllib.error.HTTPError("u", 400, "x", {}, io.BytesIO(b"Bad Request: TOPIC_ID_INVALID"))
+urllib.request.urlopen = dead; K["tg"] = lambda m, *a, **p: real_tg(m, *a, **p) if m == "editForumTopic" else tg2(m, *a, **p)
+K["tasks"](); check("/tasks: topics that went with the chat are freed, main's made again", MAIL.at("main/a")["topic"] is None and MAIL.at("main")["topic"] == 900 and any(m == "createForumTopic" for m, _ in topics))
+K["was_main"].clear(); K["tg"] = real; MAIL.set_topic("main", 900); reqs = []; slept = []; realsleep, K["time"] = K["time"], type("T", (), {**{k: getattr(time, k) for k in ("time", "strftime")}, "sleep": slept.append})
 def net(*steps):
     steps = iter(steps); reqs.clear(); slept.clear()
     def f(q, *a, **k):
