@@ -54,8 +54,20 @@ def tg(method, token=None, **params):
         note("keeper" if token == KEEPER else "ai", params["text"])
     req = urllib.request.Request(f"{TG}/bot{token or TOKEN}/{method}", json.dumps(params).encode(),
                                  {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.load(r)["result"]
+    for wait in (2, 5, None):  # Telegram busy (429, 5xx): again, so a message or a question isn't lost
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.load(r)["result"]
+        except urllib.error.HTTPError as e:
+            if wait is None or method == "getUpdates" or e.code != 429 and e.code < 500:  # the poller has its own loop
+                raise
+            try:
+                wait = json.load(e)["parameters"]["retry_after"]
+            except Exception:  # it didn't say how long
+                pass
+            if wait > 30:  # an open question must end before the bot gives up on it (300 s)
+                raise
+            time.sleep(wait)
 
 
 def flat(s, n):

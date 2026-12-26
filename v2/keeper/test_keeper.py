@@ -16,7 +16,7 @@ def tg(method, token=None, **p):
     if method == "sendMessage":
         mid[0] += 1; sent.append(("say", p["text"], p.get("reply_markup"), mid[0])); return {"message_id": mid[0]}
     sent.append((method, p.get("text"), p.get("reply_markup"), p.get("message_id"))); return {}
-K["tg"] = tg
+real_tg, K["tg"] = K["tg"], tg
 calls = []
 class Svc(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -219,6 +219,23 @@ o = K["actions"]; K["actions"] = lambda *a: (time.sleep(0.5), o(*a))[1]; sent.cl
 for t in ts: t.start()
 for t in ts: t.join(10)
 K["actions"] = o; check("offers at the same time: one reaches the owner", sorted(codes) == [200, 429, 429, 429, 429] and len([x for x in sent if x[0] == "say"]) == 1)
+codes, hits = [], []
+class Busy(BaseHTTPRequestHandler):  # Telegram answering with each of codes in turn, then OK
+    def log_message(self, *a): pass
+    def do_POST(self):
+        hits.append(self.path); code, after = codes.pop(0) if codes else (200, None)
+        self.send_response(code); self.end_headers()
+        self.wfile.write(json.dumps({"result": "ok", **({"parameters": {"retry_after": after}} if after is not None else {})}).encode())
+T = ThreadingHTTPServer(("127.0.0.1", 0), Busy); threading.Thread(target=T.serve_forever, daemon=True).start()
+K["TG"] = f"http://127.0.0.1:{T.server_port}"
+def busy(method, *cs):
+    codes[:], hits[:] = cs, []
+    try: return real_tg(method, "t"), len(hits)
+    except K["urllib"].error.HTTPError as e: return e.code, len(hits)
+check("Telegram busy: waits as told, sends again", busy("sendMessage", (429, 0), (429, 0)) == ("ok", 3))
+check("Telegram down for a moment (502): sends again", busy("sendMessage", (502, None)) == ("ok", 2))
+check("still busy the third time: gives up", busy("sendMessage", *[(429, 0)] * 5) == (429, 3))
+check("told to wait too long, a refused message, the poller: no retry", [busy("sendMessage", (429, 31)), busy("sendMessage", (400, None)), busy("getUpdates", (502, None))] == [(429, 1), (400, 1), (502, 1)])
 B = ThreadingHTTPServer(("127.0.0.1", 0), K["Api"]); threading.Thread(target=B.serve_forever, daemon=True).start()
 sent.clear()
 t = threading.Thread(target=lambda: urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{B.server_port}/ask", json.dumps({"title": "x" * 30000, "options": ["Yes"]}).encode()), timeout=20).read()); t.start()
