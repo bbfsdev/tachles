@@ -59,7 +59,7 @@ def tg(method, token=None, **params):
             with urllib.request.urlopen(req, timeout=60) as r:
                 return json.load(r)["result"]
         except urllib.error.HTTPError as e:
-            if wait is None or method != "sendMessage" or e.code != 429 and e.code < 500:  # the rest runs on the poller or under a lock: no waiting
+            if wait is None or method != "sendMessage" or e.code != 429 and e.code < 500:  # only messages are worth waiting for
                 raise
             try:
                 wait = json.load(e)["parameters"]["retry_after"]
@@ -536,8 +536,7 @@ def on_ai(u, token):
         inbox.put(m["text"])
     elif sender not in told and len(told) < 1000:
         told.add(sender)
-        threading.Thread(target=tg, args=("sendMessage",), daemon=True, kwargs={  # its retries don't hold up the owner's messages
-            "chat_id": sender, "text": f"Your Telegram ID is {sender}. Not allowed yet."}).start()
+        threading.Thread(target=lambda: tg("sendMessage", chat_id=sender, text=f"Your Telegram ID is {sender}. Not allowed yet."), daemon=True).start()  # its retries don't hold up the owner's messages
 
 
 def on_keeper(u, _=None):

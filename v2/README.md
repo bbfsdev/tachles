@@ -7,7 +7,7 @@ Design: the task's `simple-design.md`; build order: `build-plan.md`.
     docker compose logs -f           # watch
     docker compose -f catalog/claude/compose.yaml down && docker compose down   # stop (volumes kept)
 
-Backup: `backup.sh` (run it daily) copies the volumes and `secrets.env` to `~/tachles-v2-backups`, the last 7 kept. It holds keys: keep it private. Restore one volume, with every container that uses it stopped:
+Backup: `backup.sh` (run it daily) copies the volumes and `secrets.env` to `~/tachles-v2-backups`, the last 7 kept. It holds keys: keep it private. Restore one volume, with every container that uses it stopped (on a new machine, first copy the backup's `secrets.env` to `v2/`):
 
     gzip -t <backup>/<volume>.tgz && docker run --rm -i -v <volume>:/d alpine:3 sh -c 'find /d -mindepth 1 -delete; tar xz -C /d' < <backup>/<volume>.tgz
 
