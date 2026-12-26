@@ -2,6 +2,7 @@
 a scenario plays the owner through /ctl/message|document|tap and reads every call the bots made with GET /ctl/sent?since=N."""
 import itertools
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,7 +30,10 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def body(self):
-        return json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        b = self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}"
+        if "multipart" in self.headers.get("Content-Type", ""):  # sendDocument
+            return {k: v for k, v in re.findall(r'name="(\w+)"[^\r]*(?:\r\n[^\r]+)?\r\n\r\n(.*?)\r\n--', b.decode(errors="replace"), re.S)}
+        return json.loads(b)
 
     def do_GET(self):
         if self.path.startswith("/file/bot"):  # a document the owner sent
@@ -53,7 +57,7 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True, "result": {"id": 1, "is_bot": True, "username": token.split(":")[0] + "_bot"}})
         if method == "getFile":
             return self.reply(200, {"ok": True, "result": {"file_id": a["file_id"], "file_path": f"documents/{a['file_id']}"}})
-        mid = next(ids) if method == "sendMessage" else a.get("message_id")
+        mid = next(ids) if method in ("sendMessage", "createForumTopic") else a.get("message_id")
         with lock:
             sent.append({"n": len(sent), "token": token, "method": method, "params": a, "message_id": mid})
             if method in ("sendMessage", "editMessageText", "editMessageReplyMarkup"):  # what a tap on it carries, as in Telegram
@@ -61,7 +65,7 @@ class H(BaseHTTPRequestHandler):
                 if method == "editMessageText" and "reply_markup" not in a:
                     shown[mid].pop("reply_markup", None)
         self.reply(200, {"ok": True, "result": {"message_id": mid, "chat": {"id": a.get("chat_id")}, "text": a.get("text", "")}
-                         if method in ("sendMessage", "editMessageText") else True})
+                         if method in ("sendMessage", "editMessageText") else {"message_thread_id": mid} if method == "createForumTopic" else True})
 
     def updates(self, token, a):
         off, end = a.get("offset", 0), time.time() + min(a.get("timeout", 0), 5)
@@ -73,7 +77,8 @@ class H(BaseHTTPRequestHandler):
 
     def ctl(self, what, a):
         who = {"id": a.get("from", 4242), "is_bot": False, "first_name": "Owner"}
-        m = {"message_id": (mid := next(ids)), "from": who, "chat": {"id": who["id"], "type": "private"}, "date": int(time.time())}
+        m = {"message_id": (mid := next(ids)), "from": who, "chat": {"id": who["id"], "type": "private"}, "date": int(time.time()),
+             **({"message_thread_id": a["thread"], "is_topic_message": True} if a.get("thread") else {})}
         if what == "message":
             push(a["token"], {"message": {**m, "text": a["text"]}})
         elif what == "document":

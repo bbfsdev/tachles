@@ -130,6 +130,30 @@ M.owner_spoke()
 M.owner_spoke(); M.send("main/two", "main", "note", "waiting"); M.news("main"); M.started("main"); M.turn("main", True); M.turn("main", False)
 check("main started again, the owner's words first: its unread mail is still told", "note from main/two" in M.news("main") and M.news("main") == "")
 check("a refused open leaves nothing", "too long" in refused(M.open, "main", "task", "big", "B", "x" * 50001) and "no address" in refused(M.at, "main/big"))
+
+M.owner_spoke(); M.open("main", "task", "top", "Top", "go"); M.read("main/top"); M.started("main/top"); M.news("main/top"); M.turn("main/top", False)
+top = lambda: "main/top" in [w["address"] for w in M.waiting(["main"])]
+check("no topic: it can't show the owner anything", "no topic" in refused(M.show, "main/top", "hi") and not top())
+M.set_topic("main/top", 77); M.hear("main/top", "how is it going?")
+check("the owner's words in its topic start it, and are given as they are, once", top() and M.at_topic(77)["address"] == "main/top" and M.news("main/top") == "" and M.read("main/top") == [] and M.said("main/top") == "how is it going?" and M.said("main/top") == "")
+M.turn("main/top", True)
+check("its turn is about them until it ends", M.answering("main/top") and (M.turn("main/top", False), M.answering("main/top"))[1] is False)
+M.hear("main/top", "again"); M.said("main/top"); M.turn("main/top", True); M.waiting(["main"], ["main/top"]); M.started("main/top")
+check("cut off while answering: it finds the owner's words", "cut off" in M.news("main/top") and M.read("main/top", "open")[-1]["text"] == "again" and M.answering("main/top"))
+said_ = []; M.tell = lambda a, t: said_.append((a, t)); M.turn("main/top", True); M.waiting(["main"], ["main/top"])
+check("failed twice: said in its topic too", said_ and said_[0][0] == "main/top" and "failed twice" in said_[0][1])
+check("no session can speak as the owner", refused(M.send, "main", "main/top", "said", "x") and refused(M.open, "main", "project", "owner", "X", "x"))
+M.owner_spoke(); M.started("main/top"); M.turn("main/top", False)
+for i in range(5): M.send("main", "main/top", "note", "x"); M.send("main", "main/two", "note", "x")
+stuck = lambda a: [m for m in M.rows("SELECT * FROM mail WHERE status = 'held'") if m["recipient"] == a]
+check("the owner's words in a topic free that session's mail, not another's", stuck("main/top") and stuck("main/two") and (M.hear("main/top", "ok"), stuck("main/top"), bool(stuck("main/two")))[1:] == ([], True))
+shown = []; M.on_show = lambda *a: shown.append(a)
+g = M.put_file("main/top", "r.txt", b"r"); M.show("main/top", "half done"); M.show("main/top", file=g)
+check("show: a text, a file of its own", [s[1] for s in shown] == ["half done", ""] and shown[1][2]["name"] == "r.txt" and refused(M.show, "main/two", file=g) and refused(M.show, "main/top"))
+for i in range(8): M.show("main/top", "x")
+check("show: not for ever", "enough" in refused(M.show, "main/top", "x") and M.show("main", "x") == "shown")
+said_.clear(); M.close("main", "main/top"); check("closed: said in its topic", said_[0][0] == "main/top" and "Closed by main" in said_[0][1])
+
 mail.FILES = 1000
 check("one session's files have a total", M.put_file("main/two", "x", b"x" * 900) and M.put_file("main/two", "x", b"x" * 200) is None and M.put_file("web/css", "x", b"x" * 200))
 n = M.row("SELECT count(*) AS n FROM messages")["n"]
@@ -141,7 +165,7 @@ check("after 90 days: handled mail and files go, unread and unfinished mail stay
       all(m["kind"] in ("task", "question") for m in M.rows("SELECT * FROM mail WHERE status = 'read'")))
 
 call = lambda me, method, **p: M.mcp(me, json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": p}))
-check("mcp: tools listed, a notification has no answer", len(call("main", "tools/list")["result"]["tools"]) == 6 and M.mcp("main", '{"method": "notifications/initialized"}') is None)
+check("mcp: tools listed, a notification has no answer", len(call("main", "tools/list")["result"]["tools"]) == 7 and M.mcp("main", '{"method": "notifications/initialized"}') is None)
 r = call("main/one", "tools/call", name="who", arguments={})
 check("mcp: a call as the caller", '"address": "main/one"' in (t := r["result"]["content"][0]["text"]) and t.count('"you"') == 1 and "key" not in t)
 check("mcp: made-up tools, arguments and values are errors, not crashes", all(call("main", "tools/call", name=n, arguments=a)["result"]["isError"] for n, a in

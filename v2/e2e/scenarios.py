@@ -1,6 +1,6 @@
 """End-to-end scenarios, run by e2e/run.sh against a fresh install: the owner's side through the stand-in Telegram (TG),
-the AI bot's side through the keeper's bot API (AI), checks on the containers with docker. Each step stops the run on
-its first failure (the later ones build on it) and shows the keeper's last messages."""
+the AI bot's side through the keeper's bot API (AI), checks on the containers with docker. A step that
+fails doesn't stop the others (unless they need it: BASE); it shows the keeper's last messages."""
 import json
 import os
 import re
@@ -700,6 +700,36 @@ def all_mail():
     return docker("exec", f"{P}-keeper-1", "python", "-c", "import sqlite3; print(sqlite3.connect('/home/keeper/mailbox.db').execute('select text from messages').fetchall())")
 
 
+def in_topic(topic, pattern, timeout=90):
+    return wait(lambda c: c["token"] == AT and c["method"] in ("sendMessage", "sendDocument") and str(c["params"].get("message_thread_id")) == str(topic)
+                and re.search(pattern, c["params"].get("text", "") + c["params"].get("document", ""), re.S), f"in the topic /{pattern}/", timeout, since=start)
+
+
+def topic_of_a_task():
+    """The owner opens a topic for a task and talks to it there, not through main; a file, a question, a restart; then /away."""
+    send("e2e: open task chat job: wait", token=AT)
+    ai_result("RESULT: .*main/chat")
+    send("/tasks", token=AT)
+    tap(said("Your tasks"), "^main/chat$")
+    t = wait(lambda c: c["method"] == "createForumTopic", "topic", since=start)["message_id"]
+    in_topic(t, "e2e echo: .*where this stands")
+    send("hello task", token=AT, thread=t)
+    in_topic(t, "^e2e echo: hello task$")
+    in_bot("sh", "-c", "echo for-the-owner > ~/sessions/main.chat/work/out.txt")
+    send("e2e: run mailfile put out.txt", token=AT, thread=t)
+    n = re.search(r"RESULT: (\d+)", in_topic(t, r"RESULT: \d+")["params"]["text"])[1]
+    send(f"e2e: show {n}", token=AT, thread=t)
+    in_topic(t, "for-the-owner")
+    docker("restart", f"{P}-keeper-1", f"{P}-claude-bot-1")
+    time.sleep(12)
+    send("still you?", token=AT, thread=t)
+    in_topic(t, "^e2e echo: still you\\?$")
+    send("and main?", token=AT)
+    assert "message_thread_id" not in ai_said("^e2e echo: and main\\?$")["params"]
+    send("/away", token=AT, thread=t)
+    wait(lambda c: c["method"] == "deleteForumTopic" and c["params"]["message_thread_id"] == t, "the topic gone", since=start)
+
+
 def a_failing_task_is_told():
     """A task whose AI fails: tried once more, then main is told; it isn't started for ever."""
     send("e2e: open task bad broken job", token=AT)
@@ -820,9 +850,13 @@ STEPS = [
     ("two sessions in a loop: stopped at the limit, the owner decides", two_sessions_dont_loop),
     ("sessions and mail kept after a restart; nothing without a key", sessions_shown_and_kept),
     ("more tasks than places: each gets its turn", more_tasks_than_places),
+    ("a task's own topic: the owner talks to it there; a file; after a restart; put away", topic_of_a_task),
     ("no secret in any log, record, transcript or chat message", no_secrets_leaked),
 ]
 
+BASE = (pairing, ai_token, web_browsing_on, claude_on)  # the others need these; the rest build on each other only a little
+ONLY = os.environ.get("ONLY")  # a regex: just these steps (and BASE), while working on something; a full run has no ONLY
+STEPS = [s for s in STEPS if not ONLY or s[1] in BASE or re.search(ONLY, s[0])]
 passed = 0
 for name, f in STEPS:
     start_over()
@@ -836,7 +870,9 @@ for name, f in STEPS:
         print("  the keeper's last messages:")
         for c in [c for c in calls(0) if to_owner(c)][-8:]:
             print("   ", json.dumps(c["params"].get("text", ""))[:200], [b["text"] for b in buttons(c)] or "")
-        break
+        if f in BASE:
+            break
+        continue  # one run shows every failure
     passed += 1
     print(f"PASS {name} ({time.time() - t0:.0f}s)")
 print(f"\n{passed}/{len(STEPS)} steps passed")

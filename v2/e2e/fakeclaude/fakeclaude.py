@@ -53,6 +53,7 @@ def answer(req):
     want = (("mcp__mailbox__read", {}) if said.startswith("[mailbox]") else
             ("mcp__mailbox__open", {"type": m[1], "name": m[2], "title": m[2], "text": m[3]}) if (m := re.search(r"e2e: open (\S+) (\S+) (.+)", said)) else
             ("mcp__mailbox__send", {"to": m[1], "kind": "note", "text": m[3], "file": int(m[2])}) if (m := re.search(r"e2e: send (\S+) (\d+) (.+)", said)) else
+            ("mcp__mailbox__show", {"file": int(m[1])}) if (m := re.search(r"e2e: show (\d+)", said)) else
             ("mcp__mailbox__close", {"address": m[1]}) if (m := re.search(r"e2e: close (\S+)", said)) else
             ("mcp__mailbox__who", {}) if "e2e: who else" in said else
             ("mcp__galshan__browse", {"url": m[1]}) if (m := re.search(r"e2e: read (\S+)", said)) else
