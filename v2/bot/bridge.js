@@ -55,7 +55,8 @@ async function ask(m) {  // Allow/Deny on the phone via the keeper bot; no answe
     const o = options.find(o => o.kind === 'allow_once');
     if (o) return send({ id: m.id, result: { outcome: { outcome: 'selected', optionId: o.optionId } } });
   }
-  const { choice } = await fetch(`${keeper}/ask`, { method: 'POST', body: JSON.stringify({ title: toolCall?.title || 'a tool', options: options.map(o => o.name) }) })
+  const short = { allow_once: 'Yes', allow_always: 'Yes, always', reject_once: 'No', reject_always: 'No, never' };  // Claude's own names are too long for a button
+  const { choice } = await fetch(`${keeper}/ask`, { method: 'POST', body: JSON.stringify({ title: toolCall?.title || 'a tool', options: options.map(o => short[o.kind] || o.name) }) })
     .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
     .catch(e => (console.log(`ask: ${e.message}`), {}));
   const o = options[choice] ?? options.find(o => o.kind?.startsWith('reject'));
@@ -77,7 +78,8 @@ async function session(caps, mcpServers) {
   const init = await call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
   tools = await services() || [];
   const sessionId = await session(init.agentCapabilities || {}, tools);
-  const auto = () => call('session/set_mode', { sessionId, modeId: 'auto' });  // the settings default alone doesn't apply over ACP
+  const auto = () => call('session/set_mode', { sessionId, modeId: 'auto' })  // the settings default alone doesn't apply over ACP
+    .catch(e => console.log(`auto mode: ${e.message}; other tools ask the owner`));  // e.g. turned off for the account
   await auto();
   console.log(`session ${sessionId}`);
   const refresh = async (exitOnFail = true) => {  // a service turned on or off: its tools, in the same conversation

@@ -1,4 +1,5 @@
 """Keeper: no AI, holds the keys. Runs both Telegram bots (AI chat; keeper: pairing, catalog, Allow/Deny), the bot's inbox and its egress proxy."""
+import hashlib
 import json
 import os
 import queue
@@ -25,12 +26,13 @@ ALLOW = set(os.environ.get("ALLOW_HOSTS", "api.anthropic.com,platform.claude.com
 inbox = queue.Queue()
 told = set()  # strangers already told their ID
 asks = {}  # open Allow/Deny questions: id -> Queue(1); a tap or the timeout pops it, the first one wins
-slots, svc_slots, svc_quiet = threading.BoundedSemaphore(3), {}, {}  # per service: one open question; no answer: quiet 10 minutes
+slots, svc_slots, svc_quiet = threading.BoundedSemaphore(3), {}, {}  # per service: one open question; (path, service) -> until when it is refused: no answer 10 minutes, an offer 1
 INSTALLER = "http://installer:8081"
 TG = os.environ.get("TG_API", "https://api.telegram.org")  # a stand-in in end-to-end runs (e2e/)
 want = {}  # what the keeper waits for from the owner: token, signin, copy, or an action's input
 offered = {}  # catalog name -> when the bot last offered it
 handlers = {}  # service -> {button name: action}, as its last menu showed them (its features path, with the admin key)
+menus = {}  # short id -> (service, button name, preset inputs): the buttons a service's answer offered (next.actions)
 tapped = set()  # catalog messages already answered
 SERVICES = "/home/keeper/services.json"  # per catalog entry: its generated keys (the assistant's token among them)
 services_lock = threading.Lock()
@@ -42,6 +44,9 @@ def note(who, text):
     if os.environ.get("TRANSCRIPT"):
         with open("/home/keeper/transcript.txt", "a") as f:
             f.write(f"{time.strftime('%m-%d %H:%M:%S')} {who}: {text}\n")
+
+
+POSE = re.compile(r"^(?:[\W_]*(?:keeper\b|[🔒🔐🔏]))+[\W_]*", re.I)  # the assistant's text may not start like the keeper's (look-alikes aside: only a 🔒 message with buttons is the keeper's)
 
 
 def tg(method, token=None, **params):
@@ -56,6 +61,11 @@ def tg(method, token=None, **params):
 def flat(s, n):
     """One line: the AI's text can't fake a "→ ..." result line."""
     return " ".join(str(s).split())[:n]
+
+
+def quoted(s):
+    """The asker's words, quoted: the keeper vouches for the buttons, not them."""
+    return f"«{flat(s, 500).translate({0xAB: None, 0xBB: None})}»"
 
 
 def say(text, rows=None):
@@ -203,13 +213,21 @@ def actions(name, path):
     """The service's own list of what the owner can do: a button each, so a new one needs no change here."""
     try:
         hs = {}
-        for f in gw(name, path, timeout=10)["features"][:20]:
+        for f in gw(name, path, timeout=10)["features"][:50]:
             hs.setdefault(cut(f["name"]), f)  # a button finds its action by name; the first one wins
         handlers[name] = hs  # whole, never half-read: a tap may come meanwhile
-        return [act_button(name, f) for f in hs.values()]
+        return [act_button(name, f) for f in hs.values() if f.get("x-menu", True)]  # x-menu false: only through an answer's buttons
     except Exception as e:  # not answering, or a list it can't read: the menu still opens, Turn off with it
         print(f"{name} actions: {e}")
         return []
+
+
+def menu_button(name, x):
+    """A button a service's answer offers: one of its listed actions, some inputs already given (kept here under a short id)."""
+    args = x["args"] if isinstance(x.get("args"), dict) else {}  # the same button again keeps its id: paging doesn't pile up
+    k = hashlib.sha256(json.dumps([name, x["name"], args], sort_keys=True, default=str).encode()).hexdigest()[:12]
+    menus[k] = (name, cut(str(x["name"])), args)
+    return button(str(x.get("title") or x["name"])[:60], f"m:{k}")
 
 
 def act_button(name, f):
@@ -230,7 +248,7 @@ def shown(x):
     return str(x)
 
 
-def run_action(name, f, args=None):
+def run_action(name, f, args=None, asked=False):
     """A tap on one: ask each input it needs in the chat (text, a secret, a file, buttons or a tick list), "Sure?" if it
     changes something without asking anything, then show its answer; an answer's "next" says what to do then."""
     args, title = args or {}, f.get("title") or f["name"]
@@ -238,7 +256,7 @@ def run_action(name, f, args=None):
         return say(f"{title}: the service asks for a secret in a GET; not done.")  # it would go in the address, and so in logs
     if todo := [k for k in f.get("input", {}).get("required", []) if k not in args]:
         k, p = todo[0], f["input"]["properties"].get(todo[0], {})
-        q, more = f"{title}: {(p.get('description') or k).rstrip('?.')}?", lambda v: run_action(name, f, {**args, k: v})
+        q, more = f"{title}: {(p.get('description') or k).rstrip('?.')}?", lambda v: run_action(name, f, {**args, k: v}, True)
         if "enum" in p:
             return say(f"{title}: not done.") if (c := choose(q, [str(o) for o in p["enum"]])) is None else more(p["enum"][c])
         hide = "file" if p.get("x-file") else "secret" if p.get("x-secret") else ""
@@ -247,7 +265,8 @@ def run_action(name, f, args=None):
         want.clear()
         want["action"] = {"name": name, "f": f, "args": args, "key": k, "hide": hide}
         return say(q + {"file": " Send the file; it is deleted from this chat right away.", "secret": " It is deleted from this chat right away."}.get(hide, ""))
-    if f["method"] != "GET" and not args and choose(f"{title}: {f.get('summary', '')}. Sure?", ["Yes", "No"]) != 0:
+    which = f" ({', '.join(map(str, args.values()))[:200]})" if args else ""  # a menu button's preset inputs, e.g. the website
+    if f["method"] != "GET" and not asked and choose(f"{title}{which}: {f.get('summary', '')}. Sure?", ["Yes", "No"]) != 0:
         return say(f"{title}: not done.")
     try:
         get = f["method"] == "GET"  # a GET's inputs go in the address
@@ -260,16 +279,54 @@ def run_action(name, f, args=None):
     nxt = out.pop("next", None) if isinstance(out, dict) else None
     nxt = nxt if isinstance(nxt, dict) else {}
     a = nxt.get("action") or {}
-    ask = a.get("input", {}).get("required")  # only one that asks the owner is run: a service can't loop it
+    pre = a["args"] if isinstance(a.get("args"), dict) else {}  # its inputs already known aren't asked
+    ask = [k for k in a.get("input", {}).get("required", []) if k not in pre]  # only one that still asks the owner is run: a service can't loop it
     b = None if ask else handlers.get(name, {}).get(cut(a.get("name", "")))  # else a button, for one of its listed actions
-    say(f"{title}:\n{nxt.get('text') or shown(out)}"[:4000], b and [act_button(name, b)])
+    if len(menus) > 2000:
+        menus.clear()  # old buttons then say it didn't work
+    # a button for the next action, its given inputs kept; and the answer's buttons
+    rows = ([menu_button(name, {**b, "args": pre}) if pre else act_button(name, b)] if b else []) + [menu_button(name, x) for x in (nxt.get("actions") or [])[:20]
+                                                   if isinstance(x, dict) and cut(str(x.get("name", ""))) in handlers.get(name, {})]
+    head = "" if asked and nxt.get("text") else f"{title}:\n"  # after the owner's answer, a title reads as the question again
+    say(f"{head}{nxt.get('text') or shown(out)}"[:4000], rows)
+    if cut(f["name"]) == cut(bot_catalog().get(name, {}).get("watch") or ""):
+        watched[name] = b and nxt.get("text")  # just shown: the watch doesn't repeat it
     if ask:
-        run_action(name, a)
+        run_action(name, a, pre)
 
 
-def tap_action(name, i):
+def tap_action(name, i, args=None):
     name in handlers or actions(name, catalog()[name]["features"])  # after a restart its list is read again
-    run_action(name, handlers[name][i])  # a gone button: KeyError, said as didn't work
+    want.clear()  # another tap ends a wait for a file or answer
+    run_action(name, handlers[name][i], args)  # a gone button: KeyError, said as didn't work
+
+
+WATCH, watched = int(os.environ.get("WATCH_SECONDS", "600")), {}
+
+
+def watch_once():
+    """Each service's `watch` action (a GET, e.g. status): when its answer needs the owner (it offers an action), they're
+    told once, with that action's button. A service can't message the owner by itself; this is how a lost link is noticed."""
+    for name, e in catalog().items():
+        try:
+            if not (e.get("on") and e.get("watch") and actions(name, e["features"])):
+                continue
+            if (f := handlers[name].get(cut(e["watch"]))) and f["method"] == "GET":
+                nxt = gw(name, f["path"], timeout=300).get("next") or {}
+                b = handlers[name].get(cut((nxt.get("action") or {}).get("name", "")))
+                if b and watched.get(name) != nxt.get("text"):
+                    say(f"{e['title']}: {nxt.get('text') or b.get('title') or b['name']}"[:4000], [act_button(name, b)])
+                watched[name] = b and nxt.get("text")
+        except Exception as ex:
+            print(f"{name} watch: {ex}")
+
+
+def watch():
+    while not time.sleep(WATCH):
+        try:
+            OWNER and watch_once()
+        except Exception as ex:  # the installer didn't answer: next time
+            print(f"watch: {ex}")
 
 
 def add(name, label=None):
@@ -346,19 +403,33 @@ def tick(arg, msg):
     draw(picker["page"], msg)
 
 
-def choose(text, options, wait=230):
-    """Buttons in the keeper chat -> the index tapped, or None if no answer in time (no answer = no; the buttons go away)."""
+TAIL = "\nTap a button. Anything you type here goes to your assistant."
+
+
+def post(text, rows, ai=False):
+    """Buttons in the keeper chat, or (ai: what the assistant started) in the assistant's own chat, marked 🔒: there too
+    only the keeper sends buttons and gets the taps -> (the bot that sent it, its text, the message)."""
+    if ai and TOKEN:
+        mine = f"🔒 Keeper: {text}{TAIL}"  # the buttons, which the assistant can't send, are what is the keeper's
+        try:
+            return TOKEN, mine, tg("sendMessage", TOKEN, chat_id=OWNER, text=mine, link_preview_options={"is_disabled": True}, reply_markup={"inline_keyboard": rows})
+        except Exception as e:  # e.g. the owner never opened the assistant's chat: the keeper chat then
+            print(f"telegram: {e}")
+    return KEEPER, text, say(text, rows)
+
+
+def choose(text, options, wait=230, ai=False):
+    """A question with buttons (post) -> the index tapped, or None if no answer in time (no answer = no)."""
     ask_id, choice = secrets.token_hex(4), None
     asks[ask_id] = answer = queue.Queue(1)
     deadline = time.time() + wait
-    try:
-        msg = tg("sendMessage", KEEPER, chat_id=OWNER, text=text, link_preview_options={"is_disabled": True}, reply_markup={"inline_keyboard": [
-            [{"text": flat(o, 40) or str(i + 1), "callback_data": f"{ask_id}:{i}"}] for i, o in enumerate(options)]})
+    try:  # a send that timed out but arrived leaves both chats asking: the first tap wins, the other says too late
+        tok, t, msg = post(text, [button(flat(o, 40) or str(i + 1), f"{ask_id}:{i}") for i, o in enumerate(options)], ai)
         try:
             choice = answer.get(timeout=max(0, deadline - time.time()))
         except queue.Empty:
             if asks.pop(ask_id, None):  # the timeout won
-                tg("editMessageText", KEEPER, chat_id=OWNER, message_id=msg["message_id"], text=f"{text}\n→ no answer (denied)")
+                tg("editMessageText", tok, chat_id=OWNER, message_id=msg["message_id"], text=f"{t.removesuffix(TAIL)}\n→ no answer (denied)")
             else:  # a tap won at this very moment
                 choice = answer.get(timeout=5)
     except Exception as e:
@@ -402,7 +473,7 @@ def poll(token, handle):
         try:
             for u in tg("getUpdates", token, offset=offset, timeout=50, allowed_updates=["message", "callback_query"]):
                 offset = u["update_id"] + 1
-                handle(u)
+                handle(u, token)
         except Exception as e:  # network blips, Telegram 5xx: log and retry
             print(f"telegram: {e}")
             time.sleep(5)
@@ -413,8 +484,36 @@ def private(u, files=False):
     return (m, str(m["from"]["id"])) if (m.get("text") or files and m.get("document")) and m["chat"]["type"] == "private" else (None, None)
 
 
-def on_ai(u):
-    """Owner's private messages go to the inbox; anyone else learns their ID and nothing more."""
+def picked(q, token):
+    """The owner's tap on a question's button (<ask id>:<option>), in either chat: it counts once, shown there; the buttons go."""
+    if str(q["from"]["id"]) != OWNER:
+        return
+    ask_id, _, i = q["data"].partition(":")
+    if ok := asks.pop(ask_id, None):
+        ok.put(int(i))
+    show_choice(q, ok, token)
+
+
+def show_choice(q, ok, token, where=""):
+    try:  # record the choice in the chat; the buttons go away
+        if ok:
+            m = q["message"]
+            chosen = next(b["text"] for row in m["reply_markup"]["inline_keyboard"] for b in row if b["callback_data"] == q["data"])
+            tg("editMessageText", token, chat_id=OWNER, message_id=m["message_id"], text=f"{m['text'].removesuffix(TAIL)}\n→ {chosen}{where}")
+        tg("answerCallbackQuery", token, callback_query_id=q["id"], text="On it…" if ok else "too late")
+    except Exception as e:
+        print(f"telegram: {e}")
+
+
+def on_ai(u, token):
+    """Owner's private messages go to the inbox (the keeper's own question taps never do); anyone else learns their ID and nothing more."""
+    if q := u.get("callback_query"):
+        if not q["data"].startswith("m:"):
+            return picked(q, token)  # the bot whose chat it is, even right after a new token
+        if str(q["from"]["id"]) == OWNER:  # a service's offer: its action runs in the keeper chat, files and secrets never come here
+            show_choice(q, (k := q["data"][2:]) in menus, token, " (go on in the keeper chat)")
+            bg(lambda: tap_action(*menus[k]))  # gone after a restart: KeyError, said as didn't work
+        return
     m, sender = private(u)
     if not m:
         return
@@ -426,7 +525,7 @@ def on_ai(u):
         tg("sendMessage", chat_id=sender, text=f"Your Telegram ID is {sender}. Not allowed yet.")
 
 
-def on_keeper(u):
+def on_keeper(u, _=None):
     """Pairing (/start <code>, once), the catalog (/extensions, sign-in) and the owner's Allow/Deny taps. Ignores everyone else."""
     global OWNER
     if q := u.get("callback_query"):
@@ -434,6 +533,9 @@ def on_keeper(u):
             return
         if q["data"].startswith("c:"):  # the chat list: tick, page, save
             bg(locked, tick, q["data"][2:], q["message"]["message_id"])
+            return bg(tg, "answerCallbackQuery", KEEPER, callback_query_id=q["id"])
+        if q["data"].startswith("m:"):  # a button a service's answer offered
+            bg(lambda k=q["data"][2:]: tap_action(*menus[k]))  # gone after a restart: KeyError, said as didn't work
             return bg(tg, "answerCallbackQuery", KEEPER, callback_query_id=q["id"])
         if q["data"].startswith("h:"):  # one of a service's own actions
             _, name, i = q["data"].split(":", 2)
@@ -445,18 +547,9 @@ def on_keeper(u):
                 tapped.add(q["message"]["message_id"])
                 if f := {"on": turn_on, "off": turn_off, "menu": menu, "add": add}.get(act):
                     bg(f, name)  # an old button of a removed act does nothing
+            show_choice(q, ok, KEEPER)
         else:  # Allow/Deny: <ask id>:<option>
-            ask_id, _, i = q["data"].partition(":")
-            if ok := asks.pop(ask_id, None):
-                ok.put(int(i))
-        try:  # record the choice in the chat; the buttons go away
-            if ok:
-                m = q["message"]
-                chosen = next(b["text"] for row in m["reply_markup"]["inline_keyboard"] for b in row if b["callback_data"] == q["data"])
-                tg("editMessageText", KEEPER, chat_id=OWNER, message_id=m["message_id"], text=f"{m['text']}\n→ {chosen}")
-            tg("answerCallbackQuery", KEEPER, callback_query_id=q["id"], text="On it…" if ok else "too late")
-        except Exception as e:
-            print(f"telegram: {e}")
+            picked(q, KEEPER)
         return
     m, sender = private(u, files=True)
     if m:
@@ -468,7 +561,8 @@ def on_keeper(u):
             bg(extensions if m["text"] == "/extensions" else setup)
         elif (asked := want.get("action", {}).get("hide")) != "file" and ("document" in m or not asked and re.match(r"\s*(\[\s*\{|# Netscape)|.*\t", m["text"])):
             bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])  # a file or pasted cookies, unasked: it may hold secrets
-            bg(say, "Deleted: files and cookies are read only when an action in /extensions asks for them.")
+            bg(say, "Deleted: answer the question above first; files and cookies are read only when a question asks for them." if "action" in want
+                    else "Deleted: files and cookies are read only when an action in /extensions asks for them.")
         elif want.pop("token", None):
             bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])  # don't keep the token in the chat
             bg(set_token, m["text"].strip())
@@ -478,7 +572,7 @@ def on_keeper(u):
             if m.get("document", {}).get("file_size", 0) > 200000:
                 bg(say, "That file is too big. Send a smaller one.")
                 return
-            go = lambda v: run_action(a["name"], a["f"], {**a["args"], a["key"]: v})
+            go = lambda v: run_action(a["name"], a["f"], {**a["args"], a["key"]: v}, True)
             if a["hide"] == "file" and "document" not in m:  # a pasted file
                 pasted("action", a, m["text"], go)
             else:
@@ -521,10 +615,10 @@ class Base(BaseHTTPRequestHandler):
             pass
 
     def ask(self, text, body, wait=230, pool=slots):
-        """{title, options: [names]} -> buttons in the keeper chat -> {"choice": index, or null if no answer in time}."""
+        """{title, options: [names]} -> buttons in the assistant's chat (else the keeper's) -> {"choice": index, or null if no answer in time}."""
         try:
             req = json.loads(body)
-            text = f'{text}: {flat(req["title"], 500)}'
+            text = f'{text}: {quoted(req["title"])}'
             if not (options := [str(o) for o in list(req["options"])[:6]]):
                 raise ValueError
         except Exception:
@@ -532,7 +626,7 @@ class Base(BaseHTTPRequestHandler):
         if not pool.acquire(False):  # a looping bot or service must not hold threads or flood the owner
             return self.reply(429) or False
         try:
-            choice = choose(text, options, wait)
+            choice = choose(text, options, wait, ai=True)  # the bot's and the services' questions come from what the assistant does
         finally:
             pool.release()
         self.reply(200, json.dumps({"choice": choice}).encode())
@@ -575,8 +669,8 @@ class Api(Base):
             return self.offer(text.strip())
         try:
             for i in range(0, len(text), 2000):  # Telegram allows 4096 UTF-16 units; an emoji is 2
-                if text[i:i + 2000].strip():  # Telegram refuses blank messages
-                    tg("sendMessage", chat_id=OWNER, text=text[i:i + 2000])
+                if t := POSE.sub("", text[i:i + 2000]).strip():  # Telegram refuses blank messages
+                    tg("sendMessage", chat_id=OWNER, text=t)
         except Exception as e:
             print(f"telegram: {e}")
             return self.reply(502)
@@ -619,23 +713,44 @@ class Api(Base):
 
 
 class Svc(Base):
-    """For the services: POST /ask with their own ADMIN_TOKEN asks the owner, under the service's name."""
+    """For the services, with their own ADMIN_TOKEN: POST /ask asks the owner, under the service's name; POST /offer offers
+    one of the service's own actions, without waiting for the tap."""
     timeout = 30  # a service can't hold a thread by sending slowly
 
     def do_POST(self):
         key = self.headers.get("Authorization", "").removeprefix("Bearer ")
         name = next((n for n, s in services().items() if key and secrets.compare_digest(key.encode(), s.get("keys", {}).get("ADMIN_TOKEN", "").encode())), None)
-        if self.path != "/ask" or not name or not OWNER:
+        if self.path not in ("/ask", "/offer") or not name or not OWNER:
             return self.reply(404)
-        if svc_quiet.get(name, 0) > time.time():  # the owner didn't answer its last question: not again for a while
+        if svc_quiet.get((self.path, name), 0) > time.time():  # the owner didn't answer its last question, or just got an offer: not again for a while
             return self.reply(429)
+        if self.path == "/offer":
+            svc_quiet["/offer", name] = time.time() + 60  # now, not once sent: offers sent at the same time count too
         n = max(0, int(self.headers.get("Content-Length") or 0))
         try:
             title = bot_catalog()[name]["title"]
         except Exception:  # the installer is down: still asks
             title = name
-        if self.ask(title, self.rfile.read(min(n, 20000)).decode(errors="replace"), 120, svc_slots.setdefault(name, threading.BoundedSemaphore(1))) is None:
-            svc_quiet[name] = time.time() + 600
+        body = self.rfile.read(min(n, 20000)).decode(errors="replace")
+        if self.path == "/offer":
+            return self.offer(name, title, body)
+        if self.ask(title, body, 120, svc_slots.setdefault(name, threading.BoundedSemaphore(1))) is None:
+            svc_quiet["/ask", name] = time.time() + 600
+
+    def offer(self, name, title, body):
+        """{title, action: {name, title, args}}, an action as in an answer's buttons -> a button for it in the assistant's
+        chat (else the keeper's); one a minute per service."""
+        try:
+            req = json.loads(body)
+            actions(name, bot_catalog()[name]["features"])  # its list as it is now
+            if cut(req["action"]["name"]) not in handlers[name]:
+                raise ValueError("not one of its actions")
+            post(f'{title}: {quoted(req["title"])}', [menu_button(name, req["action"])], ai=True)
+        except Exception as e:
+            svc_quiet.pop(("/offer", name), None)  # nothing was offered
+            print(f"{name} offer: {e}")
+            return self.reply(502 if isinstance(e, OSError) else 400)
+        self.reply(200, b"{}")
 
 
 class Proxy(Base):
@@ -675,6 +790,7 @@ if not OWNER:
     print(f"pair (once, 10 minutes; restart the keeper for a new link): https://t.me/{name}?start={PAIR[0]}\n", end="", flush=True)  # one write: no other thread's line glued to the link
 else:  # after a restart, ask only for what is missing
     bg(setup)
+threading.Thread(target=watch, daemon=True).start()
 BOT_SIDE = socket.gethostbyname("keeper-bot-side")  # the api and proxy listen on the AI bot's network only, not the services'
 threading.Thread(target=ThreadingHTTPServer((BOT_SIDE, 3128), Proxy).serve_forever, daemon=True).start()
 threading.Thread(target=ThreadingHTTPServer((socket.gethostbyname("tachles_keeper"), 8082), Svc).serve_forever, daemon=True).start()  # the services' side

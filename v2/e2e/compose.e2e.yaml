@@ -2,7 +2,7 @@
 # scenarios that play the AI bot. Used by e2e/run.sh with its own project name, so it never touches a real install.
 services:
   keeper:
-    environment: { TG_API: "http://faketg:8081", TRANSCRIPT: "1", ALLOW_HOSTS: fakeclaude }   # its proxy lets the bot reach only the fake Claude
+    environment: { TG_API: "http://faketg:8081", TRANSCRIPT: "1", ALLOW_HOSTS: fakeclaude, WATCH_SECONDS: "15" }   # its proxy lets the bot reach only the fake Claude
   installer:   # e2e/catalog/<entry>.yaml swaps in fakes of the outside world (WhatsApp Web, Claude's API)
     environment: { OVERRIDES: /v2/e2e/catalog }
     volumes: ["./e2e:/v2/e2e:ro"]

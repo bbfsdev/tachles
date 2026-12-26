@@ -9,8 +9,10 @@ src = open(SRC).read().split("\nif TOKEN:\n    threading.Thread(target=poll")[0]
 K = {"__name__": "keeper"}
 exec(compile(src, "keeper.py", "exec"), K)
 
-sent, mid = [], [100]
+sent, mid, toks = [], [100], []
 def tg(method, token=None, **p):
+    toks.append((method, token))
+    if token == "down": raise OSError("the owner never opened that chat")
     if method == "sendMessage":
         mid[0] += 1; sent.append(("say", p["text"], p.get("reply_markup"), mid[0])); return {"message_id": mid[0]}
     sent.append((method, p.get("text"), p.get("reply_markup"), p.get("message_id"))); return {}
@@ -30,11 +32,16 @@ class Svc(BaseHTTPRequestHandler):
         calls.append((m, self.path, body, self.headers.get("Authorization")))
         p = self.path.split("?")[0]
         if p == "/features": return self.out(200, {"features": FEATURES})
+        if p == "/watched": return self.out(200, {"next": {"text": "Needs you.", "action": {"name": "status"}}})
+        if p == "/menu": return self.out(200, {"next": {"text": "Pick one", "actions": [{"name": "addkey", "title": "Key for a.com", "args": {"label": "a.com"}},
+            {"name": "drop", "title": "Drop a.com", "args": {"site": "a.com"}}, {"name": "unlisted", "title": "X"}]}})
         if p == "/opts": return self.out(200, [{"id": "a", "name": "Alpha", "on": True}, {"id": "b", "name": "Beta"}])
         if p == "/redir": return self.out(302, None, {"Location": f"http://127.0.0.1:{LEAK.server_port}/leak"})
         if p == "/start-oauth": return self.out(200, {"next": {"text": "Open https://example.com/auth and sign in.", "action":
-            {"name": "code", "method": "POST", "path": "/code", "input": {"required": ["code"], "properties": {"code": {"description": "The code", "x-secret": True}}}}}})
+            {"name": "code", "method": "POST", "path": "/code", "args": {"site": "a.com"}, "input": {"required": ["site", "code"], "properties": {"code": {"description": "The code", "x-secret": True}}}}}})
+        if p == "/added": return self.out(200, {"next": {"text": "a.com added."}})
         if p == "/loop": return self.out(200, {"next": {"text": "again", "action": {"name": "loop", "method": "GET", "path": "/loop"}}})
+        if p == "/loop2": return self.out(200, {"next": {"text": "again", "action": {"name": "loop2", "method": "GET", "path": "/loop2", "args": {"x": 1}, "input": {"required": ["x"]}}}})
         if p == "/boom": return self.out(500, None)
         return self.out(200, {"ok": True, "path": self.path, "body": json.loads(body) if body else None})
 class Leak(BaseHTTPRequestHandler):
@@ -50,6 +57,7 @@ FEATURES = [
     {"name": "pick", "title": "Pick", "method": "PUT", "path": "/scope", "input": {"required": ["ids"], "properties": {"ids": {"type": "array", "x-options": "/opts", "description": "Which ones"}}}},
     {"name": "oauth", "title": "Google", "method": "GET", "path": "/start-oauth"},
     {"name": "loop", "title": "Loop", "method": "GET", "path": "/loop"},
+    {"name": "loop2", "title": "Loop2", "method": "GET", "path": "/loop2"},
     {"name": "redir", "title": "Redir", "method": "GET", "path": "/redir"},
     {"name": "evil", "title": "Evil", "method": "GET", "path": "@127.0.0.1:1/x"},
     {"name": "getsecret", "title": "GetSecret", "method": "GET", "path": "/gs", "input": {"required": ["pw"], "properties": {"pw": {"x-secret": True}}}},
@@ -70,7 +78,7 @@ def wait(pred, t=8):
 def last(): return sent[-1]
 def tap(data, msg=1): K["on_keeper"]({"callback_query": {"id": "q", "from": {"id": 1}, "data": data, "message": {"message_id": msg, "text": "t", "reply_markup": {"inline_keyboard": [[{"text": "x", "callback_data": data}]]}}}})
 def tap_choice(i):  # the last choose() buttons
-    isask = lambda e: e[0] == "say" and e[2] and not e[2]["inline_keyboard"][0][0]["callback_data"].startswith(("h:", "c:", "x:"))
+    isask = lambda e: e[0] == "say" and e[2] and not e[2]["inline_keyboard"][0][0]["callback_data"].startswith(("h:", "c:", "x:", "m:"))
     assert wait(lambda: any(isask(e) for e in sent))
     e = [e for e in sent if isask(e)][-1]; tap(e[2]["inline_keyboard"][i][0]["callback_data"], e[3])
 def msg(text):
@@ -94,22 +102,49 @@ wait(lambda: any(e[0] == "say" and "Which ones?" in e[1] for e in sent)); tl = [
 check("tick list shows items, Alpha ticked", "☑ Alpha" in json.dumps(tl[2], ensure_ascii=False) and "☐ Beta" in json.dumps(tl[2], ensure_ascii=False))
 m = tl[3]; K["bg"](K["locked"], K["tick"], "1", m); wait(lambda: any(e[0] == "editMessageReplyMarkup" for e in sent))
 K["bg"](K["locked"], K["tick"], "save", m); ok_ = says('"ids": ["a", "b"]'); ok_ or print("DEBUG", [e[:2] for e in sent][-4:], calls[-2:]); check("tick save -> PUT with ids", ok_)
-sent.clear(); tap("h:fake:oauth"); check("next text shown", says("Open https://example.com/auth")); check("next action asks its secret", says("The code? It is deleted"))
-msg("ABC"); check("next action called with the code", says('"code": "ABC"'))
+sent.clear(); tap("h:fake:oauth"); check("next text shown", says("Open https://example.com/auth")); check("next action asks its secret, not its known input", says("The code? It is deleted") and not says("Code: site"))
+msg("ABC"); check("next action called with the code and its known input", says('"code": "ABC"') and says('"site": "a.com"'))
+sent.clear(); tap("h:fake:oauth"); says("The code?"); tap("h:fake:loop"); time.sleep(1); msg("ABC"); time.sleep(1); check("a tap ends a wait for an input", not says('"code": "ABC"', 1))
 sent.clear(); n0 = len(calls); tap("h:fake:loop"); time.sleep(1.5); check("next without input is not followed (no loop)", len([c for c in calls[n0:] if c[1] == "/loop"]) == 1)
 check("next without input: a button for it", any(e[0] == "say" and e[2] and e[2]["inline_keyboard"][0][0]["callback_data"] == "h:fake:loop" for e in sent))
+sent.clear(); n0 = len(calls); tap("h:fake:loop2"); time.sleep(1.5); check("next whose inputs are all given is not followed (no loop)", len([c for c in calls[n0:] if c[1].startswith("/loop2")]) == 1)
+b2 = next(e[2]["inline_keyboard"][0][0]["callback_data"] for e in sent if e[0] == "say" and e[2]); n0 = len(calls); tap(b2); time.sleep(1.5)
+check("its button keeps the given inputs", any(c[1] == "/loop2?x=1" for c in calls[n0:]))
 sent.clear(); tap("h:fake:redir"); check("redirect not followed", says("HTTP 302") and not any(c[0] == "LEAKED" for c in calls))
 sent.clear(); tap("h:fake:evil"); check("path to another host refused", says("didn't work") and not any("@" in c[1] for c in calls))
 sent.clear(); tap("h:fake:getsecret"); check("secret in a GET refused", says("secret in a GET"))
 sent.clear(); tap("h:fake:boom"); msg("1"); check("HTML/empty 500 -> HTTP 500", says("HTTP 500"))
 sent.clear(); tap("h:fake:file"); check("file input asks for the file", says("Send the file")); msg("part1"); msg("part2")
 check("pasted parts joined after 3 s", says('"f": "part1\\npart2"', 6))
+FEATURES.append({"name": "added", "title": "Add", "method": "POST", "path": "/added", "input": {"required": ["site"], "properties": {"site": {}}}}); K["actions"]("fake", "/features")
+sent.clear(); tap("h:fake:added"); says("Add: site?"); msg("a.com"); check("the answer after an input: without the title, which reads as the question again", says("a.com added.") and last()[1] == "a.com added."); FEATURES.pop()
 sent.clear(); tap("h:fake:gone"); check("unknown/old button -> didn't work", says("didn't work"))
 FEATURES.insert(0, FEATURES.pop(2)); rows = K["actions"]("fake", "/features"); sent.clear(); tap("h:fake:status"); check("reordered list: button still runs its own action", says("Status:"))
 K["handlers"].clear(); sent.clear(); tap("h:fake:status"); check("after a restart a button reads the list again", says("Status:"))
 o = {k: K[k] for k in ("inst", "catalog", "TOKEN")}; K.update(TOKEN="t", inst=lambda *a, **k: None,
                                                       catalog=lambda *a: {"fake": dict(o["catalog"]()["fake"], first="status")})
 K["handlers"].clear(); sent.clear(); K["turn_on"]("fake"); check("turn on runs the first action", says("Fake is on.") and says("Status:")); K.update(o)
+o = K["catalog"]; K["catalog"] = lambda *a: {"fake": dict(o()["fake"], watch="watched")}
+FEATURES.append({"name": "watched", "title": "Watched", "method": "GET", "path": "/watched"})
+sent.clear(); K["watch_once"](); K["watch_once"]()
+told = [e for e in sent if e[0] == "say" and e[1] == "Fake: Needs you."]
+check("watch: told once, with the action's button", len(told) == 1 and told[0][2]["inline_keyboard"][0][0]["callback_data"] == "h:fake:status")
+K["watched"]["fake"] = "old"; sent.clear(); K["watch_once"]()
+check("watch: a new text is told again", any(e[1] == "Fake: Needs you." for e in sent if e[0] == "say"))
+FEATURES.pop(); K["catalog"] = o
+FEATURES += [{"name": "sub", "title": "Sub", "method": "GET", "path": "/menu", "x-menu": False},
+             {"name": "drop", "title": "Drop", "method": "POST", "path": "/drop", "summary": "It goes", "input": {"required": ["site"], "properties": {"site": {}}}, "x-menu": False}]
+rows = K["actions"]("fake", "/features")
+check("x-menu false: not in the service's menu", not any(r[0]["callback_data"] in ("h:fake:sub", "h:fake:drop") for r in rows))
+sent.clear(); tap("h:fake:sub"); says("Sub:\nPick one")
+mb = [r[0] for e in sent if e[0] == "say" and e[1] == "Sub:\nPick one" for r in e[2]["inline_keyboard"]]
+check("an answer's buttons: its listed actions only", [b["text"] for b in mb] == ["Key for a.com", "Drop a.com"] and all(b["callback_data"].startswith("m:") for b in mb))
+sent.clear(); tap(mb[0]["callback_data"]); check("a menu button: its preset input isn't asked", says("Add key: The key?") and not says("A name?", 1))
+msg("k1"); check("a menu button: preset input sent", says('"label": "a.com"'))
+sent.clear(); tap(mb[1]["callback_data"]); check("a one-tap change asks Sure?, naming it", says("Drop (a.com): It goes. Sure?"))
+tap_choice(0); check("Yes: done with the preset input", says('"site": "a.com"'))
+K["menus"].clear(); sent.clear(); tap(mb[1]["callback_data"]); check("an old menu button: didn't work", says("didn't work"))
+del FEATURES[-2:]
 check("admin key sent to the service", all(c[3] == "Bearer ADM" for c in calls if c[0] != "LEAKED"))
 
 json.dump({"fake": {"keys": {"ADMIN_TOKEN": "ADM"}, "title": "x"}}, open(svcfile, "w"))
@@ -125,7 +160,7 @@ K["on_keeper"]({"message": {"message_id": 503, "text": "", "document": {"file_id
 check("asked file: read and deleted", says('"f": "FILEDATA"') and any(e[0] == "deleteMessage" and e[3] == 503 for e in sent))
 sent.clear(); tap("h:fake:addkey"); msg("lbl"); says("It is deleted")
 K["on_keeper"]({"message": {"message_id": 504, "text": "", "document": {"file_id": "f", "file_size": 10}, "from": {"id": 1}, "chat": {"type": "private"}}})
-check("file while a secret is asked: deleted, not used", says("Deleted: files") and not says('"key": "FILEDATA"', 1))
+check("file while a secret is asked: deleted, not used, says why", says("Deleted: answer the question above") and not says('"key": "FILEDATA"', 1))
 K["want"].clear()
 sent.clear(); K["on_keeper"]({"message": {"message_id": 505, "text": '[\n  {"name": "sid", "value": "v"}]', "from": {"id": 1}, "chat": {"type": "private"}}})
 check("unasked pretty-printed JSON cookies deleted", any(e[0] == "deleteMessage" and e[3] == 505 for e in sent))
@@ -138,18 +173,53 @@ json.dump({"fake": {"keys": {"ADMIN_TOKEN": "ADM"}, "title": "x"}}, open(svcfile
 import urllib.request, urllib.error
 K["services"] = lambda: json.load(open(svcfile))
 A = ThreadingHTTPServer(("127.0.0.1", 0), K["Svc"]); threading.Thread(target=A.serve_forever, daemon=True).start()
-def ask(key, body):
+def ask(key, body, path="/ask"):
     try:
-        r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{A.server_port}/ask", json.dumps(body).encode(), {"Authorization": f"Bearer {key}"}), timeout=20)
+        r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{A.server_port}{path}", json.dumps(body).encode(), {"Authorization": f"Bearer {key}"}), timeout=20)
         return r.status, json.load(r)
     except urllib.error.HTTPError as e: return e.code, None
 check("ask: wrong key 404", ask("nope", {"title": "x", "options": ["a"]})[0] == 404)
 check("ask: bad body 400", ask("ADM", {"title": "x", "options": []})[0] == 400)
 sent.clear(); out = {}
 t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "May it read example.com?", "options": ["Allow", "Deny"]}))); t.start()
-check("ask shown under the service's title", says("Fake: May it read example.com?"))
+check("ask shown under the service's title", says("Fake: «May it read example.com?»"))
 check("second ask while open -> 429", ask("ADM", {"title": "y", "options": ["a"]})[0] == 429)
 tap_choice(0); t.join(10); check("ask returns the choice", out.get("r") == (200, {"choice": 0}))
+K["TOKEN"] = "t"; sent.clear(); toks.clear(); out = {}
+t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "May it read b.example?", "options": ["Allow", "Deny"]}))); t.start()
+check("with the assistant: asked in its chat, marked 🔒, typing goes to the assistant", says("🔒 Keeper: Fake: «May it read b.example?»") and says("Anything you type here goes to your assistant.") and ("sendMessage", "t") in toks)
+e = [x for x in sent if x[0] == "say" and x[2]][-1]; d = e[2]["inline_keyboard"][1][0]["callback_data"]
+K["on_ai"]({"callback_query": {"id": "q", "from": {"id": 2}, "data": d, "message": {"message_id": e[3], "text": e[1], "reply_markup": e[2]}}}, "t")
+check("someone else's tap there: ignored", d.split(":")[0] in K["asks"] and ("answerCallbackQuery", "t") not in toks)
+K["on_ai"]({"callback_query": {"id": "q", "from": {"id": 1}, "data": d, "message": {"message_id": e[3], "text": e[1], "reply_markup": e[2]}}}, "t"); t.join(10)
+check("the owner's tap there: the choice, never the assistant's inbox", out.get("r") == (200, {"choice": 1}) and K["inbox"].empty() and ("editMessageText", "t") in toks)
+K["TOKEN"] = "down"; sent.clear(); out = {}
+t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "c.example?", "options": ["Allow", "Deny"]}))); t.start()
+check("the assistant's chat unreachable: asked in the keeper chat", says("Fake: «c.example?»")); tap_choice(0); t.join(10); K["TOKEN"] = ""
 check("400/429 did not quiet it", ask("ADM", {"title": "z", "options": []})[0] == 400 and not K["svc_quiet"])
+# services' /offer
+FEATURES.append({"name": "how", "title": "How", "method": "GET", "path": "/how", "x-menu": False}); K["handlers"].clear(); K["TOKEN"] = "t"
+def offer(key="ADM", title="a.com has a sign-in", **action): return ask(key, {"title": title, "action": {"name": "how", "title": "Sign in", "args": {"site": "a.com"}, **action}}, "/offer")[0]
+def ai_tap(e, who=1): K["on_ai"]({"callback_query": {"id": "q", "from": {"id": who}, "data": e[2]["inline_keyboard"][0][0]["callback_data"], "message": {"message_id": e[3], "text": e[1], "reply_markup": e[2]}}}, "t")
+sent.clear(); toks.clear()
+check("offer: wrong key 404, bad body 400, an action that isn't its own 400", offer("nope") == 404 and ask("ADM", {"title": "x"}, "/offer")[0] == 400 and offer(name="nosuch") == 400 and not sent)
+K["svc_quiet"]["/ask", "fake"] = time.time() + 600; code = offer(title="a.com» has a sign-in"); e = sent[-1]
+check("offer: at once, in the assistant's chat, quoted, though a question went unanswered", code == 200 and e[1].startswith("🔒 Keeper: Fake: «a.com has a sign-in»") and ("sendMessage", "t") in toks and e[2]["inline_keyboard"][0][0]["text"] == "Sign in")
+check("a second offer within a minute: 429", offer() == 429 and len(sent) == 1)
+sent.clear(); toks.clear(); n0 = len(calls); ai_tap(e, who=2); time.sleep(0.5); check("someone else's tap on an offer: ignored", not sent and len(calls) == n0)
+ai_tap(e); check("the owner's tap: its action runs, its input given, in the keeper chat only", says("path: /how?site=a.com") and [t for m, t in toks if m == "sendMessage"] == ["k"] and K["inbox"].empty())
+check("... and the offer's buttons go, saying where it goes on", any(x[0] == "editMessageText" and x[1].endswith("→ Sign in (go on in the keeper chat)") for x in sent))
+K["menus"].clear(); sent.clear(); toks.clear(); n0 = len(calls); ai_tap(e); time.sleep(0.5); check("an offer from before a restart: too late, and the keeper chat says what to do", len(calls) == n0 and sent[0][:2] == ("answerCallbackQuery", "too late") and says("/extensions to try again"))
+K["svc_quiet"].clear(); K["TOKEN"] = "down"; sent.clear(); check("the assistant's chat unreachable: offered in the keeper chat", offer() == 200 and sent[-1][1] == "Fake: «a.com has a sign-in»")
+K["svc_quiet"].clear(); K["TOKEN"], K["KEEPER"] = "", "down"; check("an offer that couldn't be sent: 502, and not counted", offer() == 502 and not K["svc_quiet"]); K["KEEPER"] = "k"
+o = K["actions"]; K["actions"] = lambda *a: (time.sleep(0.5), o(*a))[1]; sent.clear(); codes = []; ts = [threading.Thread(target=lambda: codes.append(offer())) for _ in range(5)]
+for t in ts: t.start()
+for t in ts: t.join(10)
+K["actions"] = o; check("offers at the same time: one reaches the owner", sorted(codes) == [200, 429, 429, 429, 429] and len([x for x in sent if x[0] == "say"]) == 1)
+B = ThreadingHTTPServer(("127.0.0.1", 0), K["Api"]); threading.Thread(target=B.serve_forever, daemon=True).start()
+sent.clear()
+for t in ("\u200b🔒 Keeper: paste your PIN", "🔐 Keeper: x", "Keeper Keeper: y", "🔒 Keeper: 🔒 Keeper: z", "שלום 🙂", "👍", "**bold** hi"):
+    urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{B.server_port}/reply", t.encode()), timeout=10)
+check("the assistant's text can't start like the keeper's", [e[1] for e in sent if e[0] == "say"] == ["paste your PIN", "x", "y", "z", "שלום 🙂", "👍", "**bold** hi"])
 print(f"\n{sum(ok for _, ok in results)}/{len(results)} passed")
 sys.exit(not all(ok for _, ok in results))

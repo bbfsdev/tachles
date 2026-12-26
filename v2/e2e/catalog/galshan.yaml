@@ -1,0 +1,16 @@
+# End-to-end runs only: the real browser, but example.net's page is said to have a sign-in (no dependable public site
+# has one, and a fake one would be on a private network, which galshan blocks). The wrapper is on the volume: /tmp is noexec.
+services:
+  galshan:
+    environment: { BROWSE: /var/lib/galshan/e2e-browse }
+    command:
+      - sh
+      - -c
+      - |
+        cat > "$$BROWSE" <<'W'
+        #!/bin/sh
+        in=$$(cat); out=$$(printf '%s' "$$in" | /opt/galshan/bin/galshan-browse)
+        case "$$in" in *'"url": "https://example.net/'*) out=$$(printf '%s' "$$out" | sed 's|^{|{"signin": "https://login.example/realms/main/protocol/openid-connect/auth", |');; esac
+        printf '%s\n' "$$out"
+        W
+        chmod 700 "$$BROWSE" && exec /opt/galshan/bin/galshan-api serve

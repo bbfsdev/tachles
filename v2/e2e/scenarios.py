@@ -53,7 +53,9 @@ def wait(pred, what, timeout=60, since=None):
 
 
 def to_owner(c):
-    return c["token"] == KT and c["method"] in ("sendMessage", "editMessageText") and c["params"].get("chat_id") in (OWNER, str(OWNER))
+    """The keeper to the owner: in its own chat, or its 🔒 questions in the assistant's chat."""
+    return (c["token"] == KT or c["token"] == AT and c["params"].get("text", "").startswith("🔒 Keeper: ")) \
+        and c["method"] in ("sendMessage", "editMessageText") and c["params"].get("chat_id") in (OWNER, str(OWNER))
 
 
 def said(pattern, timeout=60):
@@ -77,15 +79,15 @@ def buttons(m):
 def tap(m, label):
     for b in buttons(m):
         if re.search(label, b["text"]) and "callback_data" in b:
-            return ctl("tap", message_id=m["message_id"], data=b["callback_data"])
+            return ctl("tap", token=m.get("token", KT), message_id=m["message_id"], data=b["callback_data"])  # in the chat it was sent to
     raise AssertionError(f"no button /{label}/ in {[b['text'] for b in buttons(m)]}")
 
 
 def fill(title, answers, timeout=60):
     """Answer the questions an action asks, by what each asks; -> the action's answer text."""
     while True:
-        t = said(rf"^{re.escape(title)}:", timeout)["params"]["text"]
-        if t.startswith(title + ":\n"):
+        t = wait(lambda c: to_owner(c) and c["method"] == "sendMessage", f"question or answer of {title}", timeout)["params"]["text"]
+        if not t.startswith(title + ": "):
             return t
         pat = next((p for p in answers if re.search(p, t, re.I)), None)
         assert pat, f"unexpected question: {t}"
@@ -123,6 +125,39 @@ def menu(title="Web Browsing"):
     return said(rf"^{re.escape(title)}(:|$)")
 
 
+def site_menu(h):
+    """Websites -> the website's own menu (its sign-ins, accounts, Remove)."""
+    tap(menu(), "^Websites$")
+    tap(said("^Websites:"), rf"^{re.escape(h)} ")
+    return said(rf"^Website:\n{re.escape(h)}:")
+
+
+def account_menu(h, n):
+    tap(site_menu(h), rf"^🔑 {re.escape(n)}$")
+    return said(rf"^Account:\nAccount {re.escape(n)} on")
+
+
+def cookies_from(menu_msg, button, title, where, then=None):
+    """A sign-in button: where to copy the cookies from; the file is asked right away (then: a button there that asks it)."""
+    tap(menu_msg, button)
+    m = said(rf"^{re.escape(title)}:\nIn Chrome, open {re.escape(where)} ")
+    if then:  # after the first file question, so the file answers the second
+        said("cookie extension exported")
+        tap(m, then)
+
+
+def listed(h):
+    """Whether Websites shows h, on any page."""
+    tap(menu(), "^Websites$")
+    m = said("^Websites:")
+    while not any(b["text"].startswith(h + " ") for b in buttons(m)):
+        if not any(b["text"] == "More ›" for b in buttons(m)):
+            return False
+        tap(m, "^More ›$")
+        m = said("^More websites:")
+    return True
+
+
 def current(m):
     """A message's buttons as they are now (a tick list edits them in place)."""
     edits = [c for c in calls(0) if c["method"] == "editMessageReplyMarkup" and c["params"].get("message_id") == m["message_id"]]
@@ -145,6 +180,18 @@ def link_whatsapp(name, title, phone):
     tap(menu(title), "^Status$")
     digits = re.sub(r"\D", "", phone)
     said(f"^Status:\nLinked to \\+{digits}. Your assistant reads all chats", timeout=120)
+
+
+def unlinked_in_app():
+    """Removed in the WhatsApp app: the owner is told within minutes, with Link; linking again keeps the chosen chats."""
+    assert waha("whatsapp", "/ctl/unlink", {})["ok"], "the gateway didn't take the webhook"
+    tap(said("^WhatsApp: Not linked yet", timeout=240), "^Link with phone$")
+    said("^Link with phone: Your WhatsApp number with the country code")
+    send("+972 50 000 0001")
+    said("Enter: E2ECODE1\nThen tap Status", timeout=300)
+    assert waha("whatsapp", "/ctl/link", {})["ok"], "the gateway didn't take the webhook"
+    tap(menu("WhatsApp"), "^Status$")
+    said(r"^Status:\nLinked to \+972500000001\. Your assistant reads 1 chat\.", timeout=120)
 
 
 # ---- the scenarios -----------------------------------------------------------------------------------------------
@@ -194,47 +241,47 @@ def web_browsing_on():
 
 def owner_buttons():
     names = [b["text"] for b in buttons(menu())]
-    for want in ("Status", "Websites", "Add website", "Sign in with a password", "Sign in with cookies", "Turn off"):
+    for want in ("Status", "Websites", "Add website", "Turn off"):
         assert want in names, f"{want} missing in {names}"
+    assert "Sign in with cookies" not in names, f"a website's own action in the top menu: {names}"
 
 
 def add_website():
     m = menu()
     tap(m, "^Add website$")
     assert "example.com is allowed" in fill("Add website", {"Which website": "example.com"})
-    tap(m, "^Websites$")
-    said("✓ example.com")
+    m = site_menu("example.com")
+    assert [b["text"] for b in buttons(m)] == ["Sign in with cookies", "Sign in with a password", "Remove website", "‹ Websites"], buttons(m)
 
 
 def cookies_as_file():
-    tap(menu(), "^Sign in with cookies$")
-    t = fill("Sign in with cookies", {"Which website": "example.com", "short name": "demo", "cookies": ("file", COOKIES)})
-    assert "Account demo saved" in t, t
-    assert mcp("accounts", {}) == {"accounts": {"demo": ["example.com"]}}
+    cookies_from(site_menu("example.com"), "^Sign in with cookies$", "Sign in with cookies", "https://example.com/")
+    t = fill("Sign in with cookies", {"cookies": ("file", COOKIES)})  # no name asked: the site's
+    assert "Account example saved" in t, t
+    assert mcp("accounts", {}) == {"accounts": {"example": ["example.com"]}}
 
 
 def cookies_pasted():
-    tap(menu(), "^Add cookies$")
-    tap(said("Add cookies: Which account"), "^demo$")  # an account is a choice: buttons
+    cookies_from(account_menu("example.com", "example"), "^Add cookies$", "Add cookies", "https://example.com/")  # the account is given: not asked
     mid = send(COOKIES.replace("sid", "sid2"))
     deleted(mid)
-    said("Add cookies:\nAccount demo now has cookies")
+    said("^Account example now has cookies")
 
 
 def two_accounts_one_site():
-    tap(menu(), "^Sign in with cookies$")
-    assert "Account demo2 saved" in fill("Sign in with cookies", {"Which website": "example.com", "short name": "demo2", "cookies": ("file", COOKIES)})
-    assert mcp("accounts", {})["accounts"] == {"demo": ["example.com"], "demo2": ["example.com"]}
+    cookies_from(site_menu("example.com"), "^Sign in with cookies$", "Sign in with cookies", "https://example.com/", then="^As another account$")
+    assert "Account example-2 saved" in fill("Sign in with cookies", {"cookies": ("file", COOKIES)})
+    assert mcp("accounts", {})["accounts"] == {"example": ["example.com"], "example-2": ["example.com"]}
     o = mcp("browse", {"url": "https://example.com/"})
     assert "several accounts fit" in o.get("error", ""), o
-    for n in ("demo", "demo2"):
+    for n in ("example", "example-2"):
         o = mcp("browse", {"url": "https://example.com/", "account": n})
         assert o.get("status") == 200, f"{n}: {o.get('error')}"
-    o = mcp("browse", {"url": "https://www.iana.org/", "account": "demo"})
+    o = mcp("browse", {"url": "https://www.iana.org/", "account": "example"})
     assert "only for example.com" in o.get("error", ""), o
-    tap(menu(), "^Remove account$")
-    tap(said("Remove account: Which account"), "^demo2$")
-    said("Remove account:\nAccount demo2 removed")
+    tap(account_menu("example.com", "example-2"), "^Remove$")
+    tap(said(r"^Remove account \(example-2\): .*Sure\?"), "^Yes$")
+    said("Remove account:\nAccount example-2 removed")
 
 
 def unasked_cookies_deleted():
@@ -248,11 +295,37 @@ def read_allowed_site():
     assert o.get("status") == 200 and "Example Domain" in (o.get("title") or ""), o.get("error") or o.get("title")
 
 
+def sign_in_offered():
+    """Read as a stranger, a site with a sign-in (e2e/catalog/galshan.yaml): offered in the assistant's chat, done in the keeper's."""
+    tap(menu(), "^Add website$")
+    fill("Add website", {"Which website": "example.net"})
+    assert mcp("browse", {"url": "https://example.net/"}).get("status") == 200
+    m = said("^🔒 Keeper: Web Browsing: «example.net has a sign-in", timeout=20)
+    assert m["token"] == AT, "not offered in the assistant's chat"
+    assert mcp("browse", {"url": "https://example.net/"}).get("status") == 200
+    time.sleep(2)
+    assert len([c for c in calls(start) if c["method"] == "sendMessage" and "example.net has a sign-in" in c["params"].get("text", "")]) == 1, "offered twice"
+    n = len(calls(0))
+    tap(m, "^Sign in$")
+    keeper = lambda text, what, **k: wait(lambda c: c["token"] == KT and text in c["params"].get("text", ""), what, since=n, **k)
+    wait(lambda c: c["token"] == AT and c["params"].get("text", "").endswith("→ Sign in (go on in the keeper chat)"), "the tap shown", since=n)
+    keeper("open https://login.example/realms/main/account ", "where to copy the cookies from")
+    keeper("cookie extension exported", "file question")
+    deleted(ctl("document", name="cookies.txt", content=COOKIES.replace("example.com", "example.net")))
+    keeper("Account example-2 saved for example.net", "saved account", timeout=120)
+    assert "Sign in with a password" not in [b["text"] for b in buttons(site_menu("example.net"))], "a password offered though it signs in elsewhere"
+    assert not [c for c in calls(n) if c["token"] == AT and c["method"] == "sendMessage"], "a sign-in step in the assistant's chat"
+    tap(site_menu("example.net"), "^Remove website$")
+    tap(said(r"^Remove website \(example.net\): .*Sure\?"), "^Yes$")
+    said("Remove website:\nexample.net isn't allowed any more")
+
 def ask_for_new_site(choice, expect_ok):
     out = {}
     t = threading.Thread(target=lambda: out.update(r=mcp("browse", {"url": "https://www.iana.org/"})))
     t.start()
-    tap(said("Your assistant wants to read iana.org", timeout=90), choice)
+    q = said("Your assistant wants to read iana.org", timeout=90)
+    assert q["token"] == AT and q["params"]["text"].startswith("🔒 Keeper: Web Browsing: "), "not asked in the assistant's chat"
+    tap(q, choice)
     t.join(200)
     r = out.get("r", {})
     assert r.get("status") == 200 if expect_ok else "didn't allow" in r.get("error", ""), r.get("error") or r.get("status")
@@ -271,7 +344,7 @@ def off_and_on_keeps_accounts():
     send("/extensions")
     tap(said("Tap to turn on"), "Web Browsing")
     said("Web Browsing is on", timeout=600)
-    assert "demo" in mcp("accounts", {})["accounts"]
+    assert "example" in mcp("accounts", {})["accounts"]
 
 
 def whatsapp_on_and_linked():
@@ -298,7 +371,7 @@ def choose_chats():
     tap(current(lst), "Family|222")
     time.sleep(1)
     tap(current(lst), r"^Only the ticked \(1\)$")
-    said("^Choose chats:\nYour assistant may read 1 chat\\.")
+    said("^Your assistant may read 1 chat\\.")
     t = mcp_text("whatsapp", "list_chats", {})
     assert "111@c.us" in t and "333@c.us" not in t and "222@g.us" not in t, t[:300]
     assert json.loads(mcp_text("whatsapp", "get_messages", {"chat_id": "333@c.us"})).get("messages") == [], "an unticked chat's messages"
@@ -345,7 +418,7 @@ def two_questions_at_once():
     a = later(mcp, "browse", {"url": "https://www.ietf.org/"})
     q = said("wants to read ietf.org", timeout=90)
     t0 = time.time()
-    assert "demo" in mcp("accounts", {})["accounts"] and time.time() - t0 < 5, "another call waited for the open question"
+    assert "example" in mcp("accounts", {})["accounts"] and time.time() - t0 < 5, "another call waited for the open question"
     b = later(mcp, "browse", {"url": "https://www.w3.org/"})(30)
     assert "busy asking" in b.get("r", {}).get("error", ""), b
     tap(q, "^Just once$")
@@ -367,14 +440,13 @@ def service_restarts_while_asking():
     tap(q, "^Allow this site$")  # a tap on the question nobody waits for any more
     send("/extensions")
     said("Tap to turn on")
-    assert "demo" in mcp("accounts", {})["accounts"]
-    tap(menu(), "^Websites$")
-    assert "mozilla.org" not in said("^Websites:")["params"]["text"], "an answer to a dead question was saved"
+    assert "example" in mcp("accounts", {})["accounts"]
+    assert not listed("mozilla.org"), "an answer to a dead question was saved"
 
 
 def keeper_restarts():
-    r = later(mcp, "browse", {"url": "https://www.python.org/"})
-    said("wants to read python.org", timeout=90)
+    r = later(mcp, "browse", {"url": "https://example.org/"})
+    said("wants to read example.org", timeout=90)
     keys = json.dumps(record(), sort_keys=True)
     restart_keeper()
     out = r(120).get("r", {})
@@ -382,10 +454,10 @@ def keeper_restarts():
     send("/extensions")
     said("Tap to turn on", timeout=30)  # still paired: no new pairing
     assert json.dumps(record(), sort_keys=True) == keys, "the keeper's record changed"
-    assert "demo" in mcp("accounts", {})["accounts"]
-    r = later(mcp, "browse", {"url": "https://www.python.org/"})
-    tap(said("wants to read python.org", timeout=90), "^Just once$")  # not held as denied: the owner never said no
-    assert r().get("r", {}).get("status") == 200
+    assert "example" in mcp("accounts", {})["accounts"]
+    r = later(mcp, "browse", {"url": "https://example.org/"})
+    tap(said("wants to read example.org", timeout=90), "^Just once$")  # not held as denied: the owner never said no
+    assert (out := r()).get("r", {}).get("status") == 200, f"after Just once: {out}"
 
 
 def restart_keeper():
@@ -408,16 +480,17 @@ def old_buttons_after_restart():
     wait(lambda c: c["method"] == "answerCallbackQuery" and c["params"].get("text") == "too late", "too late for the old Allow")
     tap(m, "^Status$")  # a service's own buttons still work
     said("^Status:", timeout=60)
-    tap(menu(), "^Websites$")
-    assert "rust-lang.org" not in said("^Websites:")["params"]["text"], "an old Allow was saved"
+    assert not listed("rust-lang.org"), "an old Allow was saved"
 
 
 def password_sign_in():
     """A real login form (a public practice site): the account reads the members' page; a wrong password doesn't."""
     page = "https://the-internet.herokuapp.com/"
     for name, pw in (("tester", PASSWORD), ("wrongpw", "not-the-password1")):
-        tap(menu(), "^Sign in with a password$")
-        t = fill("Sign in with a password", {"Which website": "the-internet.herokuapp.com", "short name": name,
+        tap(menu(), "^Add website$")
+        fill("Add website", {"Which website": "the-internet.herokuapp.com"})
+        tap(site_menu("the-internet.herokuapp.com"), "^Sign in with a password$")
+        t = fill("Sign in with a password", {"short name": name,
                                              "login page": page + "login", ": The username": "tomsmith", ": The password": pw})
         assert f"Account {name} saved" in t, t
         for _ in range(2):  # a public site: one more try if it didn't answer
@@ -474,7 +547,7 @@ def junk_from_a_service():
     assert ask({"title": "t", "options": []}) == "400"
     assert ask({"title": "t"}) == "400"
     big = later(ask, {"title": "x" * 5000, "options": [f"o{i}" for i in range(50)]})
-    q = said("Web Browsing: x+", timeout=30)
+    q = said("Web Browsing: «x+", timeout=30)  # the asker's words, quoted
     assert len(buttons(q)) <= 6 and len(q["params"]["text"]) < 700, (len(buttons(q)), len(q["params"]["text"]))
     assert ask({"title": "again", "options": ["a"]}) == "429", "a second open question was let through"
     tap(q, "^o0$")
@@ -482,12 +555,8 @@ def junk_from_a_service():
 
 
 def oversized_file():
-    tap(menu(), "^Sign in with cookies$")
-    said("Which website")
-    send("example.com")
-    said("short name")
-    send("big")
-    said("Send the file")
+    cookies_from(site_menu("example.com"), "^Sign in with cookies$", "Sign in with cookies", "https://example.com/")
+    said("cookie extension exported")  # the file is asked first
     deleted(mid := ctl("document", name="cookies.txt", content="x" * 300000))
     said("That file is too big")
     send("/extensions")  # a command ends the wait
@@ -564,12 +633,13 @@ STEPS = [
     ("Web Browsing turned on: built, started, keeper keeps its keys only", web_browsing_on),
     ("galshan's own buttons in its menu", owner_buttons),
     ("Add website, then Websites lists it", add_website),
-    ("Sign in with cookies sent as a file: deleted, account listed", cookies_as_file),
+    ("Sign in sent as a file: deleted, account listed", cookies_as_file),
     ("Add cookies pasted as text: deleted, added", cookies_pasted),
-    ("two accounts on one site: must name one; each works; refused off its site; remove one", two_accounts_one_site),
+    ("two accounts on one site: As another account; each works; refused off its site; remove one", two_accounts_one_site),
     ("Sign in with a password on a real login form: it reads as you; a wrong password doesn't", password_sign_in),
     ("cookies nobody asked for: deleted", unasked_cookies_deleted),
     ("the AI reads an allowed site with no question", read_allowed_site),
+    ("a site with a sign-in read as a stranger: Sign in offered in the AI chat, once; its steps and the file in the keeper's", sign_in_offered),
     ("a new site asks the owner: Just once -> read", lambda: ask_for_new_site("^Just once$", True)),
     ("a new site asks the owner: Deny -> refused", lambda: ask_for_new_site("^Deny$", False)),
     ("a denied site is refused without asking again", denied_site_not_asked_again),
@@ -578,6 +648,7 @@ STEPS = [
     ("WhatsApp messages reach the assistant, all chats", whatsapp_messages_read),
     ("Choose chats: the assistant reads only the ticked one", choose_chats),
     ("a second WhatsApp (work): own keys, own chats, no crossing", second_whatsapp),
+    ("WhatsApp removed in the app: the owner is told, with Link; linked again, chats kept", unlinked_in_app),
     ("two questions at once: one reaches the owner, the other is told busy; other calls don't wait", two_questions_at_once),
     ("galshan restarts while asking: the cut call fails once, a late tap saves nothing", service_restarts_while_asking),
     ("the keeper restarts: still paired, record kept, an unanswered question isn't a no", keeper_restarts),

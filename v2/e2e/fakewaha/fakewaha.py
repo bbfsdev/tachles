@@ -96,8 +96,12 @@ class H(BaseHTTPRequestHandler):
                 if S["status"] != "SCAN_QR_CODE" or not S["phone"]:
                     return self.reply(409, {"error": f"not waiting for a code ({S['status']})"})
                 S.update(status="WORKING", linked=True)
+            if self.path == "/ctl/unlink":  # removed in the WhatsApp app: as the real one, FAILED; a restart then waits for a code
+                S.update(status="FAILED", linked=False)
         if self.path == "/ctl/link":
             return self.reply(200, {"ok": hook("session.status", {"status": "WORKING"})})
+        if self.path == "/ctl/unlink":
+            return self.reply(200, {"ok": hook("session.status", {"status": "FAILED"})})
         if self.path == "/ctl/message":  # someone wrote in a chat: {chat, body, name}
             chat, n = a["chat"], next(ids)
             S["names"][chat] = a.get("name")

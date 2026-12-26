@@ -18,6 +18,7 @@ in the keeper, the installer or the bot changes for it.
 | `features` | The path of its owner-action list, e.g. `/features` |
 | `first` | The name of an owner action to run right after it is turned on, e.g. `status` (which can lead on to linking it) |
 | `copies` | `true`: the owner may add more of it (one container set each, see Accounts) |
+| `watch` | The name of an owner action (a GET) the keeper runs every 10 minutes; when its answer offers an action, the owner is told once, with its button (e.g. `status`: WhatsApp was unlinked) |
 | `with_assistant` | `true`: turned on together with the assistant, the first time |
 
 `compose.yaml`: one compose project, `name: ${PROJECT:-tachles-v2}-<name>`. Build from `${SRC}` or use pinned images. Join the
@@ -41,6 +42,11 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   (so secret and file inputs only on those; an empty tick list sends no value in a GET).
   The answer is JSON; the keeper shows it as text (a list one line each, an object `key: value · ...`). An action that
   changes something and takes no input asks the owner "Sure?" first.
+  An action with `"x-menu": false` isn't in the menu; it is reached through an answer's buttons: `{"next": {"text": "...",
+  "actions": [{"name": "website", "title": "a.com ✓", "args": {"site": "a.com"}}]}}` gives a button per listed action,
+  its `args` already given (not asked again). That's how a service nests menus (Websites → a website → an account). A change still asks "Sure?"
+  when nothing is left to ask. The keeper doesn't check `args` against the action's inputs: the service checks them. Such
+  buttons stop working when the keeper restarts (the owner opens the menu again).
 - **Input types** (in each property; the keeper asks for each required input in the chat):
   - a plain string: asked as text. Its `description` is the question.
   - `"x-secret": true`: deleted from the chat right away and never written to the transcript (passwords, keys).
@@ -50,9 +56,15 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
     is the ticked ids, or `"*"` for "all, new ones too".
 - **What next:** an answer `{"next": {"text": "...", "action": {...}}}` shows the text instead, then runs that action
   if it asks the owner for input, e.g. "open this address and sign in", then a secret input for the code it gives (OAuth sign-ins).
+  Its `"args"` are inputs already known: not asked again (e.g. the website, so only the file is asked).
+  After an input the text is shown without the action's title, so it must make sense on its own ("Account work saved", not "Saved").
 - **Asking the owner: `POST http://tachles_keeper:8082/ask`** with its own `ADMIN_TOKEN`, `{"title", "options": [...]}`
   → `{"choice": <index>}`, or `{"choice": null}` after two minutes (= no); 429 while its last question is still open, and for 10 minutes after one got no answer. For approvals such as "may the assistant read this new
   site?"; every question comes to the owner in one place, under the service's title.
+- **Offering an action: `POST http://tachles_keeper:8082/offer`** with its own `ADMIN_TOKEN`, `{"title", "action": {"name",
+  "title", "args"}}` (one of its listed actions, as in an answer's buttons) → 200 without waiting for the owner (the keeper reads the action list meanwhile, so the service must be able to answer).
+  The offer shows in the assistant's chat; a tap runs the action in the keeper chat, so what it asks (a file, a
+  password) never goes through the assistant's. 429 within a minute of the last one, 400 not one of its actions, 502 not sent. E.g. "this site has a sign-in".
 
 ## Accounts and other credentials
 
