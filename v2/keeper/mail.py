@@ -40,7 +40,7 @@ class Mailbox:
         if "topic" not in {c["name"] for c in self.rows("SELECT name FROM pragma_table_info('addresses')")}:
             self.run("ALTER TABLE addresses ADD COLUMN topic INTEGER")  # the owner's Telegram topic for it: they talk to it directly
         self.tell = lambda address, text: None  # the keeper's word in that topic
-        self.on_show = lambda address, text, file: None  # a session shows the owner something
+        self.on_show = lambda text, file, topic: None  # a session shows the owner something
         self.on_hold = on_hold  # a conversation reached its limit: ask the owner about this message
         self.asked = set()  # conversations the owner was asked about
         if not self.row("SELECT 1 FROM addresses WHERE address = 'main'"):
@@ -100,7 +100,7 @@ class Mailbox:
         with self.together():
             self.time(f"owner {address}" if address else "owner", time.time())
             self.asked = {p for p in self.asked if address and address not in p.split("|")}
-            self.restatus("new", "owner", "status = 'held' AND (? IS NULL OR ? IN (sender, recipient))", address, address)
+            self.restatus("new", "owner", "status = 'held' AND ifnull(?, sender) IN (sender, recipient)", address)
 
     def since(self, *addresses):
         """When the owner last wrote, to the main chat or to one of these."""
@@ -116,9 +116,9 @@ class Mailbox:
                 self.owner_spoke(address)
 
     def said(self, address):
-        """The next of them, or ""."""
+        """The next of them, or ""; after a cut-off turn, news() first tells what isn't finished."""
         with self.together():
-            m = self.row("SELECT * FROM mail WHERE recipient = ? AND kind = 'said' AND status = 'new' ORDER BY id", address)
+            m = not self.at(address)["cuts"] and self.row("SELECT * FROM mail WHERE recipient = ? AND kind = 'said' AND status = 'new' ORDER BY id", address)
             if m:
                 self.status(m["id"], "taken", address)
         return m["text"] if m else ""
@@ -132,6 +132,9 @@ class Mailbox:
 
     def set_topic(self, address, topic):
         self.run("UPDATE addresses SET topic = ? WHERE address = ?", topic, address)
+
+    def topic_gone(self, topic):
+        self.run("UPDATE addresses SET topic = NULL WHERE topic = ?", topic)
 
     def waiting(self, running, failed=()):
         """Sessions to start: main always, another one when it has new mail, or once more when it failed. failed: those whose
@@ -148,8 +151,8 @@ class Mailbox:
 
     def give_up(self, a):
         """It failed twice in a row: it waits for a new message, and its parent is told."""
+        self.restatus("unread", "keeper", "recipient = ? AND (status = 'new' OR status = 'read' AND kind IN ('question', 'task') OR status = 'taken' AND kind = 'said')", a["address"])  # told again, but only when something new comes
         self.turn(a["address"], False)
-        self.restatus("unread", "keeper", "recipient = ? AND (status = 'new' OR status = 'read' AND kind IN ('question', 'task'))", a["address"])  # told again, but only when something new comes
         i = self.run("INSERT INTO messages (sender, recipient, pair, kind, text, time) VALUES ('keeper', ?, 'keeper', 'note', ?, ?)", a["parent"],
                      f"{a['address']} failed twice in a row (an error, or no end after 15 minutes) and stopped. Its messages stay open. A new message makes it try again.", time.time()).lastrowid
         self.status(i, "new", "keeper")
@@ -265,7 +268,7 @@ class Mailbox:
             else:
                 ms = self.rows(f"SELECT * FROM mail WHERE id = ? AND {THEIRS}", which, me, me)
             for m in ms:
-                if m["status"] in ("new", "unread") and m["recipient"] == me:
+                if m["status"] in ("new", "unread") and m["recipient"] == me and m["kind"] != "said":
                     self.status(m["id"], "read", me)
         return [{"id": m["id"], "from": m["sender"], "to": m["recipient"], "kind": m["kind"], "text": m["text"], "status": m["status"],
                  "sent": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(m["time"])), **{k: m[k] for k in ("re", "file") if m[k]}} for m in ms]
@@ -273,9 +276,11 @@ class Mailbox:
     def mark(self, me, id, status):
         if status not in ("taken", "declined", "done"):
             raise Refused("status: taken, declined or done")
-        if not self.row(f"SELECT 1 FROM mail WHERE id = ? AND recipient = ? AND {THEIRS}", id, me, me, me):
+        m = self.row(f"SELECT kind FROM mail WHERE id = ? AND recipient = ? AND {THEIRS}", id, me, me, me)
+        if not m:
             raise Refused(f"no message #{id} to you")
-        self.status(id, status, me)
+        if m["kind"] != "said":  # the owner's words are done when their turn ends
+            self.status(id, status, me)
         return "ok"
 
     def who(self, me):
@@ -313,24 +318,28 @@ class Mailbox:
             if still := self.rows("SELECT address FROM addresses WHERE parent = ? AND closed IS NULL", address):
                 raise Refused("still open under it: " + ", ".join(a["address"] for a in still))
             self.turn(address, False)
-            self.run("UPDATE addresses SET closed = ? WHERE address = ? AND closed IS NULL", time.time(), address)
-        self.tell(address, f"Closed by {me}. The main chat can open it again; /away removes this topic.")
+            now = self.run("UPDATE addresses SET closed = ? WHERE address = ? AND closed IS NULL", time.time(), address).rowcount
+        if now:
+            self.tell(address, f"Closed by {me}. The main chat can open it again; /away removes this topic.")
         return "closed"
 
     def show(self, me, text="", file=None):
         """To the owner, in its topic (main: in the main chat)."""
         with self.together():
-            if me != "main" and not self.at(me)["topic"]:
+            topic = self.at(me)["topic"]
+            if me != "main" and not topic:
                 raise Refused("the owner has no topic open for you: send it to your parent")
             if self.row("SELECT count(*) AS n FROM messages WHERE sender = ? AND kind = 'shown' AND time > ?", me, self.since(me))["n"] >= SHOWS:
                 raise Refused(f"{SHOWS} shown since the owner last wrote: that's enough")
             f = file is not None and self.take_file(me, file)
             if not f and (file is not None or not str(text).strip()):
                 raise Refused("a text, or a file's number from: mailfile put <path>")
+            if f and len(str(text)) > 900:  # Telegram's captions end at 1024
+                raise Refused("with a file: a text of up to 900 characters")
             i = self.run("INSERT INTO messages (sender, recipient, pair, kind, text, file, time) VALUES (?, 'owner', 'owner', 'shown', ?, ?, ?)", me, str(text)[:4000], file, time.time()).lastrowid
             self.status(i, "done", me)
         try:
-            self.on_show(me, str(text), f)
+            self.on_show(str(text), f, topic)
         except Exception as e:  # Telegram's answer
             raise Refused(f"it couldn't be sent: {type(e).__name__}")
         return "shown"

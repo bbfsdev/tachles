@@ -1,5 +1,6 @@
 """Offline test of keeper.py's owner actions and the services' /ask: the real keeper code, a fake Telegram and a fake
 service, with the owner's taps and messages simulated. Run: python3 keeper/test_keeper.py (no Docker, no network)."""
+import io
 import json, os, sys, tempfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -298,6 +299,19 @@ owner("who are you", 999); check("a topic of no task: said so there", wait(lambd
 topics.clear(); owner("/tasks"); check("/tasks: an open one is a link", wait(lambda: any(p.get("reply_markup", {}).get("inline_keyboard", [[{}]])[0][0].get("url") == "https://t.me/bot/501" for _, p in topics)))
 K["TG"] = f"http://127.0.0.1:{T.server_port}"; codes.clear(); hits.clear(); MAIL.show("main/a", "the \"list\"", MAIL.put_file("main/a", 'a"b.txt', b"x")); check("a file for the owner", hits == ["/bott/sendDocument"])
 owner("/away", 501); check("/away: the topic goes, the task stays", wait(lambda: MAIL.at("main/a")["topic"] is None) and ("deleteForumTopic", {"chat_id": "1", "message_thread_id": 501}) in topics and not MAIL.at("main/a")["closed"])
+owner("/away"); check("/away outside a topic: said so, not a message for the assistant", wait(lambda: any("/away is for a task" in p.get("text", "") for _, p in topics)) and K["inbox"].empty())
+def gone(code, body):
+    def f(*a, **k): raise urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(body))
+    return f
+MAIL.set_topic("main/a", 501); K["tg"] = gone(400, b"")
+K["away"](501); check("/away on a topic already gone frees the task", MAIL.at("main/a")["topic"] is None)
+MAIL.set_topic("main/a", 501); K["tg"], o = real_tg, urllib.request.urlopen; urllib.request.urlopen = gone(400, b"Bad Request: message thread not found")
+try: K["write"]("x", message_thread_id=501)
+except urllib.error.HTTPError: pass
+urllib.request.urlopen = o; check("a topic deleted some other way: the task can get a new one", MAIL.at("main/a")["topic"] is None)
+MAIL.set_topic("main/a", 501); topics.clear()
+K["tg"] = lambda m, *a, **p: (MAIL.topic_gone(501), tg2(m, *a, **p))[1]
+MAIL.hear("main/a", "tell me all"); MAIL.said("main/a"); api("/reply", b"y" * 3000, me="main/a"); check("the topic goes away in the middle of an answer: none of it in the main chat", len(topics) == 2 and all(p.get("message_thread_id") == 501 for _, p in topics))
 K["tg"] = tg; MAIL.owner_spoke()
 for _ in range(3): MAIL.send("main", "main/a", "note", "before")
 MAIL.turn("main/a", True)

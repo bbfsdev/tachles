@@ -8,6 +8,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 lock = threading.Condition()
+gone = set()  # deleted topics
 updates, sent, files, shown, ids = {}, [], {}, {}, itertools.count(1000)  # token -> pending updates; the bots' calls; file_id -> bytes; message_id -> it as shown
 
 
@@ -57,6 +58,10 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True, "result": {"id": 1, "is_bot": True, "username": token.split(":")[0] + "_bot"}})
         if method == "getFile":
             return self.reply(200, {"ok": True, "result": {"file_id": a["file_id"], "file_path": f"documents/{a['file_id']}"}})
+        if a.get("message_thread_id") in gone:
+            return self.reply(400, {"ok": False, "description": "Bad Request: message thread not found"})
+        if method == "deleteForumTopic":
+            gone.add(a["message_thread_id"])
         mid = next(ids) if method in ("sendMessage", "createForumTopic") else a.get("message_id")
         with lock:
             sent.append({"n": len(sent), "token": token, "method": method, "params": a, "message_id": mid})

@@ -1,4 +1,5 @@
 """Keeper: no AI, holds the keys. Runs both Telegram bots (AI chat; keeper: pairing, catalog, Allow/Deny), the bot's inbox and its egress proxy."""
+import functools
 import hashlib
 import json
 import os
@@ -63,6 +64,8 @@ def tg(method, token=None, **params):
             with urllib.request.urlopen(req, timeout=60) as r:
                 return json.load(r)["result"]
         except urllib.error.HTTPError as e:
+            if e.code == 400 and params.get("message_thread_id") and b"thread not found" in e.read():
+                MAIL.topic_gone(params["message_thread_id"])  # deleted some other way: /tasks offers the task again
             if wait is None or method != "sendMessage" or e.code != 429 and e.code < 500:  # only messages are worth waiting for
                 raise
             try:
@@ -376,7 +379,7 @@ def turn_on(name, code=None):
         return say(f"Sign in to {e['title']}: {link}\nThen paste the code you get here.")
     service(name, started=e.get("keys", []))
     cached[0] = 0  # a new copy: the bot's catalog and the service calls see it now
-    say(f"{e['title']} is ready. Open @{tg('getMe')['username']} and say hi." if e["kind"] == "assistant" else f"{e['title']} is on.")
+    say(f"{e['title']} is ready. Open @{username(TOKEN)} and say hi." if e["kind"] == "assistant" else f"{e['title']} is on.")
     if (first := e.get("first")) and e.get("features"):  # what to do right away, e.g. link it: the service's own action, once it answers
         for _ in range(6):  # each try waits up to 30 s for a starting service
             if actions(name, e["features"]) and cut(first) in handlers[name]:
@@ -504,11 +507,11 @@ def thread(address):
     return {"message_thread_id": t} if (t := MAIL.at(address)["topic"]) else {}
 
 
-def write(address, text):
-    """A session's text to the owner, in its topic (main: outside topics)."""
+def write(text, **where):
+    """A session's text to the owner. where: looked up once, so a topic that goes away meanwhile doesn't move it to the main chat."""
     for i in range(0, min(len(text), 20000), 2000):  # Telegram allows 4096 UTF-16 units; an emoji is 2
         if t := POSE.sub("", text[i:i + 2000]).strip():  # Telegram refuses blank messages
-            tg("sendMessage", chat_id=OWNER, text=t, **thread(address))
+            tg("sendMessage", chat_id=OWNER, text=t, **where)
 
 
 def keeper_says(text, rows=None, **where):
@@ -516,11 +519,12 @@ def keeper_says(text, rows=None, **where):
     return tg("sendMessage", chat_id=OWNER, text=f"🔒 Keeper: {text}", **({"reply_markup": {"inline_keyboard": rows}} if rows else {}), **where)
 
 
-def show(address, text, f):
+def show(text, f, topic):
+    where = {"message_thread_id": topic} if topic else {}
     if not f:
-        return write(address, text)
+        return write(text, **where)
     b, name = secrets.token_hex(16), re.sub(r'[\r\n"\\]', "_", f["name"])
-    fields = {"chat_id": OWNER, "caption": POSE.sub("", text[:900]), **thread(address)}
+    fields = {"chat_id": OWNER, "caption": POSE.sub("", text), **where}
     body = "".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in fields.items())
     body += f'--{b}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
     note("ai", f"(file) {name}")
@@ -537,63 +541,76 @@ def tell(address, text):
 MAIL.on_show, MAIL.tell = show, tell
 
 
+@functools.lru_cache
+def username(token):
+    return tg("getMe", token)["username"]
+
+
 def topic_link(address, topic):
-    return {"text": f"● {address}", "url": f"https://t.me/{tg('getMe')['username']}/{topic}"}
+    return {"text": f"● {address}", "url": f"https://t.me/{username(TOKEN)}/{topic}"}
 
 
-def tasks(page=0, msg=None):
+def tasks(page=0, msg=None, **where):
     """/tasks: the open projects and tasks; ● has a topic (a link to it), a tap on another opens one. Only the owner does."""
     all_ = MAIL.rows("SELECT rowid, address, topic FROM addresses WHERE address != 'main' AND (closed IS NULL OR topic) ORDER BY topic IS NULL, opened DESC")
     if not all_:
-        return keeper_says("No tasks yet. Ask your assistant to open one.")
+        return keeper_says("No tasks yet. Ask your assistant to open one.", **where)
     rows = [[topic_link(a["address"], a["topic"])] if a["topic"] else button(a["address"], f"o:{a['rowid']}") for a in all_[page * 20:page * 20 + 20]]
     if len(all_) > 20:
         rows.append([*(button("‹ Back", f"o:p{page - 1}") if page else []), *(button("More ›", f"o:p{page + 1}") if len(all_) > page * 20 + 20 else [])])
     text = "Your tasks. ● has a topic: tap to go there. Tap another to open its topic; /away in a topic puts it away."
     if msg:
         return tg("editMessageText", chat_id=OWNER, message_id=msg, text=f"🔒 Keeper: {text}", reply_markup={"inline_keyboard": rows})
-    keeper_says(text, rows)
+    keeper_says(text, rows, **where)
 
 
 topics_lock = threading.Lock()
 
 
-def open_topic(arg, msg):
+def open_topic(arg, msg, **where):
     if arg.startswith("p"):
         return tasks(int(arg[1:]), msg)
     with topics_lock:  # a double tap opens one
         a = MAIL.row("SELECT * FROM addresses WHERE rowid = ? AND closed IS NULL", int(arg))
         if not a:
-            return keeper_says("That task is closed.")
+            return keeper_says("That task is closed.", **where)
         if not (topic := a["topic"]):
-            tg("setMySettings", has_topics_enabled=True)  # the owner's private chat with the bot can hold topics
+            tg("setMySettings", has_topics_enabled=True, allows_users_to_create_topics=False)  # topics in the owner's chat, made and deleted only here
             topic = tg("createForumTopic", chat_id=OWNER, name=a["address"][:128])["message_thread_id"]
             MAIL.set_topic(a["address"], topic)
-            keeper_says(f"{quoted(a['title'])} What you write here goes to this task. /away puts it away: the topic and its messages go, the task goes on.", message_thread_id=topic)
             MAIL.hear(a["address"], "[keeper] The owner opened a topic for you and reads it. In two or three lines: where this stands, and what you need from them, if anything.", "keeper")
-    keeper_says("Open:", [[topic_link(a["address"], topic)]])
+            keeper_says(f"{quoted(a['title'])} What you write here goes to this task. /away puts it away: the topic and its messages go, the task goes on.", message_thread_id=topic)
+    keeper_says("Open:", [[topic_link(a["address"], topic)]], **where)
 
 
 def away(topic):
     with topics_lock:
-        tg("deleteForumTopic", chat_id=OWNER, message_thread_id=topic)
-        if a := MAIL.at_topic(topic):
-            MAIL.set_topic(a["address"], None)
+        try:
+            tg("deleteForumTopic", chat_id=OWNER, message_thread_id=topic)
+        except urllib.error.HTTPError as e:
+            if e.code != 400:  # 400: it's gone already
+                raise
+        MAIL.topic_gone(topic)
 
 
-def on_words(text, topic):
+def topic_of(m):
+    return {"message_thread_id": m["message_thread_id"]} if m.get("is_topic_message") else {}
+
+
+def on_words(text, **where):
     """The owner's message in the assistant's chat: a command for the keeper, a session's (in its topic), or the main chat's."""
+    topic = where.get("message_thread_id")
     if text == "/tasks":
-        bg(tasks)
+        bg(tasks, **where)
+    elif text == "/away":
+        bg(away, topic) if topic else bg(keeper_says, "/away is for a task's topic: write it there.")
     elif not topic:
         inbox.put(text)
         MAIL.owner_spoke()
-    elif text == "/away":
-        bg(away, topic)
     elif (a := MAIL.at_topic(topic)) and not a["closed"]:
         MAIL.hear(a["address"], text)
     else:
-        bg(keeper_says, "This task is closed: the main chat can open it again." if a else "This topic belongs to no task. /away removes it.", message_thread_id=topic)
+        bg(keeper_says, "This task is closed: the main chat can open it again." if a else "This topic belongs to no task. /away removes it.", **where)
 
 
 def file_text(doc):
@@ -669,7 +686,7 @@ def on_ai(u, token):
             return go_on(q, token)
         if q["data"].startswith("o:"):
             if str(q["from"]["id"]) == OWNER:
-                bg(open_topic, q["data"][2:], q["message"]["message_id"])
+                bg(open_topic, q["data"][2:], q["message"]["message_id"], **topic_of(q["message"]))
                 bg(tg, "answerCallbackQuery", token, callback_query_id=q["id"])
             return
         if not q["data"].startswith("m:"):
@@ -683,7 +700,7 @@ def on_ai(u, token):
         return
     if sender == OWNER:
         note("owner > ai", m["text"])
-        on_words(m["text"], m.get("is_topic_message") and m.get("message_thread_id"))
+        on_words(m["text"], **topic_of(m))
     elif sender not in told and len(told) < 1000:
         told.add(sender)
         threading.Thread(target=lambda: tg("sendMessage", chat_id=sender, text=f"Your Telegram ID is {sender}. Not allowed yet."), daemon=True).start()  # its retries don't hold up the owner's messages
@@ -890,12 +907,12 @@ class Api(Base):
             return self.reply(401)
         if self.path == "/ask":
             return self.ask("The bot asks" if me == "main" else f"Session {me} asks", text, pool=svc_slots.setdefault(("bot", me), threading.BoundedSemaphore(3)), **thread(me))  # stays under the bridge's 300 s fetch limit
-        asked = me == "main" or MAIL.answering(me)
+        where, asked = thread(me), me == "main" or MAIL.answering(me)
         MAIL.turn(me, False)
-        if not (me == "main" or thread(me)):  # the owner hears a session in its topic only; without one this is just the end of a turn
+        if not (me == "main" or where):  # the owner hears a session in its topic only; without one this is just the end of a turn
             return self.reply(200)
         try:
-            write(me, text if asked else flat(text, 300))  # what it did by itself: a line
+            write(text if asked else flat(text, 300), **where)  # what it did by itself: a line
         except Exception as e:
             print(f"telegram: {e}")
             return self.reply(502)
