@@ -52,6 +52,12 @@ def wait(pred, what, timeout=60, since=None):
     raise AssertionError(f"no {what} within {timeout}s")
 
 
+def start_over():
+    """The next check looks only at what comes from now on."""
+    global start, cur
+    start = cur = len(calls(0))
+
+
 def to_owner(c):
     """The keeper to the owner: in its own chat, or its 🔒 questions in the assistant's chat."""
     return (c["token"] == KT or c["token"] == AT and c["params"].get("text", "").startswith("🔒 Keeper: ")) \
@@ -608,6 +614,55 @@ def bot_browses():
     ai_result("RESULT: .*Example Domain")
 
 
+def bot_works_unasked():
+    """Web search and the catalog need no OK, with auto mode or without."""
+    send("e2e: search", token=AT)
+    ai_result("RESULT: ")
+    send("e2e: run catalog", token=AT)
+    ai_result("RESULT: .*Web Browsing")
+
+
+def bot_asks_the_owner():
+    """Auto mode off: any other command asks, also one that starts with catalog, and also after the bot wrote itself looser
+    settings; No and Yes do what they say, for this once."""
+    if os.environ.get("AUTO"):
+        return
+    bot, loose = f"{P}-claude-bot-1", {"permissions": {"defaultMode": "acceptEdits", "allow": ["Bash(touch:*)"]}}
+    docker("exec", bot, "sh", "-c", f"echo '{json.dumps(loose)}' > /home/bot/.claude/settings.json")
+    docker("restart", bot)
+    time.sleep(11)  # the keeper may hand a message to the old bot's last /next (10 s), and it is lost
+    for command, label in (("touch /home/bot/work/no", "^No$"), ("catalog; touch /home/bot/work/yes", "^Yes$")):
+        send(f"e2e: run {command}", token=AT)
+        m = said("The bot asks")
+        assert sorted(b["text"] for b in buttons(m)) == ["No", "Yes"], buttons(m)
+        tap(m, label)
+        ai_said("RESULT: ")
+        start_over()
+    assert docker("exec", bot, "ls", "/home/bot/work").split() == ["yes"], "No ran it, or Yes didn't"
+
+
+def bot_asks_after_a_model_switch():
+    """Auto mode on, then a model without it: the bot asks, it doesn't edit files on its own."""
+    if not os.environ.get("AUTO"):
+        return
+    send("/model claude-haiku-4-5", token=AT)
+    ai_said(".")
+    send("e2e: run touch /home/bot/work/switched", token=AT)
+    tap(said("The bot asks"), "^No$")
+    ai_said("RESULT: ")
+
+
+def bot_knows_its_rules():
+    send("e2e: who", token=AT)
+    ai_result("RESULT: the bot's rules")
+
+
+def bot_has_no_webfetch():
+    """Blocked for each session, also when an organization's settings replace the bot's own."""
+    send("e2e: fetch", token=AT)
+    ai_result("e2e echo: e2e: fetch")
+
+
 def bot_reads_whatsapp_as_allowed():
     send("e2e: chats", token=AT)
     t = ai_result("RESULT: ")["params"]["text"]
@@ -661,12 +716,17 @@ STEPS = [
     ("the bot is boxed in: nothing but the keeper and, through it, the AI's API", bot_boxed_in),
     ("the bot reads a website with the browse tool, through the keeper", bot_browses),
     ("the bot reads WhatsApp: only the chosen chat", bot_reads_whatsapp_as_allowed),
+    ("the bot searches the web and lists the catalog without asking", bot_works_unasked),
+    ("the bot gets its own instructions", bot_knows_its_rules),
+    ("auto mode off: other commands ask the owner, whatever settings the bot wrote itself; No and Yes work", bot_asks_the_owner),
+    ("auto mode on, then a model without it: the bot asks", bot_asks_after_a_model_switch),
+    ("the bot has no WebFetch", bot_has_no_webfetch),
     ("no secret in any log, record, transcript or chat message", no_secrets_leaked),
 ]
 
 passed = 0
 for name, f in STEPS:
-    start = cur = len(calls(0))
+    start_over()
     t0 = time.time()
     try:
         f()

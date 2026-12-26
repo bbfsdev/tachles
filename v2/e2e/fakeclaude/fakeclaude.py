@@ -2,6 +2,8 @@
 proxy, as it reaches the real one), scripted answers so the real bot (bridge.js + Claude Code) runs end to end:
   "e2e: read <url>"  -> a call to the browse tool, then "RESULT: <what it returned>"
   "e2e: chats"       -> a call to WhatsApp's list_chats, then "RESULT: ..."
+  "e2e: run <command>", "e2e: search", "e2e: fetch" -> a call to Bash, WebSearch, WebFetch, then "RESULT: ..."
+  "e2e: who"         -> whether the bot's own instructions (bot/CLAUDE.md) came along
   anything else      -> "e2e echo: <the message>"."""
 import itertools
 import json
@@ -36,11 +38,16 @@ def answer(req):
     said = pieces[-1] if pieces else ""  # the owner's last words (Claude Code merges them with tool replies)
     tools = {t.get("name", "") for t in req.get("tools") or []}
     want = (("mcp__galshan__browse", {"url": m[1]}) if (m := re.search(r"e2e: read (\S+)", said)) else
-            ("mcp__whatsapp__list_chats", {}) if "e2e: chats" in said else None)
+            ("mcp__whatsapp__list_chats", {}) if "e2e: chats" in said else
+            ("Bash", {"command": m[1], "description": "e2e"}) if (m := re.search(r"e2e: run (.+)", said)) else
+            ("WebSearch", {"query": "e2e query"}) if "e2e: search" in said else
+            ("WebFetch", {"url": "https://example.com/", "prompt": "e2e"}) if "e2e: fetch" in said else None)
     if want and want[0] in tools:
         return "tool", *want
     if want and not results:
         return "tool", "ToolSearch", {"query": "select:" + want[0]}
+    if "e2e: who" in said:
+        return "text", "RESULT: " + ("the bot's rules" if "You are a personal assistant bot" in json.dumps(req) else "no rules")
     lines = [x.strip() for x in said.splitlines() if x.strip() and not x.startswith("<")]
     return "text", "e2e echo: " + " ".join(lines)
 

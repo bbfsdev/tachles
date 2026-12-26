@@ -65,7 +65,9 @@ def flat(s, n):
 
 def quoted(s):
     """The asker's words, quoted: the keeper vouches for the buttons, not them."""
-    return f"«{flat(s, 500).translate({0xAB: None, 0xBB: None})}»"
+    s = flat(s, None)
+    cut = f" (cut: {len(s) - 500} more characters)" if len(s) > 500 else ""
+    return f"«{s[:500].translate({0xAB: None, 0xBB: None})}»{cut}"
 
 
 def say(text, rows=None):
@@ -662,13 +664,13 @@ class Api(Base):
         if not OWNER:
             return self.reply(503)
         n = max(0, int(self.headers.get("Content-Length") or 0))  # the bot is untrusted
-        text = self.rfile.read(min(n, 80000)).decode(errors="replace")[:20000]
+        text = self.rfile.read(min(n, 80000)).decode(errors="replace")
         if self.path == "/ask":
             return self.ask("The bot asks", text)  # stays under the bridge's 300 s fetch limit
         if self.path == "/offer":
             return self.offer(text.strip())
         try:
-            for i in range(0, len(text), 2000):  # Telegram allows 4096 UTF-16 units; an emoji is 2
+            for i in range(0, min(len(text), 20000), 2000):  # Telegram allows 4096 UTF-16 units; an emoji is 2
                 if t := POSE.sub("", text[i:i + 2000]).strip():  # Telegram refuses blank messages
                     tg("sendMessage", chat_id=OWNER, text=t)
         except Exception as e:

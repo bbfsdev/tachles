@@ -21,6 +21,12 @@ trap 'exit 130' INT TERM  # Ctrl-C cleans up too
 [ -s e2e/.tls/cert.pem ] || { mkdir -p e2e/.tls && openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=fakeclaude \
   -addext subjectAltName=DNS:fakeclaude -keyout e2e/.tls/key.pem -out e2e/.tls/cert.pem 2>/dev/null && chmod 644 e2e/.tls/key.pem; }  # the fake Claude's test certificate
 docker run --rm -i -v "${PROJECT}_bot-data:/d" alpine:3 sh -c 'cat > /d/.e2e-ca.pem && chown -R 1000:1000 /d' < e2e/.tls/cert.pem  # the bot trusts it
+# The bot under an organization's settings, which replace the image's own: auto mode off (AUTO=1: the image's, auto mode on;
+# POLICY=<json>: other settings, e.g. '{"model": "claude-haiku-4-5"}', a model without auto mode)
+put() { docker run --rm -i -v "${PROJECT}_bot-policy:/d" alpine:3 sh -c "cat > /d/$1"; }
+put CLAUDE.md < bot/CLAUDE.md
+off='{"disableAutoMode": "disable", "permissions": {"disableBypassPermissionsMode": "disable"}}'
+if [ -n "${AUTO:-}" ]; then cat bot/claude-settings.json; else echo "${POLICY:-$off}"; fi | put managed-settings.json
 docker volume create "${PROJECT}_src" >/dev/null
 for d in catalog/*/; do  # local sources: SRC_<entry>=<clone>
   n=$(basename "$d"); eval "src=\${SRC_$n:-}"; [ -n "$src" ] || continue
