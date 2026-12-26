@@ -3,27 +3,33 @@
 const { fork } = require('child_process');
 
 const { KEEPER_URL: keeper, BOT_KEY: key, ...env } = process.env;
-const running = new Set(), MAX = 6;  // about 300 MB each while running
+const running = new Map(), MAX = 6;  // about 300 MB each while running
+let failed = [];
 const pause = ms => new Promise(ok => setTimeout(ok, ms));
 
-function start({ address, ...s }) {
-  running.add(address);
-  console.log(`start ${address}`);
-  fork('/app/bridge.js', [], { env: { ...env, KEEPER_URL: keeper, SESSION: JSON.stringify({ address, ...s }) } })
+function start(s) {
+  console.log(`start ${s.address}`);
+  running.set(s.address, fork('/app/bridge.js', [], { env: { ...env, KEEPER_URL: keeper, SESSION: JSON.stringify(s) } })
     .on('exit', async code => {
-      console.log(`end ${address}: ${code}`);
-      if (code !== 0) await pause(10e3);  // one that keeps failing
-      running.delete(address);
-    });
+      console.log(`end ${s.address}: ${code}`);
+      if (code !== 0) { await pause(10e3); failed.push(s.address); }
+      running.delete(s.address);
+    }));
 }
 
 (async () => {
   for (;;) {
     try {
-      const r = await fetch(`${keeper}/wake?running=${[...running]}`, { headers: { Authorization: `Bearer ${key}` } });
+      const told = failed.splice(0);
+      const r = await fetch(`${keeper}/wake?running=${[...running.keys()]}&failed=${told}`, { headers: { Authorization: `Bearer ${key}` } })
+        .catch(e => { failed.push(...told); throw e; });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      for (const s of await r.json()) if (s.address === 'main' || running.size < MAX) start(s);
-      if (running.size >= MAX) await pause(5e3);  // the others wait for a free place
+      const wanted = await r.json();
+      for (const s of wanted) if (s.address === 'main' || running.size < MAX) start(s);
+      if (wanted.some(s => !running.has(s.address))) {  // no place: the idle ones end early
+        for (const child of running.values()) child.connected && child.send('full');
+        await pause(5e3);
+      }
     } catch (e) {
       console.log(`keeper: ${e.message}`);
       await pause(5e3);

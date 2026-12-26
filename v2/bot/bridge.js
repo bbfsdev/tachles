@@ -18,7 +18,8 @@ fs.mkdirSync(cwd, { recursive: true });
 const agent = spawn(ai.command, [], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...env, MAIL_KEY: key, WORK: cwd } });  // mailfile's
 agent.on('exit', code => { console.log(`agent exited: ${code}`); process.exit(1); });
 
-let nextId = 1, reply = '', idle = 0, restart = false, tools = [], stuck = null, answered = true, lost = false;
+let nextId = 1, reply = '', idle = 0, restart = false, tools = [], stuck = null, answered = true, lost = false, full = false;
+process.on('message', () => { full = true; });  // start.js: others wait for this place
 const mailbox = { type: 'http', name: 'mailbox', url: `${keeper}/mcp/mailbox`, headers: [{ name: 'Authorization', value: auth.Authorization }] };
 // What a project or a task is told; what they all share is in the image (CLAUDE.md)
 const about = `You are not the main chat: you are the session of the ${type} ${address}, under ${parent}. The owner doesn't see what you write here. Work on what your messages ask, and answer with the mailbox's send tool (with re), usually to ${parent}.` + (type === 'project' ? ' You keep the overview of this project (what blocks what, what is next, what waits on the owner) and send work to its tasks; you do no task work yourself.' : '');
@@ -126,7 +127,7 @@ async function session(caps, mcpServers) {
       const r = await fetch(`${keeper}/next${first}`, { headers: auth });
       if (r.ok) first = '';
       if (r.status === 204) {  // idle: check once a minute
-        if (!main && idle + 1 >= IDLE) process.exit(0);
+        if (!main && (full || idle + 1 >= IDLE)) process.exit(0);
         if (++idle % 6 === 0) await refresh();
         continue;
       }
@@ -135,6 +136,7 @@ async function session(caps, mcpServers) {
       text = await r.text();
     } catch (e) {
       console.log(`keeper: ${e.message}`);
+      first = '?fresh';  // its answer may be lost: be told again
       await new Promise(ok => setTimeout(ok, 5000));
       continue;
     }

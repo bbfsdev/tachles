@@ -275,8 +275,8 @@ for t in [*ts, t]: t.join(10)
 sent.clear(); K["TOKEN"] = "t"
 for i in range(3): MAIL.send("main", "main/a", "note", f"again {i}")
 check("over the limit: the owner is asked in the assistant's chat, once", says("🔒 Keeper: main and main/a wrote each other many times without you. Next: «again 1» Let them go on?") and len([e for e in sent if e[0] == "say"]) == 1)
-e = sent[-1]; ai_tap(e, 2); check("someone else's tap: nothing", len(MAIL.held("main|main/a")) == 2)
-ai_tap(e); check("the owner's Go on: they do", not MAIL.held("main|main/a") and wait(lambda: any(x[0] == "editMessageText" and x[1].endswith("→ Go on") for x in sent)))
+e = sent[-1]; ai_tap(e, 2); check("someone else's tap: nothing", len(MAIL.rows("SELECT id FROM mail WHERE status = 'held'")) == 2)
+ai_tap(e); check("the owner's Go on: they do", not MAIL.rows("SELECT id FROM mail WHERE status = 'held'") and wait(lambda: any(x[0] == "editMessageText" and x[1].endswith("→ Go on") for x in sent)))
 K["TOKEN"] = ""; sent.clear(); msg("/sessions"); check("/sessions: who, and the last messages", says("· main/a: working, «Task A»") and says("main → main/a (note, new): «again 2»"))
 sent.clear(); msg("/limit main/a 30"); check("/limit: set by the owner", says("main/a: up to 30 messages") and MAIL.at("main/a")["max"] == 30)
 o, K["TOKEN"] = (K["catalog"], K["inst"], K["tg"]), "t"; tries = []

@@ -14,7 +14,7 @@ FILES = 100_000_000  # bytes one session's files may take
 THEIRS = "(sender = ? OR recipient = ? AND status NOT IN ('held', 'stopped'))"  # what a session may see: not what the owner hasn't let through
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS addresses (address TEXT PRIMARY KEY, type TEXT, title TEXT, parent TEXT, ai TEXT, max INTEGER, key TEXT UNIQUE, opened REAL, closed REAL,
-  busy INTEGER DEFAULT 0, cuts INTEGER DEFAULT 0);  -- in the middle of a turn; the turn before was cut off
+  busy INTEGER DEFAULT 0, cuts INTEGER DEFAULT 0);  -- in the middle of a turn; failed the last time
 CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, recipient TEXT, pair TEXT, re INTEGER, kind TEXT, text TEXT, file INTEGER, time REAL);
 CREATE TABLE IF NOT EXISTS statuses (id INTEGER PRIMARY KEY AUTOINCREMENT, message INTEGER, status TEXT, who TEXT, time REAL);
 CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, name TEXT, data BLOB, time REAL, fetched REAL);
@@ -36,8 +36,7 @@ class Mailbox:
         self.db.executescript(SCHEMA)
         self.lock = threading.RLock()
         self.on_hold = on_hold  # a conversation reached its limit: ask the owner about this message
-        self.told = set()  # messages a running session was told about
-        self.cut = set()  # started again after a turn that was cut off: to be told so
+        self.asked = set()  # conversations the owner was asked about
         if not self.row("SELECT 1 FROM addresses WHERE address = 'main'"):
             self.run("INSERT INTO addresses (address, type, title, ai, key, opened) VALUES ('main', 'main', 'Main chat', 'claude', ?, ?)", secrets.token_urlsafe(32), time.time())
 
@@ -65,6 +64,10 @@ class Mailbox:
     def status(self, message, status, who):
         self.run("INSERT INTO statuses (message, status, who, time) VALUES (?, ?, ?, ?)", message, status, who, time.time())
 
+    def restatus(self, status, who, where, *args):
+        for m in self.rows(f"SELECT id FROM mail WHERE {where}", *args):
+            self.status(m["id"], status, who)
+
     # --- the keeper's side
 
     def caller(self, key):
@@ -74,51 +77,47 @@ class Mailbox:
         """The owner wrote to the assistant: every conversation's count starts again, and what was held goes on."""
         with self.lock:
             self.time("owner", time.time())
-            for m in self.rows("SELECT id FROM mail WHERE status = 'held'"):
-                self.status(m["id"], "new", "owner")
+            self.asked.clear()
+            self.restatus("new", "owner", "status = 'held'")
 
-    def waiting(self, running):
-        """Sessions to start: main always, another one when it has new mail, or (once) when its turn was cut off."""
+    def waiting(self, running, failed=()):
+        """Sessions to start: main always, another one when it has new mail, or once more when it failed. failed: those whose
+        process just ended with an error."""
         with self.lock:
-            for a in self.rows("SELECT * FROM addresses WHERE busy AND cuts AND address != 'main' AND closed IS NULL"):
-                if a["address"] not in running:
+            for a in self.rows("SELECT * FROM addresses WHERE address != 'main' AND closed IS NULL"):
+                if a["cuts"] and (a["address"] in failed or a["busy"] and a["address"] not in running):  # the last: the box died with it
                     self.give_up(a)
+                elif a["address"] in failed:
+                    self.run("UPDATE addresses SET busy = 0, cuts = 1 WHERE address = ?", a["address"])
             want = {"main", *(r["recipient"] for r in self.rows("SELECT recipient FROM mail WHERE status = 'new'")),
-                    *(a["address"] for a in self.rows("SELECT address FROM addresses WHERE busy"))} - set(running)
+                    *(a["address"] for a in self.rows("SELECT address FROM addresses WHERE busy OR cuts"))} - set(running)
             return [a for a in self.rows("SELECT address, type, title, parent, ai, key FROM addresses WHERE closed IS NULL ORDER BY address != 'main'") if a["address"] in want]
 
     def give_up(self, a):
-        """Its turn failed twice in a row: it waits for a new message, and its parent is told."""
+        """It failed twice in a row: it waits for a new message, and its parent is told."""
         self.turn(a["address"], False)
-        for m in self.rows("SELECT id FROM mail WHERE recipient = ? AND status = 'new'", a["address"]):
-            self.status(m["id"], "read", "keeper")  # still open, but doesn't start it again and again
+        self.restatus("unread", "keeper", "recipient = ? AND status = 'new'", a["address"])  # or it would start again and again
         i = self.run("INSERT INTO messages (sender, recipient, pair, kind, text, time) VALUES ('keeper', ?, 'keeper', 'note', ?, ?)", a["parent"],
                      f"{a['address']} failed twice in a row (an error, or no end after 15 minutes) and stopped. Its messages stay open. A new message makes it try again.", time.time()).lastrowid
         self.status(i, "new", "keeper")
 
     def started(self, address):
-        """A session (re)started: what it was told before is told again."""
-        with self.lock:
-            self.told -= {m["id"] for m in self.rows("SELECT id FROM messages WHERE recipient = ?", address)}
-            if address != "main" and self.at(address)["busy"]:
-                self.cut.add(address)
-                self.run("UPDATE addresses SET cuts = 1 WHERE address = ?", address)
-            self.run("UPDATE addresses SET busy = 0 WHERE address = ?", address)
+        """A session (re)started."""
+        self.run("UPDATE addresses SET cuts = max(cuts, busy AND address != 'main'), busy = 0 WHERE address = ?", address)
 
     def turn(self, address, on):
         """A session took up something, or ended it well."""
         self.run("UPDATE addresses SET busy = 1 WHERE address = ?" if on else "UPDATE addresses SET busy = 0, cuts = 0 WHERE address = ?", address)
 
-    def news(self, address):
-        """A line when something new came: every unread message's id and kind, never its text."""
+    def news(self, address, fresh=False):
+        """A line when something new came (fresh: or is still unread): every unread message's id and kind, never its text."""
         with self.lock:
-            new = self.rows("SELECT * FROM mail WHERE recipient = ? AND status = 'new'", address)
-            if {m["id"] for m in new} <= self.told:
+            new = self.rows("SELECT * FROM mail WHERE recipient = ? AND status IN ('new', 'unread')", address)
+            if not fresh and all(m["status"] == "unread" for m in new):
                 new = []
-            self.told |= {m["id"] for m in new}
-            was_cut = address in self.cut
-            self.cut.discard(address)
-        return " ".join(["[mailbox]"] * bool(new or was_cut) + ["Your last turn was cut off: read open shows what isn't finished."] * was_cut +
+            self.restatus("unread", address, "recipient = ? AND status = 'new'", address)  # told; it doesn't start a session by itself any more
+            was_cut = fresh and self.at(address)["cuts"]
+        return " ".join(["[mailbox]"] * bool(new or was_cut) + ["Your last turn was cut off: read open shows what isn't finished."] * bool(was_cut) +
                         ["New: " + ", ".join(f"#{m['id']} ({m['kind']} from {m['sender']})" for m in new) + ". Read with the mailbox's read tool."] * bool(new))
 
     def decide(self, message, go):
@@ -127,8 +126,8 @@ class Mailbox:
             m = self.row("SELECT * FROM mail WHERE id = ? AND status = 'held'", message)
             if m:
                 self.time(("go " if go else "stop ") + m["pair"], time.time())
-                for h in self.held(m["pair"]):
-                    self.status(h["id"], "new" if go else "stopped", "owner")
+                self.asked.discard(m["pair"])
+                self.restatus("new" if go else "stopped", "owner", "status = 'held' AND pair = ?", m["pair"])
             return m
 
     def clean(self, now=None):
@@ -159,9 +158,6 @@ class Mailbox:
 
     pair = staticmethod(lambda a, b: "|".join(sorted((a, b))))
 
-    def held(self, pair):
-        return self.rows("SELECT * FROM mail WHERE status = 'held' AND pair = ?", pair)
-
     def check_stopped(self, pair):
         if self.time("stop " + pair) > self.time("owner"):
             raise Refused("the owner stopped this conversation: don't write there until they write to you again")
@@ -183,17 +179,22 @@ class Mailbox:
                 raise Refused(f"{me} may write to main, its project and what it opened; projects also to each other")
             if kind not in KINDS:
                 raise Refused(f"kind: one of {', '.join(KINDS)}")
+            if len(text := str(text)) > 50000:
+                raise Refused("too long (50,000 characters at most): send a file, with mailfile put")
             if re is not None and not self.row(f"SELECT 1 FROM mail WHERE id = ? AND {THEIRS}", re, me, me):
                 raise Refused(f"no message #{re} of yours")
             if file is not None and not self.row("SELECT 1 FROM files WHERE id = ? AND owner = ?", file, me):
                 raise Refused(f"no file {file} of yours: run mailfile put <path> first")
             self.check_stopped(pair := self.pair(me, to))
-            waiting, hold = self.held(pair), self.over(a, b)
-            i = self.run("INSERT INTO messages (sender, recipient, pair, re, kind, text, file, time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", me, to, pair, re, kind, str(text)[:50000], file, time.time()).lastrowid
+            hold = self.over(a, b)
+            ask = hold and pair not in self.asked  # one question per conversation
+            if ask:
+                self.asked.add(pair)
+            i = self.run("INSERT INTO messages (sender, recipient, pair, re, kind, text, file, time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", me, to, pair, re, kind, text, file, time.time()).lastrowid
             self.status(i, "held" if hold else "new", "mailbox")
             if kind in ("answer", "done") and (q := self.row("SELECT * FROM mail WHERE id = ? AND recipient = ?", re, me)) and q["status"] != "done":
                 self.status(re, "done", me)
-        if hold and not waiting:  # one question per conversation
+        if ask:
             self.on_hold(self.row("SELECT * FROM messages WHERE id = ?", i))
         return {"id": i, **({"held": "This conversation reached its limit without the owner. They are asked whether it goes on; don't send it again."} if hold else {})}
 
@@ -201,12 +202,12 @@ class Mailbox:
         """new: unread mail, now marked read. open: read or taken but not finished. <id>: one message, sent or received."""
         with self.lock:
             if which in ("new", "open"):
-                ms = self.rows("SELECT * FROM mail WHERE recipient = ? AND " + ("status = 'new'" if which == "new" else
+                ms = self.rows("SELECT * FROM mail WHERE recipient = ? AND " + ("status IN ('new', 'unread')" if which == "new" else
                                "(status = 'taken' OR status = 'read' AND kind IN ('question', 'task'))") + " ORDER BY id", me)
             else:
                 ms = self.rows(f"SELECT * FROM mail WHERE id = ? AND {THEIRS}", which, me, me)
             for m in ms:
-                if m["status"] == "new" and m["recipient"] == me:
+                if m["status"] in ("new", "unread") and m["recipient"] == me:
                     self.status(m["id"], "read", me)
         return [{"id": m["id"], "from": m["sender"], "to": m["recipient"], "kind": m["kind"], "text": m["text"], "status": m["status"],
                  "sent": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(m["time"])), **{k: m[k] for k in ("re", "file") if m[k]}} for m in ms]

@@ -464,8 +464,14 @@ def choose(text, options, wait=230, ai=False):
 
 def held(m):
     """Two sessions reached their limit of messages without the owner: they decide. The buttons still work after a restart."""
-    bg(post, f"{m['sender']} and {m['recipient']} wrote each other many times without you. Next: {quoted(m['text'])} Let them go on?",
-       [button("Go on", f"g:1:{m['id']}"), button("Stop", f"g:0:{m['id']}")], ai=True)
+    def ask():
+        try:
+            post(f"{m['sender']} and {m['recipient']} wrote each other many times without you. Next: {quoted(m['text'])} Let them go on?",
+                 [button("Go on", f"g:1:{m['id']}"), button("Stop", f"g:0:{m['id']}")], ai=True)
+        except Exception:
+            MAIL.asked.discard(m["pair"])  # the next message asks again
+            raise
+    bg(ask)
 
 
 MAIL.on_hold = held
@@ -702,12 +708,13 @@ class Api(Base):
         """The calling session's address, from its key."""
         return MAIL.caller(self.key())
 
-    def wake(self, running):
+    def wake(self, running, failed):
         key = self.key().encode()
         if not any(secrets.compare_digest(key, k.encode()) for s in services().values() if (k := s.get("keys", {}).get("BOT_KEY"))):
             return self.reply(401)
         end = time.time() + 10
-        while not (new := MAIL.waiting(running)) and time.time() < end:
+        while not (new := MAIL.waiting(running, failed)) and time.time() < end:
+            failed = ()
             time.sleep(0.5)
         self.reply(200, json.dumps(new).encode())
 
@@ -722,7 +729,7 @@ class Api(Base):
                 text = inbox.get(timeout=0.5) if me == "main" else time.sleep(0.5) or ""
             except queue.Empty:
                 pass
-            text = text or MAIL.news(me)
+            text = text or MAIL.news(me, fresh)
         if text:
             MAIL.turn(me, True)
         self.reply(200 if text else 204, text.encode())
@@ -752,7 +759,8 @@ class Api(Base):
                 return self.reply(502)
         path, _, args = self.path.partition("?")
         if path == "/wake":
-            return self.wake(args.removeprefix("running=").split(","))
+            q = dict(urllib.parse.parse_qsl(args))
+            return self.wake(q.get("running", "").split(","), q.get("failed", "").split(","))
         if path.startswith("/file/"):
             return self.file()
         if path != "/next":
