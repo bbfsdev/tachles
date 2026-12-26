@@ -28,6 +28,7 @@ OWNER = os.environ.get("TG_OWNER_ID") or (open(OWNER_FILE).read().strip() if os.
 PAIR = (secrets.token_urlsafe(9), time.time() + 600)  # one-time code, 10 minutes
 ALLOW = set(os.environ.get("ALLOW_HOSTS", "api.anthropic.com,platform.claude.com").replace(" ", "").split(","))
 inbox = queue.Queue()
+last_next, taking = {}, threading.Lock()  # session -> its newest GET /next, the only one that may take a message
 told = set()  # strangers already told their ID
 FILE_MAX = 10_000_000  # bytes, a file sent between sessions
 asks = {}  # open Allow/Deny questions: id -> Queue(1); a tap or the timeout pops it, the first one wins
@@ -555,6 +556,11 @@ def topic_link(address, topic):
 
 def tasks(page=0, msg=None, **where):
     """/tasks: the open projects and tasks; ● has a topic (a link to it), a tap on another opens one. Only the owner does."""
+    for a in MAIL.rows("SELECT topic FROM addresses WHERE topic"):  # one that went some other way, e.g. with the whole chat, is freed (tg)
+        try:
+            tg("sendChatAction", chat_id=OWNER, action="typing", message_thread_id=a["topic"])
+        except Exception as e:
+            print(f"topics: {e}")
     all_ = MAIL.rows("SELECT rowid, address, topic FROM addresses WHERE address != 'main' AND (closed IS NULL OR topic) ORDER BY topic IS NULL, opened DESC")
     if not all_:
         return keeper_says("No tasks yet. Ask your assistant to open one.", **where)
@@ -563,7 +569,12 @@ def tasks(page=0, msg=None, **where):
         rows.append([*(button("‹ Back", f"o:p{page - 1}") if page else []), *(button("More ›", f"o:p{page + 1}") if len(all_) > page * 20 + 20 else [])])
     text = "Your tasks. ● has a topic: tap to go there. Tap another to open its topic; /away in a topic puts it away."
     if msg:
-        return tg("editMessageText", chat_id=OWNER, message_id=msg, text=f"🔒 Keeper: {text}", reply_markup={"inline_keyboard": rows})
+        try:
+            return tg("editMessageText", chat_id=OWNER, message_id=msg, text=f"🔒 Keeper: {text}", reply_markup={"inline_keyboard": rows})
+        except urllib.error.HTTPError as e:
+            if e.code != 400:  # 400: a double tap, it shows this page already
+                raise
+            return
     keeper_says(text, rows, **where)
 
 
@@ -857,14 +868,17 @@ class Api(Base):
         """The owner's messages come first."""
         if not (me := self.me()):
             return self.reply(401)
+        with taking:
+            last_next[me] = mine = object()
         MAIL.started(me) if fresh else MAIL.turn(me, False)
         end, text = time.time() + 10, ""
         while not text and time.time() < end:
-            try:
-                text = inbox.get(timeout=0.5) if me == "main" else MAIL.said(me) or time.sleep(0.5) or ""
-            except queue.Empty:
-                pass
-            text = text or MAIL.news(me)
+            with taking:
+                if last_next[me] is not mine:  # it asked again: this call's client is gone, it must not take anything
+                    break
+                text = (MAIL.said(me) if me != "main" else "" if inbox.empty() else inbox.get()) or MAIL.news(me)
+            if not text:
+                time.sleep(0.3)
         if text:
             MAIL.turn(me, True)
         self.reply(200 if text else 204, text.encode())
@@ -922,15 +936,15 @@ class Api(Base):
         if self.path == "/ask":
             return self.ask("The bot asks" if me == "main" else f"Session {me} asks", text, pool=svc_slots.setdefault(("bot", me), threading.BoundedSemaphore(3)), **thread(me))  # stays under the bridge's 300 s fetch limit
         where, asked = thread(me), me == "main" or MAIL.answering(me)
-        MAIL.turn(me, False)
-        if not (me == "main" or where):  # the owner hears a session in its topic only; without one this is just the end of a turn
-            return self.reply(200)
+        code = 200
         try:
-            write(text if asked or len(text) <= 300 else flat(text, 300) + "…", **where)  # what it did by itself: a line
+            if me == "main" or where:  # the owner hears a session in its topic only; without one this is just the end of a turn
+                write(text if asked or len(text) <= 300 else flat(text, 300) + "…", **where)  # what it did by itself: a line
         except Exception as e:
             print(f"telegram: {e}")
-            return self.reply(502)
-        self.reply(200)
+            code = 502
+        MAIL.turn(me, False)  # after the sending: a keeper that dies in it finds a cut-off turn
+        self.reply(code)
 
     def mailbox(self, body):
         if not (me := self.me()):

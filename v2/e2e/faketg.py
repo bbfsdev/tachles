@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 lock = threading.Condition()
 gone = set()  # deleted topics
-METHODS = {"sendMessage", "editMessageText", "editMessageReplyMarkup", "deleteMessage", "answerCallbackQuery", "sendDocument", "setMySettings", "createForumTopic", "deleteForumTopic"}  # those the keeper may use, all in the real API
+METHODS = {"sendMessage", "editMessageText", "editMessageReplyMarkup", "deleteMessage", "answerCallbackQuery", "sendDocument", "sendChatAction", "setMySettings", "createForumTopic", "deleteForumTopic"}  # those the keeper may use, all in the real API
 updates, sent, files, shown, ids = {}, [], {}, {}, itertools.count(1000)  # token -> pending updates; the bots' calls; file_id -> bytes; message_id -> it as shown
 
 

@@ -310,12 +310,19 @@ try: K["write"]("x", message_thread_id=501)
 except urllib.error.HTTPError: pass
 urllib.request.urlopen = o; check("a topic deleted some other way: the task can get a new one", MAIL.at("main/a")["topic"] is None)
 MAIL.set_topic("main/a", 501); topics.clear()
-K["tg"] = lambda m, *a, **p: (MAIL.topic_gone(501), tg2(m, *a, **p))[1]
+busy = []; K["tg"] = lambda m, *a, **p: (busy.append(MAIL.answering("main/a")), MAIL.topic_gone(501), tg2(m, *a, **p))[1]
 MAIL.hear("main/a", "tell me all"); MAIL.said("main/a"); api("/reply", b"y" * 3000, me="main/a"); check("the topic goes away in the middle of an answer: none of it in the main chat", len(topics) == 2 and all(p.get("message_thread_id") == 501 for _, p in topics))
+check("the turn ends only after its answer is sent", busy == [True, True] and not MAIL.answering("main/a"))
+import socket
+MAIL.read("main/a"); MAIL.turn("main/a", False)
+for _ in range(20):
+    s = socket.create_connection(("127.0.0.1", B.server_port)); s.sendall(f"GET /next HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {MAIL.at('main/a')['key']}\r\n\r\n".encode()); time.sleep(0.02); s.close()
+got = []; t = threading.Thread(target=lambda: got.append(api("/next?fresh", me="main/a"))); t.start(); time.sleep(0.5); MAIL.hear("main/a", "not lost"); t.join(12)
+check("calls whose client is gone take no message", got and got[0][1] == "not lost"); MAIL.turn("main/a", False)
 MAIL.owner_spoke()
 for i in range(20): MAIL.run("INSERT INTO addresses (address, type, title, parent, ai, max, key, opened) VALUES (?, 'task', 'T', 'main', 'claude', 4, ?, ?)", f"main/p{i}", f"k{i}", i)
-MAIL.topic_gone(501); K["tg"] = tg2; topics.clear(); otap("o:p1"); rows = lambda: topics[-1][1]["reply_markup"]["inline_keyboard"]
-check("/tasks: more than 20, a second page", wait(lambda: topics and topics[-1][0] == "editMessageText") and [b["text"] for r in rows() for b in r] == ["main/p0", "‹ Back"])
+MAIL.topic_gone(501); K["tg"] = tg2; topics.clear(); otap("o:p1"); edits = lambda: [p for m, p in topics if m == "editMessageText"]
+check("/tasks: more than 20, a second page", wait(edits) and [b["text"] for r in edits()[-1]["reply_markup"]["inline_keyboard"] for b in r] == ["main/p0", "‹ Back"])
 MAIL.run("DELETE FROM addresses WHERE address LIKE 'main/p%'"); topics.clear(); K["tg"] = lambda m, *a, **p: gone(500, b"")() if m == "createForumTopic" else tg2(m, *a, **p)
 otap(b["callback_data"]); check("a topic that couldn't be opened: said in this chat", wait(lambda: any("That didn't work" in p.get("text", "") for _, p in topics)))
 K["tg"] = tg

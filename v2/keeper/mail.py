@@ -188,6 +188,7 @@ class Mailbox:
             self.restatus("unread", address, "recipient = ? AND kind != 'said' AND status = 'new'", address)  # told; it doesn't start a session by itself any more
             was_cut = self.at(address)["cuts"]
         return " ".join(["[mailbox]"] * bool(new or was_cut) + ["Your last turn was cut off: read open shows what isn't finished."] * bool(was_cut) +
+                        ["What is of kind said there are the owner's own words in your topic: answer them here, in full."] * bool(was_cut and self.answering(address)) +
                         ["New: " + ", ".join(f"#{m['id']} ({m['kind']} from {m['sender']})" for m in new) + ". Read with the mailbox's read tool."] * bool(new))
 
     def decide(self, message, go):

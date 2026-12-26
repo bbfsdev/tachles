@@ -148,7 +148,7 @@ M.turn("main/top", True); M.waiting(["main"], ["main/top"]); M.started("main/top
 said_ = []; M.tell = lambda a, t: said_.append((a, t)); M.turn("main/top", True); M.waiting(["main"], ["main/top"])
 check("failed twice: said in its topic too", said_ and said_[0][0] == "main/top" and "failed twice" in said_[0][1])
 check("... and the words that failed come again with something new", not top() and (M.hear("main/top", "D"), M.started("main/top"), M.said("main/top"))[2] == "C\n\nD")
-M.hear("main/top", "E"); M.said("main/top"); M.started("main/top"); check("the keeper dies right after handing over the owner's words: a cut-off turn", "cut off" in M.news("main/top")); M.turn("main/top", False)
+M.hear("main/top", "E"); M.said("main/top"); M.started("main/top"); check("the keeper dies right after handing over the owner's words: a cut-off turn", "cut off" in (n := M.news("main/top")) and "owner's own words" in n); M.turn("main/top", False)
 for t in ("F", "/model x", "G"): M.hear("main/top", t)
 check("a /command comes alone", [M.said("main/top") for _ in range(4)] == ["F", "/model x", "G", ""]); M.turn("main/top", False)
 check("no session can speak as the owner", refused(M.send, "main", "main/top", "said", "x") and refused(M.open, "main", "project", "owner", "X", "x"))

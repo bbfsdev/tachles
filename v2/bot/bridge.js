@@ -162,7 +162,7 @@ async function session(caps, mcpServers) {
       process.exit(1);
     }
     await fetch(`${keeper}/reply`, { method: 'POST', headers: auth, body: reply.trim() || (mail ? '' : '(no reply)') })
-      .then(r => r.ok || console.log(`keeper: reply HTTP ${r.status}`), e => console.log(`keeper: ${e.message}`));
+      .then(r => r.ok || console.log(`keeper: reply HTTP ${r.status}`), e => { first = '?fresh'; console.log(`keeper: ${e.message}`); });  // it died in the middle: be told of this turn again
     if (restart) process.exit(0);  // a reload failed with a message in hand: a fresh start loads the tools cleanly
     if (text.startsWith('/model')) await auto();  // another model may have auto mode, or not
   }
