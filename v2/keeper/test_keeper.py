@@ -299,11 +299,14 @@ check("its question comes in its topic", intopic("Session main/a asks: «rm y»"
 inmain = lambda sub, t=8: wait(lambda: any(m == "sendMessage" and p.get("message_thread_id") == 900 and sub in p["text"] for m, p in topics), t)
 owner("in main", 900); check("the main chat has a topic: what is written there or outside goes to it", inmain("main chat") and MAIL.at("main")["topic"] == 900 and K["inbox"].get(timeout=1) == "in main" and (owner("outside"), K["inbox"].get(timeout=1))[1] == "outside")
 api("/reply", b"from main"); check("its answers come there", inmain("from main"))
+t = threading.Thread(target=lambda: api("/ask", b'{"title": "rm z", "options": ["Yes", "No"]}')); t.start(); check("... and its questions", inmain("The bot asks: «rm z»")); tap_choice(1); t.join(10)
+MAIL.set_topic("main", None); topics.clear(); owner("again"); check("no main topic: made at the owner's next message", inmain("main chat") and MAIL.at("main")["topic"] == 900 and K["inbox"].get(timeout=1) == "again")
+t = threading.Thread(target=lambda: K["choose"]("a service asks", ["Yes"], 8, ai=True)); t.start(); check("a question from no session: in the main topic", inmain("a service asks")); tap_choice(0); t.join(10)
 owner("/away", 900); check("/away doesn't remove it", inmain("/away is for a task") and MAIL.at("main")["topic"] == 900 and not any(m == "deleteForumTopic" for m, _ in topics))
 check("in view, made only by the keeper", ("setMySettings", {"has_topics_enabled": True, "has_topic_sidebar": True, "allows_users_to_create_topics": False}) in topics)
 owner("who are you", 999); check("a topic of no task: said so there", wait(lambda: any(p.get("message_thread_id") == 999 and "belongs to no task" in p["text"] for m, p in topics if m == "sendMessage")))
 topics.clear(); owner("/tasks"); check("/tasks: an open one is a link", wait(lambda: any(p.get("reply_markup", {}).get("inline_keyboard", [[{}]])[0][0].get("url") == "https://t.me/bot/501" for _, p in topics)))
-K["TG"] = f"http://127.0.0.1:{T.server_port}"; codes.clear(); hits.clear(); MAIL.show("main/a", "the \"list\"", MAIL.put_file("main/a", 'a"b.txt', b"x")); check("a file for the owner", hits == ["/bott/sendDocument"])
+K["TG"] = f"http://127.0.0.1:{T.server_port}"; codes.clear(); hits.clear(); K["tg"] = real_tg; MAIL.show("main/a", "the \"list\"", MAIL.put_file("main/a", 'a"b.txt', b"x")); check("a file for the owner", hits == ["/bott/sendDocument"]); K["tg"] = tg2
 owner("/away", 501); check("/away: the topic goes, the task stays", wait(lambda: MAIL.at("main/a")["topic"] is None) and ("deleteForumTopic", {"chat_id": "1", "message_thread_id": 501}) in topics and not MAIL.at("main/a")["closed"])
 owner("/away"); check("/away outside a topic: said so, not a message for the assistant", wait(lambda: any("/away is for a task" in p.get("text", "") for _, p in topics)) and K["inbox"].empty())
 def gone(code, body):
@@ -319,19 +322,22 @@ MAIL.set_topic("main", 900); reqs = []; slept = []; realsleep, K["time"] = K["ti
 def net(*steps):
     steps = iter(steps); reqs.clear(); slept.clear()
     def f(q, *a, **k):
-        reqs.append(json.loads(q.data)); x = next(steps)
+        reqs.append(json.loads(q.data) if q.data[:1] == b"{" else q.data); x = next(steps)
         if isinstance(x, Exception): raise x
         return io.BytesIO(json.dumps({"result": x}).encode())
     return f
-urllib.request.urlopen = net(urllib.error.HTTPError("u", 400, "x", {}, io.BytesIO(b"message thread not found")), {"message_id": 1})
-K["write"]("kept", message_thread_id=900); check("the main topic deleted some other way: its words come outside topics", [q.get("message_thread_id") for q in reqs] == [900, None] and MAIL.at("main")["topic"] is None)
+nothread = lambda: urllib.error.HTTPError("u", 400, "x", {}, io.BytesIO(b"message thread not found"))
+urllib.request.urlopen = net(nothread(), 1, nothread(), 1)
+K["write"]("k" * 3000, message_thread_id=900); check("the main topic deleted some other way: its words come outside topics, all of them", [q.get("message_thread_id") for q in reqs] == [900, None, 900, None] and MAIL.at("main")["topic"] is None)
+MAIL.set_topic("main", 901); K["tg"] = real_tg; urllib.request.urlopen = net(nothread(), 1); MAIL.show("main", "f", MAIL.put_file("main", "f.txt", b"DATA"))
+check("... and its files", [b"message_thread_id" in q for q in reqs] == [True, False] and all(b"DATA" in q for q in reqs) and MAIL.at("main")["topic"] is None)
 urllib.request.urlopen = net(ConnectionResetError(104, "reset"), urllib.error.URLError(ConnectionResetError(104, "reset")), True)
-check("the connection dropped twice: again", real_tg("createForumTopic", "t", name="x") is True and slept == [2, 5])
+check("the connection dropped twice: again", real_tg("setMySettings", "t") is True and slept == [2, 5])
 def fails(m, e, n):
     urllib.request.urlopen = net(*[e] * 3)
     try: real_tg(m, "t"); return False
     except OSError: return len(reqs) == n
-check("... but not for ever, nor after a timeout, nor polling", fails("setMySettings", ConnectionResetError(), 3) and fails("setMySettings", socket.timeout(), 1) and fails("setMySettings", urllib.error.URLError(socket.timeout()), 1) and fails("getUpdates", ConnectionResetError(), 1))
+check("... but not for ever, nor after a timeout, nor polling", fails("setMySettings", ConnectionResetError(), 3) and fails("setMySettings", socket.timeout(), 1) and fails("setMySettings", urllib.error.URLError(socket.timeout()), 1) and fails("getUpdates", ConnectionResetError(), 1) and fails("createForumTopic", ConnectionResetError(), 1))
 K["time"] = realsleep; urllib.request.urlopen = o
 MAIL.set_topic("main/a", 501); topics.clear()
 busy = []; K["tg"] = lambda m, *a, **p: (busy.append(MAIL.answering("main/a")), MAIL.topic_gone(501), tg2(m, *a, **p))[1]

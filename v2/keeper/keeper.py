@@ -55,20 +55,33 @@ def note(who, text):
 POSE = re.compile(r"^(?:[\W_]*(?:keeper\b|[🔒🔐🔏]))+[\W_]*", re.I)  # the assistant's text may not start like the keeper's (look-alikes aside: only a 🔒 message with buttons is the keeper's)
 
 
-def tg(method, token=None, **params):
+was_main = set()  # topics the main chat had: what is still on its way there goes outside topics
+
+
+def form(params, f):
+    """A file with its fields, as Telegram takes it -> body, content type."""
+    b, name = secrets.token_hex(16), re.sub(r'[\r\n"\\]', "_", f["name"])
+    body = "".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in params.items())
+    body += f'--{b}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
+    return body.encode() + f["data"] + f"\r\n--{b}--\r\n".encode(), f"multipart/form-data; boundary={b}"
+
+
+def tg(method, token=None, file=None, **params):
     if method in ("sendMessage", "editMessageText") and params.get("chat_id") == OWNER:
         note("keeper" if token == KEEPER else "ai", params["text"])
-    req = urllib.request.Request(f"{TG}/bot{token or TOKEN}/{method}", json.dumps(params).encode(),
-                                 {"Content-Type": "application/json"})
+    body, ctype = form(params, file) if file else (json.dumps(params).encode(), "application/json")
+    req = urllib.request.Request(f"{TG}/bot{token or TOKEN}/{method}", body, {"Content-Type": ctype})
     for wait in (2, 5, None):  # Telegram busy (429, 5xx): again, so a message or a question isn't lost (twice after a 5xx is possible, and better)
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 return json.load(r)["result"]
         except urllib.error.HTTPError as e:
             if e.code == 400 and params.get("message_thread_id") and b"thread not found" in e.read():
-                if MAIL.topic_gone(params.pop("message_thread_id")):  # deleted some other way: /tasks offers the task again
-                    return tg(method, token, **params)  # the main chat's words are never lost: outside topics
-            if wait is None or method != "sendMessage" or e.code != 429 and e.code < 500:  # only messages are worth waiting for
+                if MAIL.topic_gone(t := params.pop("message_thread_id")):  # deleted some other way: /tasks offers the task again
+                    was_main.add(t)
+                if t in was_main:
+                    return tg(method, token, file, **params)
+            if wait is None or method not in ("sendMessage", "sendDocument") or e.code != 429 and e.code < 500:  # only messages are worth waiting for
                 raise
             try:
                 wait = json.load(e)["parameters"]["retry_after"]
@@ -77,8 +90,8 @@ def tg(method, token=None, **params):
             if wait > 30:  # an open question must end before the bot gives up on it (300 s)
                 raise
             time.sleep(wait)
-        except OSError as e:  # the connection dropped: again, whatever it was; a timeout took long enough, and polling goes on by itself
-            if wait is None or method == "getUpdates" or isinstance(getattr(e, "reason", e), socket.timeout):
+        except OSError as e:  # the connection dropped: again; not after a timeout (long enough), polling (goes on by itself) or a new topic (there could be two)
+            if wait is None or method in ("getUpdates", "createForumTopic") or isinstance(getattr(e, "reason", e), socket.timeout):
                 raise
             time.sleep(wait)
 
@@ -532,14 +545,8 @@ def show(text, f, topic):
     where = at(topic)
     if not f:
         return write(text, **where)
-    b, name = secrets.token_hex(16), re.sub(r'[\r\n"\\]', "_", f["name"])
-    fields = {"chat_id": OWNER, "caption": POSE.sub("", text), **where}
-    body = "".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in fields.items())
-    body += f'--{b}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
-    note("ai", f"(file) {name}")
-    with urllib.request.urlopen(urllib.request.Request(f"{TG}/bot{TOKEN}/sendDocument", body.encode() + f["data"] + f"\r\n--{b}--\r\n".encode(),
-                                                       {"Content-Type": f"multipart/form-data; boundary={b}"}), timeout=120):
-        pass
+    note("ai", f"(file) {f['name']}")
+    tg("sendDocument", file=f, chat_id=OWNER, caption=POSE.sub("", text), **where)
 
 
 def tell(address, text):
