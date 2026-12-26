@@ -147,7 +147,10 @@ check("reading or marking the owner's words doesn't swallow them", M.said("main/
 M.turn("main/top", True); M.waiting(["main"], ["main/top"]); M.started("main/top"); M.news("main/top")
 said_ = []; M.tell = lambda a, t: said_.append((a, t)); M.turn("main/top", True); M.waiting(["main"], ["main/top"])
 check("failed twice: said in its topic too", said_ and said_[0][0] == "main/top" and "failed twice" in said_[0][1])
-check("... and the words that failed come again with something new", not top() and (M.hear("main/top", "D"), M.started("main/top"), M.said("main/top"))[2] == "C")
+check("... and the words that failed come again with something new", not top() and (M.hear("main/top", "D"), M.started("main/top"), M.said("main/top"))[2] == "C\n\nD")
+M.hear("main/top", "E"); M.said("main/top"); M.started("main/top"); check("the keeper dies right after handing over the owner's words: a cut-off turn", "cut off" in M.news("main/top")); M.turn("main/top", False)
+for t in ("F", "/model x", "G"): M.hear("main/top", t)
+check("a /command comes alone", [M.said("main/top") for _ in range(4)] == ["F", "/model x", "G", ""]); M.turn("main/top", False)
 check("no session can speak as the owner", refused(M.send, "main", "main/top", "said", "x") and refused(M.open, "main", "project", "owner", "X", "x"))
 M.owner_spoke(); M.started("main/top"); M.turn("main/top", False)
 for i in range(5): M.send("main", "main/top", "note", "x"); M.send("main", "main/two", "note", "x")
@@ -158,7 +161,7 @@ g = M.put_file("main/top", "r.txt", b"r"); M.show("main/top", "half done"); M.sh
 check("show: a text, a file of its own", [s[0] for s in shown] == ["half done", ""] and shown[1][1]["name"] == "r.txt" and refused(M.show, "main/two", file=g) and refused(M.show, "main/top"))
 for i in range(8): M.show("main/top", "x")
 check("show: not for ever", "enough" in refused(M.show, "main/top", "x") and M.show("main", "x") == "shown")
-said_.clear(); M.close("main", "main/top"); check("closed: said in its topic", said_[0][0] == "main/top" and "Closed by main" in said_[0][1] and (M.close("main", "main/top"), len(said_))[1] == 1)
+said_.clear(); M.hear("main/top", "wait"); M.close("main", "main/top"); check("closed: said in its topic", said_[0][0] == "main/top" and "Closed by main. What you wrote last was not answered" in said_[0][1] and (M.close("main", "main/top"), len(said_))[1] == 1)
 
 mail.FILES = 1000
 check("one session's files have a total", M.put_file("main/two", "x", b"x" * 900) and M.put_file("main/two", "x", b"x" * 200) is None and M.put_file("web/css", "x", b"x" * 200))

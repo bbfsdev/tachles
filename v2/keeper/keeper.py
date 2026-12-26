@@ -439,9 +439,8 @@ def post(text, rows, ai=False, **where):
     """Buttons in the keeper chat, or (ai: what the assistant started) in the assistant's own chat, marked 🔒: there too
     only the keeper sends buttons and gets the taps -> (the bot that sent it, its text, the message)."""
     if ai and TOKEN:
-        mine = f"🔒 Keeper: {text}{TAIL}"  # the buttons, which the assistant can't send, are what is the keeper's
-        try:
-            return TOKEN, mine, tg("sendMessage", TOKEN, chat_id=OWNER, text=mine, link_preview_options={"is_disabled": True}, reply_markup={"inline_keyboard": rows}, **where)
+        try:  # the buttons, which the assistant can't send, are what is the keeper's
+            return TOKEN, f"🔒 Keeper: {text}{TAIL}", keeper_says(text + TAIL, rows, **where)
         except Exception as e:  # e.g. the owner never opened the assistant's chat: the keeper chat then
             print(f"telegram: {e}")
     return KEEPER, text, say(text, rows)
@@ -502,9 +501,13 @@ def limit(text):
     say(f"{m[1]}: up to {m[2]} messages in a conversation without you." if m and MAIL.set_max(m[1], int(m[2])) else "Like this: /limit website/fix-login 20. /sessions shows the names.")
 
 
+def at(topic):
+    return {"message_thread_id": topic} if topic else {}
+
+
 def thread(address):
     """Where a session's words go: its topic in the assistant's chat, if the owner opened one."""
-    return {"message_thread_id": t} if (t := MAIL.at(address)["topic"]) else {}
+    return at(MAIL.at(address)["topic"])
 
 
 def write(text, **where):
@@ -516,11 +519,11 @@ def write(text, **where):
 
 def keeper_says(text, rows=None, **where):
     """The keeper's own word in the assistant's chat."""
-    return tg("sendMessage", chat_id=OWNER, text=f"🔒 Keeper: {text}", **({"reply_markup": {"inline_keyboard": rows}} if rows else {}), **where)
+    return tg("sendMessage", TOKEN, chat_id=OWNER, text=f"🔒 Keeper: {text}", link_preview_options={"is_disabled": True}, **({"reply_markup": {"inline_keyboard": rows}} if rows else {}), **where)
 
 
 def show(text, f, topic):
-    where = {"message_thread_id": topic} if topic else {}
+    where = at(topic)
     if not f:
         return write(text, **where)
     b, name = secrets.token_hex(16), re.sub(r'[\r\n"\\]', "_", f["name"])
@@ -583,27 +586,38 @@ def open_topic(arg, msg, **where):
     keeper_says("Open:", [[topic_link(a["address"], topic)]], **where)
 
 
-def away(topic):
+def away(message_thread_id):
     with topics_lock:
         try:
-            tg("deleteForumTopic", chat_id=OWNER, message_thread_id=topic)
+            tg("deleteForumTopic", chat_id=OWNER, message_thread_id=message_thread_id)
         except urllib.error.HTTPError as e:
             if e.code != 400:  # 400: it's gone already
                 raise
-        MAIL.topic_gone(topic)
+        MAIL.topic_gone(message_thread_id)
+
+
+def here(f, *args, **where):
+    """For the owner's taps and commands in the assistant's chat: in the background, and a failure is said where they are."""
+    def go():
+        try:
+            f(*args, **where)
+        except Exception as e:
+            print(f"topics: {e}")
+            keeper_says("That didn't work. Try again.", **where)
+    bg(go)
 
 
 def topic_of(m):
-    return {"message_thread_id": m["message_thread_id"]} if m.get("is_topic_message") else {}
+    return at(m.get("is_topic_message") and m["message_thread_id"])
 
 
 def on_words(text, **where):
     """The owner's message in the assistant's chat: a command for the keeper, a session's (in its topic), or the main chat's."""
     topic = where.get("message_thread_id")
     if text == "/tasks":
-        bg(tasks, **where)
+        here(tasks, **where)
     elif text == "/away":
-        bg(away, topic) if topic else bg(keeper_says, "/away is for a task's topic: write it there.")
+        here(away, **where) if topic else bg(keeper_says, "/away is for a task's topic: write it there.")
     elif not topic:
         inbox.put(text)
         MAIL.owner_spoke()
@@ -686,7 +700,7 @@ def on_ai(u, token):
             return go_on(q, token)
         if q["data"].startswith("o:"):
             if str(q["from"]["id"]) == OWNER:
-                bg(open_topic, q["data"][2:], q["message"]["message_id"], **topic_of(q["message"]))
+                here(open_topic, q["data"][2:], q["message"]["message_id"], **topic_of(q["message"]))
                 bg(tg, "answerCallbackQuery", token, callback_query_id=q["id"])
             return
         if not q["data"].startswith("m:"):
@@ -912,7 +926,7 @@ class Api(Base):
         if not (me == "main" or where):  # the owner hears a session in its topic only; without one this is just the end of a turn
             return self.reply(200)
         try:
-            write(text if asked else flat(text, 300), **where)  # what it did by itself: a line
+            write(text if asked or len(text) <= 300 else flat(text, 300) + "…", **where)  # what it did by itself: a line
         except Exception as e:
             print(f"telegram: {e}")
             return self.reply(502)

@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 lock = threading.Condition()
 gone = set()  # deleted topics
+METHODS = {"sendMessage", "editMessageText", "editMessageReplyMarkup", "deleteMessage", "answerCallbackQuery", "sendDocument", "setMySettings", "createForumTopic", "deleteForumTopic"}  # those the keeper may use, all in the real API
 updates, sent, files, shown, ids = {}, [], {}, {}, itertools.count(1000)  # token -> pending updates; the bots' calls; file_id -> bytes; message_id -> it as shown
 
 
@@ -58,6 +59,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True, "result": {"id": 1, "is_bot": True, "username": token.split(":")[0] + "_bot"}})
         if method == "getFile":
             return self.reply(200, {"ok": True, "result": {"file_id": a["file_id"], "file_path": f"documents/{a['file_id']}"}})
+        if method not in METHODS:
+            return self.reply(404, {"ok": False, "description": "Not Found"})
         if a.get("message_thread_id") in gone:
             return self.reply(400, {"ok": False, "description": "Bad Request: message thread not found"})
         if method == "deleteForumTopic":

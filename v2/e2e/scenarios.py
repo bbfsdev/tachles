@@ -857,6 +857,8 @@ STEPS = [
 BASE = (pairing, ai_token, web_browsing_on, claude_on)  # the others need these; the rest build on each other only a little
 ONLY = os.environ.get("ONLY")  # a regex: just these steps (and BASE), while working on something; a full run has no ONLY
 STEPS = [s for s in STEPS if not ONLY or s[1] in BASE or re.search(ONLY, s[0])]
+if len(STEPS) == len(BASE):
+    sys.exit(f"no step matches ONLY={ONLY}")
 passed = 0
 for name, f in STEPS:
     start_over()

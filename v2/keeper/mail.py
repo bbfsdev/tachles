@@ -2,6 +2,7 @@
 An address and its inbox stay when its session ends or another AI takes over. The sender comes from the caller's key, never
 from a message; a message's text never changes and is never an approval."""
 import contextlib
+import itertools
 import json
 import re
 import secrets
@@ -89,6 +90,11 @@ class Mailbox:
         for m in self.rows(f"SELECT id FROM mail WHERE {where}", *args):
             self.status(m["id"], status, who)
 
+    def put(self, sender, to, pair, kind, text, status, who, re=None, file=None):
+        i = self.run("INSERT INTO messages (sender, recipient, pair, re, kind, text, file, time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", sender, to, pair, re, kind, text, file, time.time()).lastrowid
+        self.status(i, status, who)
+        return i
+
     # --- the keeper's side
 
     def caller(self, key):
@@ -111,17 +117,22 @@ class Mailbox:
 
     def hear(self, address, text, who="owner"):
         with self.together():
-            self.status(self.run("INSERT INTO messages (sender, recipient, pair, kind, text, time) VALUES (?, ?, 'owner', 'said', ?, ?)", who, address, text, time.time()).lastrowid, "new", who)
+            self.put(who, address, "owner", "said", text, "new", who)
             if who == "owner":
                 self.owner_spoke(address)
 
     def said(self, address):
-        """The next of them, or ""; after a cut-off turn, news() first tells what isn't finished."""
+        """All that wait, together (so a correction comes with what it corrects), or ""; a /command alone, the keeper's words
+        apart from the owner's. After a cut-off turn, news() first tells what isn't finished."""
         with self.together():
-            m = not self.at(address)["cuts"] and self.row("SELECT * FROM mail WHERE recipient = ? AND kind = 'said' AND status = 'new' ORDER BY id", address)
-            if m:
+            ms = [] if self.at(address)["cuts"] else self.rows("SELECT * FROM mail WHERE recipient = ? AND kind = 'said' AND status = 'new' ORDER BY id", address)
+            alone = lambda m: m["text"].startswith("/") or m["sender"] == "keeper"
+            ms = ms[:1] if ms and alone(ms[0]) else list(itertools.takewhile(lambda m: not alone(m), ms))
+            for m in ms:
                 self.status(m["id"], "taken", address)
-        return m["text"] if m else ""
+            if ms:
+                self.turn(address, True)  # now, not later: a keeper that dies here finds a cut-off turn
+        return "\n\n".join(m["text"] for m in ms)
 
     def answering(self, address):
         """Is its turn about the owner's words?"""
@@ -153,9 +164,7 @@ class Mailbox:
         """It failed twice in a row: it waits for a new message, and its parent is told."""
         self.restatus("unread", "keeper", "recipient = ? AND (status = 'new' OR status = 'read' AND kind IN ('question', 'task') OR status = 'taken' AND kind = 'said')", a["address"])  # told again, but only when something new comes
         self.turn(a["address"], False)
-        i = self.run("INSERT INTO messages (sender, recipient, pair, kind, text, time) VALUES ('keeper', ?, 'keeper', 'note', ?, ?)", a["parent"],
-                     f"{a['address']} failed twice in a row (an error, or no end after 15 minutes) and stopped. Its messages stay open. A new message makes it try again.", time.time()).lastrowid
-        self.status(i, "new", "keeper")
+        self.put("keeper", a["parent"], "keeper", "note", f"{a['address']} failed twice in a row (an error, or no end after 15 minutes) and stopped. Its messages stay open. A new message makes it try again.", "new", "keeper")
         self.tell(a["address"], "This failed twice in a row and stopped. Write here to try again.")
 
     def started(self, address):
@@ -251,8 +260,7 @@ class Mailbox:
             ask = hold and pair not in self.asked  # one question per conversation
             if ask:
                 self.asked.add(pair)
-            i = self.run("INSERT INTO messages (sender, recipient, pair, re, kind, text, file, time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", me, to, pair, re, kind, text, file, time.time()).lastrowid
-            self.status(i, "held" if hold else "new", "mailbox")
+            i = self.put(me, to, pair, kind, text, "held" if hold else "new", "mailbox", re, file)
             if kind in ("answer", "done") and (q := self.row("SELECT * FROM mail WHERE id = ? AND recipient = ?", re, me)) and q["status"] != "done":
                 self.status(re, "done", me)
         if ask:
@@ -317,10 +325,11 @@ class Mailbox:
                 raise Refused("only main or its project closes one")
             if still := self.rows("SELECT address FROM addresses WHERE parent = ? AND closed IS NULL", address):
                 raise Refused("still open under it: " + ", ".join(a["address"] for a in still))
+            lost = self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND status IN ('new', 'unread', 'taken')", address)
             self.turn(address, False)
             now = self.run("UPDATE addresses SET closed = ? WHERE address = ? AND closed IS NULL", time.time(), address).rowcount
         if now:
-            self.tell(address, f"Closed by {me}. The main chat can open it again; /away removes this topic.")
+            self.tell(address, f"Closed by {me}. {'What you wrote last was not answered. ' if lost else ''}The main chat can open it again; /away removes this topic.")
         return "closed"
 
     def show(self, me, text="", file=None):
@@ -334,10 +343,9 @@ class Mailbox:
             f = file is not None and self.take_file(me, file)
             if not f and (file is not None or not str(text).strip()):
                 raise Refused("a text, or a file's number from: mailfile put <path>")
-            if f and len(str(text)) > 900:  # Telegram's captions end at 1024
-                raise Refused("with a file: a text of up to 900 characters")
-            i = self.run("INSERT INTO messages (sender, recipient, pair, kind, text, file, time) VALUES (?, 'owner', 'owner', 'shown', ?, ?, ?)", me, str(text)[:4000], file, time.time()).lastrowid
-            self.status(i, "done", me)
+            if f and len(str(text)) > 500:  # Telegram's captions end at 1024, an emoji counts 2
+                raise Refused("with a file: a text of up to 500 characters")
+            self.put(me, "owner", "owner", "shown", str(text)[:4000], "done", me, file=file)
         try:
             self.on_show(str(text), f, topic)
         except Exception as e:  # Telegram's answer
@@ -390,6 +398,6 @@ TOOLS = [
          ("type", "name", "title", "text"), type={"type": "string", "enum": ["project", "task"]}, name={**TEXT, "description": "short-name-like-this"}, title=TEXT, text=TEXT,
          parent={**TEXT, "description": "a task's project, e.g. website"}),
     tool("close", "Close a project or a task that is over. Its files and messages stay; it can be opened again.", ("address",), address=TEXT),
-    tool("show", "Show the owner a file or a line of progress now, in your topic (the main chat: there). Your answer reaches them by itself: don't show it.",
+    tool("show", "Show the owner a file or a line of progress now, in your topic (the main chat: there). Your answer to what they wrote reaches them by itself: don't show it. After a [mailbox] line only a short line does: show a result they wait for.",
          text=TEXT, file={**NUMBER, "description": "a file's number from: mailfile put <path>"}),
 ]
