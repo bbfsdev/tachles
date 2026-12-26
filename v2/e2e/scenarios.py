@@ -663,6 +663,64 @@ def bot_has_no_webfetch():
     ai_result("e2e echo: e2e: fetch")
 
 
+def in_bot(*a):
+    return docker("exec", f"{P}-claude-bot-1", *a)
+
+
+def a_task_works():
+    """The real bot: main opens a task, its own process works on it and answers, main tells the owner."""
+    send("e2e: open task one job: tidy", token=AT)
+    ai_result("RESULT: .*task/one")
+    ai_result("RESULT: .*did tidy")
+    send("e2e: who else", token=AT)
+    ai_result("RESULT: .*task/one")
+    for _ in range(60):  # idle: its process ends
+        if "end task/one: 0" in docker("logs", f"{P}-claude-bot-1"):
+            break
+        time.sleep(2)
+    else:
+        raise AssertionError("the idle task still runs")
+
+
+def a_task_gets_a_file():
+    """A file goes from one session to another, with no question; only from the work folder. The ended task starts again."""
+    in_bot("sh", "-c", "echo hello-file > ~/work/list.txt; ln -sf /etc/passwd ~/work/link.txt")
+    send("e2e: run mailfile put link.txt", token=AT)
+    ai_result("RESULT: .*only files in your work folder")
+    send("e2e: run mailfile put list.txt", token=AT)
+    n = re.search(r"RESULT: (\d+)", ai_result(r"RESULT: \d+")["params"]["text"])[1]
+    send(f"e2e: send task/one {n} file: {n}", token=AT)
+    for _ in range(60):
+        if "hello-file" in in_bot("sh", "-c", "cat ~/sessions/task/one/work/files/*"):
+            return
+        time.sleep(1)
+    raise AssertionError("the file didn't arrive")
+
+
+def two_sessions_dont_loop():
+    """Two sessions that answer each other for ever: held at the limit, the owner asked once; Stop ends it, and the chat still works."""
+    send("e2e: open task loop ping", token=AT)
+    tap(said("main and task/loop wrote each other many times|task/loop and main wrote each other many times"), "^Stop$")
+    time.sleep(5)
+    n = docker("exec", f"{P}-keeper-1", "python", "-c", "import sqlite3; print(sqlite3.connect('/home/keeper/mailbox.db').execute(\"select count(*) from messages where 'task/loop' in (sender, recipient)\").fetchone()[0])")
+    assert 5 <= int(n) <= 6, f"{n} messages"
+    send("still there?", token=AT)
+    ai_said("e2e echo: still there")
+
+
+def sessions_shown_and_kept():
+    """/sessions in the keeper chat; the sessions and their mail are there after both restart; no key, no mail."""
+    docker("restart", f"{P}-keeper-1", f"{P}-claude-bot-1")
+    time.sleep(12)
+    start_over()
+    send("/sessions")
+    said("task/one: idle.*did tidy")
+    code = in_bot("node", "-e", "Promise.all(['next','wake?running=','file/1'].map(p => fetch('http://keeper:8080/'+p).then(r => r.status))).then(s => console.log(s.join()))")
+    assert code.strip() == "401,401,401", code
+    send("hello again", token=AT)
+    ai_said("e2e echo: hello again")
+
+
 def bot_reads_whatsapp_as_allowed():
     send("e2e: chats", token=AT)
     t = ai_result("RESULT: ")["params"]["text"]
@@ -721,6 +779,10 @@ STEPS = [
     ("auto mode off: other commands ask the owner, whatever settings the bot wrote itself; No and Yes work", bot_asks_the_owner),
     ("auto mode on, then a model without it: the bot asks", bot_asks_after_a_model_switch),
     ("the bot has no WebFetch", bot_has_no_webfetch),
+    ("a task: its own session works, answers, and ends when idle", a_task_works),
+    ("a file from one session to another, only from the work folder; an ended task starts again", a_task_gets_a_file),
+    ("two sessions in a loop: stopped at the limit, the owner decides", two_sessions_dont_loop),
+    ("sessions and mail kept after a restart; nothing without a key", sessions_shown_and_kept),
     ("no secret in any log, record, transcript or chat message", no_secrets_leaked),
 ]
 

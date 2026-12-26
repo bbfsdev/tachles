@@ -6,6 +6,7 @@ services:
     environment:
       ANTHROPIC_BASE_URL: https://fakeclaude
       CLAUDE_CODE_OAUTH_TOKEN: e2e-not-a-real-token
+      IDLE_MINUTES: "0.5"
       NODE_EXTRA_CA_CERTS: /home/bot/.e2e-ca.pem
     volumes: [bot-policy:/etc/claude-code:ro]   # the settings e2e/run.sh puts there
 volumes:

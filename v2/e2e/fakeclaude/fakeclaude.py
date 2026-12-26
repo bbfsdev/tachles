@@ -3,6 +3,9 @@ proxy, as it reaches the real one), scripted answers so the real bot (bridge.js 
   "e2e: read <url>"  -> a call to the browse tool, then "RESULT: <what it returned>"
   "e2e: chats"       -> a call to WhatsApp's list_chats, then "RESULT: ..."
   "e2e: run <command>", "e2e: search", "e2e: fetch" -> a call to Bash, WebSearch, WebFetch, then "RESULT: ..."
+  "e2e: open <type> <name> <text>" -> the mailbox's open; "e2e: who else" -> its who
+  a [mailbox] line   -> read; then by what the message says: "job: <x>" is answered "did <x>", "file: <n>" fetches it,
+                        "ping" is answered "ping" (for ever), else "RESULT: ..."
   "e2e: who"         -> whether the bot's own instructions (bot/CLAUDE.md) came along
   anything else      -> "e2e echo: <the message>"."""
 import itertools
@@ -32,12 +35,24 @@ def answer(req):
     answered.update(b.get("tool_use_id") for b in results)
     if results and used.get(results[-1].get("tool_use_id")) != "ToolSearch":
         c = results[-1].get("content")
+        if used.get(results[-1].get("tool_use_id")) == "mcp__mailbox__read" and (got := re.search(r"\[\{.*\}\]", text_of(c), re.S)):
+            m = json.loads(got[0])[-1]
+            if j := re.match(r"job: (.*)", m["text"]):
+                return "tool", "mcp__mailbox__send", {"to": m["from"], "kind": "answer", "text": "did " + j[1], "re": m["id"]}
+            if j := re.match(r"file: (\d+)", m["text"]):
+                return "tool", "Bash", {"command": f"mailfile get {j[1]}", "description": "e2e"}
+            if m["text"] == "ping":
+                return "tool", "mcp__mailbox__send", {"to": m["from"], "kind": "question", "text": "ping"}
         return "text", "RESULT: " + " ".join((text_of(c) if c else "").split())[:1500]
     pieces = [t for m in msgs if m.get("role") == "user" for b in (blocks_(m) or [{"type": "text", "text": m.get("content") or ""}])
               if b.get("type") == "text" and (t := text_of([b]).strip()) and t != "Tool loaded."]
     said = pieces[-1] if pieces else ""  # the owner's last words (Claude Code merges them with tool replies)
     tools = {t.get("name", "") for t in req.get("tools") or []}
-    want = (("mcp__galshan__browse", {"url": m[1]}) if (m := re.search(r"e2e: read (\S+)", said)) else
+    want = (("mcp__mailbox__read", {}) if said.startswith("[mailbox]") else
+            ("mcp__mailbox__open", {"type": m[1], "name": m[2], "title": m[2], "text": m[3]}) if (m := re.search(r"e2e: open (\S+) (\S+) (.+)", said)) else
+            ("mcp__mailbox__send", {"to": m[1], "kind": "note", "text": m[3], "file": int(m[2])}) if (m := re.search(r"e2e: send (\S+) (\d+) (.+)", said)) else
+            ("mcp__mailbox__who", {}) if "e2e: who else" in said else
+            ("mcp__galshan__browse", {"url": m[1]}) if (m := re.search(r"e2e: read (\S+)", said)) else
             ("mcp__whatsapp__list_chats", {}) if "e2e: chats" in said else
             ("Bash", {"command": m[1], "description": "e2e"}) if (m := re.search(r"e2e: run (.+)", said)) else
             ("WebSearch", {"query": "e2e query"}) if "e2e: search" in said else

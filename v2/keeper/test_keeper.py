@@ -4,7 +4,7 @@ import json, os, sys, tempfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keeper.py")
-os.environ.update(TG_KEEPER_TOKEN="k", TG_OWNER_ID="1", TG_AI_TOKEN="")
+os.environ.update(TG_KEEPER_TOKEN="k", TG_OWNER_ID="1", TG_AI_TOKEN="", MAILBOX=":memory:")
 src = open(SRC).read().split("\nif TOKEN:\n    threading.Thread(target=poll")[0]
 K = {"__name__": "keeper"}
 exec(compile(src, "keeper.py", "exec"), K)
@@ -242,12 +242,42 @@ check("Telegram down for a moment (502): sends again", busy("sendMessage", (502,
 check("still busy the third time: gives up", busy("sendMessage", *[(429, 0)] * 5) == (429, 3))
 check("told to wait too long, a refused message, the poller, an edit: no retry", [busy("sendMessage", (429, 31)), busy("sendMessage", (400, None)), busy("getUpdates", (502, None)), busy("editMessageText", (429, 0))] == [(429, 1), (400, 1), (502, 1), (429, 1)])
 B = ThreadingHTTPServer(("127.0.0.1", 0), K["Api"]); threading.Thread(target=B.serve_forever, daemon=True).start()
+MAIL = K["MAIL"]; key = lambda a: MAIL.row("SELECT key FROM addresses WHERE address = ?", a)["key"]
+def api(path, body=None, me="main", k=None):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{B.server_port}{path}", body, {"Authorization": f"Bearer {k or key(me)}"}), timeout=20) as r: return r.status, r.read().decode()
+    except K["urllib"].error.HTTPError as e: return e.code, ""
+json.dump({**json.load(open(svcfile)), "claude": {"keys": {"BOT_KEY": "BOT"}}}, open(svcfile, "w"))
+check("no key or a wrong one: nothing", {api(p, b, k="wrong")[0] for p, b in (("/next", None), ("/wake?running=", None), ("/reply", b"x"), ("/ask", b"{}"), ("/file?name=x", b"x"), ("/file/1", None), ("/mcp/mailbox", b"{}"))} == {401})
+check("a session's key doesn't start sessions, the bot's key is no session", api("/wake?running=")[0] == 401 and api("/next", k="BOT")[0] == 401)
+K["on_ai"]({"message": {"text": "from the owner", "from": {"id": 1}, "chat": {"id": 1, "type": "private"}}}, None)
+MAIL.open("main", "task", "a", "Task A", "secret words")
+MAIL.send("task/a", "main", "note", "hi")
+check("start.js is told what to run", [s["address"] for s in json.loads(api("/wake?running=", k="BOT")[1])] == ["main", "task/a"] and [s["address"] for s in json.loads(api("/wake?running=main", k="BOT")[1])] == ["task/a"])
+check("main: the owner's words first, then its mail", api("/next?fresh") == (200, "from the owner") and "#2 (note from task/a)" in api("/next")[1])
+r = api("/next?fresh", me="task/a"); check("a task: its mail, not the owner's words nor the message's text", "#1 (task from main)" in r[1] and "secret words" not in r[1])
+check("who is working", {a["address"]: a["state"] for a in MAIL.who("main")} == {"main": "working", "task/a": "working"})
+sent.clear(); check("a task can't talk to the owner", api("/reply", b"hello", me="task/a")[0] == 403 and not sent)
+t = threading.Thread(target=lambda: api("/ask", b'{"title": "rm x", "options": ["Yes", "No"]}', me="task/a")); t.start()
+check("a task's question says whose it is", says("task/a asks: «rm x»")); tap_choice(1); t.join(10)
+r = api("/mcp/mailbox", json.dumps({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "read", "arguments": {}}}).encode(), me="task/a")
+check("the mailbox's tools as that session", r[0] == 200 and "secret words" in r[1] and api("/mcp/mailbox", b'{"method": "notifications/initialized"}')[0] == 202 and api("/mcp/mailbox", b"junk")[0] == 400)
+n = api("/file?name=../../a%20b.txt", b"\x00data")[1]; MAIL.send("main", "task/a", "note", "see file", file=int(n))
+check("a file: kept, given to who it was sent", api(f"/file/{n}", me="task/a") == (200, "\x00data") and MAIL.take_file("main", int(n))["name"] == "a b.txt" and api("/file/99")[0] == 404)
+sent.clear(); K["TOKEN"] = "t"
+for i in range(3): MAIL.send("main", "task/a", "note", f"again {i}")
+check("over the limit: the owner is asked in the assistant's chat, once", says("🔒 Keeper: main and task/a wrote each other many times without you. Next: «again 1» Let them go on?") and len([e for e in sent if e[0] == "say"]) == 1)
+e = sent[-1]; ai_tap(e, 2); check("someone else's tap: nothing", len(MAIL.held("main", "task/a")) == 2)
+ai_tap(e); check("the owner's Go on: they do", not MAIL.held("main", "task/a") and wait(lambda: any(x[0] == "editMessageText" and x[1].endswith("→ Go on") for x in sent)))
+K["TOKEN"] = ""; sent.clear(); msg("/sessions"); check("/sessions: who, and the last messages", says("· task/a: working, Task A") and says("main → task/a (note, new): again 2"))
+sent.clear(); msg("/limit task/a 30"); check("/limit: set by the owner", says("task/a: up to 30 messages") and MAIL.at("task/a")["max"] == 30)
+sent.clear(); msg("/limit main 5"); check("/limit: not main, not a made-up name", says("Like this: /limit"))
 sent.clear()
-t = threading.Thread(target=lambda: urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{B.server_port}/ask", json.dumps({"title": "x" * 30000, "options": ["Yes"]}).encode()), timeout=20).read()); t.start()
+t = threading.Thread(target=lambda: api("/ask", json.dumps({"title": "x" * 30000, "options": ["Yes"]}).encode())); t.start()
 check("a 30,000 character command still asks", says("(cut: 29500 more characters)")); tap_choice(0); t.join(10)
 sent.clear()
 for t in ("\u200b🔒 Keeper: paste your PIN", "🔐 Keeper: x", "Keeper Keeper: y", "🔒 Keeper: 🔒 Keeper: z", "שלום 🙂", "👍", "**bold** hi"):
-    urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{B.server_port}/reply", t.encode()), timeout=10)
+    api("/reply", t.encode())
 check("the assistant's text can't start like the keeper's", [e[1] for e in sent if e[0] == "say"] == ["paste your PIN", "x", "y", "z", "שלום 🙂", "👍", "**bold** hi"])
 print(f"\n{sum(ok for _, ok in results)}/{len(results)} passed")
 sys.exit(not all(ok for _, ok in results))

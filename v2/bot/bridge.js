@@ -1,20 +1,28 @@
-// Bridge: the AI over ACP (JSON-RPC on stdio), the owner's messages through the keeper. No keys here.
+// Bridge: one session (the main chat, a project or a task): the AI over ACP (JSON-RPC on stdio), its messages through the
+// keeper. No keys here but the session's own. Started by start.js.
 const { spawn } = require('child_process');
 const fs = require('fs');
+const path = require('path');
 
-const keeper = process.env.KEEPER_URL;
-const sessionFile = '/home/bot/acp.session';
-const cwd = '/home/bot/work';
+const { SESSION, ...env } = process.env;
+const { address, type, title, parent, ai: aiName, key } = JSON.parse(SESSION);
+const ai = require(`./${aiName}.js`);
+const keeper = env.KEEPER_URL, main = address === 'main';
+const auth = { Authorization: `Bearer ${key}` };
+const home = main ? '/home/bot' : `/home/bot/sessions/${address}`;
+const sessionFile = `${home}/acp.session`;
+const cwd = `${home}/work`;
+const IDLE = (env.IDLE_MINUTES || 10) * 6;  // polls of 10 s: a project or a task then ends, and starts again when it has mail
 fs.mkdirSync(cwd, { recursive: true });
 
-const agent = spawn('claude-agent-acp', [], { stdio: ['pipe', 'pipe', 'inherit'] });
+const agent = spawn(ai.command, [], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...env, MAIL_KEY: key, WORK: cwd } });  // mailfile's
 agent.on('exit', code => { console.log(`agent exited: ${code}`); process.exit(1); });
 
 let nextId = 1, reply = '', idle = 0, restart = false, tools = [], stuck = null, answered = true;
-// The bot's limits, given to each session too: an organization's own settings replace the image's managed-settings.json.
-// Its own settings files don't count: the bot can write those, and an allow rule or a hook in one would widen its limits.
-// No plan mode: leaving it would end auto mode.
-const _meta = { claudeCode: { options: { disallowedTools: ['WebFetch', 'EnterPlanMode', 'ExitPlanMode'], settingSources: [], allowDangerouslySkipPermissions: false } } };
+const mailbox = { type: 'http', name: 'mailbox', url: `${keeper}/mcp/mailbox`, headers: [{ name: 'Authorization', value: auth.Authorization }] };
+// What a project or a task is told; what they all share is in the image (CLAUDE.md)
+const about = `You are not the main chat: you are the session of the ${type} ${address} ("${title}"), under ${parent}. The owner doesn't see what you write here. Work on what your messages ask, and answer with the mailbox's send tool (with re), usually to ${parent}.`;
+const params = mcpServers => ({ cwd, mcpServers: [...mcpServers, mailbox], _meta: ai._meta, ...(main ? {} : { systemPrompt: { mode: 'append', content: [{ type: 'text', text: about }] } }) });
 // The services the owner turned on that have tools (catalog "mcp"), reached through the keeper, which adds the token
 const services = () => fetch(`${keeper}/catalog`).then(r => r.json()).catch(() => null).then(c => c && Object.entries(c)
   .filter(([, e]) => e.on && e.mcp).map(([name]) => ({ type: 'http', name, url: `${keeper}/mcp/${name}`, headers: [] })));
@@ -46,7 +54,7 @@ function handle(m) {
   if (m.method === 'session/update') {
     const u = m.params.update;
     if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') reply += u.content.text;
-    if (u.sessionUpdate === 'current_mode_update' && u.currentModeId === 'acceptEdits') setMode(m.params.sessionId, 'default').catch(() => process.exit(1));  // the adapter's stand-in on a model without auto mode: it would edit files unasked
+    if (u.sessionUpdate === 'current_mode_update' && u.currentModeId === ai.tooLoose) setMode(m.params.sessionId, ai.modes.ask).catch(() => process.exit(1));
   } else if (m.method === 'session/request_permission') {
     ask(m).catch(e => console.log(`ask: ${e.message}`));
   } else if (m.id !== undefined) {
@@ -57,15 +65,16 @@ function handle(m) {
 async function ask(m) {  // Allow/Deny on the phone via the keeper bot; no answer = deny
   const { toolCall, sessionId } = m.params || {};
   const options = (m.params?.options || []).filter(o => o.kind !== 'allow_always');  // each OK is for once: no tap widens the limits
-  const name = toolCall?.name || '';
-  // No OK needed: web search, the catalog (turning an entry on still asks), a service's tools (the keeper limits them)
-  const free = name === 'WebSearch' || (name === 'Bash' && /^catalog( [\w-]+)?$/.test(toolCall.rawInput?.command))
-    || tools.some(s => name.startsWith(`mcp__${s.name}__`));
+  const t = ai.tool(toolCall || {});
+  // No OK needed: web search, the catalog (turning an entry on still asks), files for a message, a service's tools (the
+  // keeper limits them), the mailbox, its own note
+  const free = t.search || /^(catalog( [\w-]+)?|mailfile (put|get) [\w./-]+)$/.test(t.command)
+    || t.service && [mailbox, ...tools].some(s => s.name === t.service) || t.writes && path.resolve(cwd, t.writes) === `${cwd}/note.md`;
   const once = free && options.find(o => o.kind === 'allow_once');
   if (once) return send({ id: m.id, result: { outcome: { outcome: 'selected', optionId: once.optionId } } });
   if (stuck && answered) watch(sessionId);  // a question (4 minutes at most) isn't being stuck, unless the last one got no answer
   const short = { allow_once: 'Yes', reject_once: 'No' };  // Claude's own names are too long for a button
-  const { choice } = await fetch(`${keeper}/ask`, { method: 'POST', body: JSON.stringify({ title: toolCall?.title || 'a tool', options: options.map(o => short[o.kind] || o.name) }) })
+  const { choice } = await fetch(`${keeper}/ask`, { method: 'POST', headers: auth, body: JSON.stringify({ title: toolCall?.title || 'a tool', options: options.map(o => short[o.kind] || o.name) }) })
     .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
     .catch(e => (console.log(`ask: ${e.message}`), {}));
   answered = choice != null;
@@ -84,10 +93,10 @@ function watch(sessionId) {  // stuck for 15 minutes: cancel, and if that doesn'
 async function session(caps, mcpServers) {
   if (caps.loadSession && fs.existsSync(sessionFile)) {
     const sessionId = fs.readFileSync(sessionFile, 'utf8').trim();
-    try { await call('session/load', { sessionId, cwd, mcpServers, _meta }); return sessionId; }
+    try { await call('session/load', { sessionId, ...params(mcpServers) }); return sessionId; }
     catch (e) { console.log(`session/load failed, new session: ${e.message}`); }
   }
-  const { sessionId } = await call('session/new', { cwd, mcpServers, _meta });
+  const { sessionId } = await call('session/new', params(mcpServers));
   fs.writeFileSync(sessionFile, sessionId);
   return sessionId;
 }
@@ -96,24 +105,27 @@ async function session(caps, mcpServers) {
   const init = await call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
   tools = await services() || [];
   const sessionId = await session(init.agentCapabilities || {}, tools);
-  const auto = () => setMode(sessionId, 'auto').catch(e => {  // the settings default alone doesn't apply over ACP; refused: e.g. turned off by the owner's organization
+  const auto = () => setMode(sessionId, ai.modes.unasked).catch(e => {  // the settings default alone doesn't apply over ACP; refused: e.g. turned off by the owner's organization
     console.log(`auto mode: ${e.message}; other tools ask the owner`);
-    return setMode(sessionId, 'default');  // not the mode it was last in: that may edit files unasked
+    return setMode(sessionId, ai.modes.ask);  // not the mode it was last in: that may edit files unasked
   });
   await auto();
-  console.log(`session ${sessionId}`);
+  console.log(`session ${address} ${sessionId}`);
+  let first = '?fresh';
   const refresh = async (exitOnFail = true) => {  // a service turned on or off: its tools, in the same conversation
     const now = await services();  // null: the keeper didn't answer, keep the tools
     if (!now || JSON.stringify(now) === JSON.stringify(tools)) return;
     const late = new Promise((_, fail) => setTimeout(() => fail(new Error('no answer in 2 minutes')), 120e3).unref());
-    try { await Promise.race([call('session/load', { sessionId, cwd, mcpServers: now, _meta }), late]); await auto(); tools = now; }
+    try { await Promise.race([call('session/load', { sessionId, ...params(now) }), late]); await auto(); tools = now; }
     catch (e) { console.log(`reload: ${e.message}`); if (exitOnFail) process.exit(0); restart = true; }  // a fresh start loads them; never with a message in hand
   };
   for (;;) {
     let text;
     try {
-      const r = await fetch(`${keeper}/next`);
+      const r = await fetch(`${keeper}/next${first}`, { headers: auth });
+      if (r.ok) first = '';
       if (r.status === 204) {  // idle: check once a minute
+        if (!main && idle + 1 >= IDLE) process.exit(0);
         if (++idle % 6 === 0) await refresh();
         continue;
       }
@@ -125,6 +137,7 @@ async function session(caps, mcpServers) {
       continue;
     }
     answered = true;
+    idle = 0;
     watch(sessionId);
     await refresh(false);  // a service turned on a moment ago is already usable for this message
     reply = '';
@@ -132,7 +145,7 @@ async function session(caps, mcpServers) {
     catch (e) { reply += `\n[error: ${e.message}]`; }
     clearTimeout(stuck);
     stuck = null;
-    await fetch(`${keeper}/reply`, { method: 'POST', body: reply.trim() || '(no reply)' })
+    if (main) await fetch(`${keeper}/reply`, { method: 'POST', headers: auth, body: reply.trim() || '(no reply)' })
       .then(r => r.ok || console.log(`keeper: reply HTTP ${r.status}`), e => console.log(`keeper: ${e.message}`));
     if (restart) process.exit(0);  // a reload failed with a message in hand: a fresh start loads the tools cleanly
     if (text.startsWith('/model')) await auto();  // another model may have auto mode, or not

@@ -14,7 +14,10 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from mail import Mailbox
+
 os.umask(0o077)  # the owner and token files: keeper only
+MAIL = Mailbox(os.environ.get("MAILBOX", "/home/keeper/mailbox.db"))  # the assistant's sessions and their messages
 
 KEEPER = os.environ["TG_KEEPER_TOKEN"]  # the only token at install; the keeper guides creating the AI bot
 AI_FILE = "/home/keeper/ai_token"  # written when the owner pastes the AI bot's token here
@@ -25,6 +28,7 @@ PAIR = (secrets.token_urlsafe(9), time.time() + 600)  # one-time code, 10 minute
 ALLOW = set(os.environ.get("ALLOW_HOSTS", "api.anthropic.com,platform.claude.com").replace(" ", "").split(","))
 inbox = queue.Queue()
 told = set()  # strangers already told their ID
+FILE_MAX = 10_000_000  # bytes, a file sent between sessions
 asks = {}  # open Allow/Deny questions: id -> Queue(1); a tap or the timeout pops it, the first one wins
 slots, svc_slots, svc_quiet = threading.BoundedSemaphore(3), {}, {}  # per service: one open question; (path, service) -> until when it is refused: no answer 10 minutes, an offer 1
 INSTALLER = "http://installer:8081"
@@ -338,6 +342,7 @@ def watch_once():
 def watch():
     while not time.sleep(WATCH):
         try:
+            MAIL.clean()
             OWNER and watch_once()
         except Exception as ex:  # the installer didn't answer: next time
             print(f"watch: {ex}")
@@ -453,6 +458,34 @@ def choose(text, options, wait=230, ai=False):
     return choice
 
 
+def held(m):
+    """Two sessions reached their limit of messages without the owner: they decide. The buttons still work after a restart."""
+    bg(post, f"{m['sender']} and {m['recipient']} wrote each other many times without you. Next: {quoted(m['text'])} Let them go on?",
+       [button("Go on", f"g:1:{m['id']}"), button("Stop", f"g:0:{m['id']}")], ai=True)
+
+
+MAIL.on_hold = held
+
+
+def go_on(q, token):
+    """The owner's tap on that question, in either chat."""
+    if str(q["from"]["id"]) == OWNER:
+        _, go, i = q["data"].split(":")
+        show_choice(q, MAIL.decide(int(i), go == "1"), token)
+
+
+def sessions():
+    """/sessions: what the sessions are doing and their last messages; the owner can see all of it."""
+    names = [f"{'· ' if a['address'] != 'main' else ''}{a['address']}: {a['state']}" + (f", {flat(a['title'], 60)}" if a["address"] != "main" else "") for a in MAIL.who("main")]
+    last = [f"#{m['id']} {m['sender']} → {m['recipient']} ({m['kind']}, {m['status']}): {flat(m['text'], 150)}" for m in MAIL.rows("SELECT * FROM mail ORDER BY id DESC LIMIT 10")]
+    say("\n".join(["Sessions", *names, "", "Last messages", *(reversed(last) if last else ["none yet"]), "", "/limit task/name 20: how many messages it may exchange without you."])[:4000])
+
+
+def limit(text):
+    m = re.fullmatch(r"/limit (\S+) (\d{1,4})", text.strip())
+    say(f"{m[1]}: up to {m[2]} messages in a conversation without you." if m and MAIL.set_max(m[1], int(m[2])) else "Like this: /limit task/name 20. /sessions shows the names.")
+
+
 def file_text(doc):
     """A file the owner sent in the keeper chat -> its text; "" if too big."""
     if doc.get("file_size", 0) > 200000:
@@ -522,6 +555,8 @@ def show_choice(q, ok, token, where=""):
 def on_ai(u, token):
     """Owner's private messages go to the inbox (the keeper's own question taps never do); anyone else learns their ID and nothing more."""
     if q := u.get("callback_query"):
+        if q["data"].startswith("g:"):
+            return go_on(q, token)
         if not q["data"].startswith("m:"):
             return picked(q, token)  # the bot whose chat it is, even right after a new token
         if str(q["from"]["id"]) == OWNER:  # a service's offer: its action runs in the keeper chat, files and secrets never come here
@@ -533,6 +568,7 @@ def on_ai(u, token):
         return
     if sender == OWNER:
         note("owner > ai", m["text"])
+        MAIL.owner_spoke()
         inbox.put(m["text"])
     elif sender not in told and len(told) < 1000:
         told.add(sender)
@@ -562,6 +598,8 @@ def on_keeper(u, _=None):
                 if f := {"on": turn_on, "off": turn_off, "menu": menu, "add": add}.get(act):
                     bg(f, name)  # an old button of a removed act does nothing
             show_choice(q, ok, KEEPER)
+        elif q["data"].startswith("g:"):
+            go_on(q, KEEPER)
         else:  # Allow/Deny: <ask id>:<option>
             picked(q, KEEPER)
         return
@@ -573,6 +611,8 @@ def on_keeper(u, _=None):
         if m["text"] == "/extensions" or m["text"].startswith("/start"):
             want.clear()  # a command ends any wait for a token or code
             bg(extensions if m["text"] == "/extensions" else setup)
+        elif m["text"] == "/sessions" or m["text"].startswith("/limit"):
+            bg(sessions) if m["text"] == "/sessions" else bg(limit, m["text"])
         elif (asked := want.get("action", {}).get("hide")) != "file" and ("document" in m or not asked and re.match(r"\s*(\[\s*\{|# Netscape)|.*\t", m["text"])):
             bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])  # a file or pasted cookies, unasked: it may hold secrets
             bg(say, "Deleted: answer the question above first; files and cookies are read only when a question asks for them." if "action" in want
@@ -648,8 +688,49 @@ class Base(BaseHTTPRequestHandler):
 
 
 class Api(Base):
-    """For the bot: GET /next waits for the owner's next message, POST /reply sends text to the owner only,
-    GET /catalog lists what can be turned on, POST /offer suggests one to the owner (buttons here, not in the AI chat)."""
+    """For the bot. start.js, with the bot's key: GET /wake waits for sessions to start. A session, with its own key: GET /next
+    waits for the owner's next message (main only) or new mail, POST /reply sends text to the owner (main only), POST /ask asks
+    them, /mcp/mailbox and /file are its mail. For any of them: GET /catalog lists what can be turned on, POST /offer suggests one to the owner (buttons here, not in the AI chat)."""
+    def me(self):
+        """The calling session's address, from its key."""
+        return MAIL.caller(self.headers.get("Authorization", "").removeprefix("Bearer "))
+
+    def wake(self, running):
+        key = self.headers.get("Authorization", "").removeprefix("Bearer ").encode()
+        if not any(secrets.compare_digest(key, k.encode()) for s in services().values() if (k := s.get("keys", {}).get("BOT_KEY"))):
+            return self.reply(401)
+        end = time.time() + 10
+        while not (new := MAIL.waiting(running)) and time.time() < end:
+            time.sleep(0.5)
+        self.reply(200, json.dumps(new).encode())
+
+    def next(self, fresh):
+        """The owner's messages come first."""
+        if not (me := self.me()):
+            return self.reply(401)
+        MAIL.started(me) if fresh else MAIL.turn(me, False)
+        end, text = time.time() + 10, ""
+        while not text and time.time() < end:
+            try:
+                text = inbox.get(timeout=0.5) if me == "main" else time.sleep(0.5) or ""
+            except queue.Empty:
+                pass
+            text = text or MAIL.news(me)
+        if text:
+            MAIL.turn(me, True)
+        self.reply(200 if text else 204, text.encode())
+
+    def file(self, data=None):
+        """POST /file?name=...: kept for the caller, to send -> its number. GET /file/<number>: its own or one sent to it."""
+        if not (me := self.me()):
+            return self.reply(401)
+        if data is not None:
+            name = urllib.parse.parse_qs(self.path.partition("?")[2]).get("name", ["file"])[0]
+            return self.reply(200, str(MAIL.put_file(me, os.path.basename(name)[:200] or "file", data)).encode())
+        if not (i := self.path[6:]).isdigit() or not (f := MAIL.take_file(me, int(i))):
+            return self.reply(404)
+        self.reply(200, f["data"], "application/octet-stream; name=" + urllib.parse.quote(f["name"]))
+
     def do_GET(self):
         if self.path.startswith("/mcp/"):
             return self.reply(405)  # no event stream: every answer comes with its request
@@ -661,26 +742,36 @@ class Api(Base):
                                                    for n, e in bot_catalog().items()}).encode())  # what the bot needs, no more
             except Exception:
                 return self.reply(502)
-        if self.path != "/next":
+        path, _, args = self.path.partition("?")
+        if path == "/wake":
+            return self.wake(args.removeprefix("running=").split(","))
+        if path.startswith("/file/"):
+            return self.file()
+        if path != "/next":
             return self.reply(404)
-        try:
-            self.reply(200, inbox.get(timeout=10).encode())
-        except queue.Empty:
-            self.reply(204)
+        self.next(args == "fresh")
 
     def do_POST(self):
-        if self.path.startswith("/mcp/"):
+        if self.path.startswith("/mcp/") and self.path != "/mcp/mailbox":
             return self.mcp(self.path[5:])
+        n = max(0, int(self.headers.get("Content-Length") or 0))  # the bot is untrusted
+        if self.path.startswith("/file?"):
+            return self.file(self.rfile.read(n)) if n <= FILE_MAX else self.reply(413)
+        if self.path == "/mcp/mailbox":
+            return self.mailbox(self.rfile.read(min(n, 200000)))
         if self.path not in ("/reply", "/ask", "/offer"):
             return self.reply(404)
         if not OWNER:
             return self.reply(503)
-        n = max(0, int(self.headers.get("Content-Length") or 0))  # the bot is untrusted
         text = self.rfile.read(min(n, 80000)).decode(errors="replace")
-        if self.path == "/ask":
-            return self.ask("The bot asks", text)  # stays under the bridge's 300 s fetch limit
         if self.path == "/offer":
             return self.offer(text.strip())
+        if not (me := self.me()):
+            return self.reply(401)
+        if self.path == "/ask":
+            return self.ask("The bot asks" if me == "main" else f"{me} asks", text)  # stays under the bridge's 300 s fetch limit
+        if me != "main":  # only the main chat talks to the owner
+            return self.reply(403)
         try:
             for i in range(0, min(len(text), 20000), 2000):  # Telegram allows 4096 UTF-16 units; an emoji is 2
                 if t := POSE.sub("", text[i:i + 2000]).strip():  # Telegram refuses blank messages
@@ -689,6 +780,16 @@ class Api(Base):
             print(f"telegram: {e}")
             return self.reply(502)
         self.reply(200)
+
+    def mailbox(self, body):
+        if not (me := self.me()):
+            return self.reply(401)
+        try:
+            out = MAIL.mcp(me, body)
+        except Exception as e:
+            print(f"mailbox: {type(e).__name__}")  # not its text: it may quote a message
+            return self.reply(400)
+        self.reply(200 if out else 202, json.dumps(out).encode() if out else b"", out and "application/json")
 
     def mcp(self, name):
         """The assistant's MCP calls to a service, unchanged, with the token only the keeper has; the service decides the rest."""
