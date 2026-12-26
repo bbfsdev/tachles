@@ -86,7 +86,7 @@ function watch(sessionId) {  // stuck for 15 minutes: cancel, and if that doesn'
   clearTimeout(stuck);
   stuck = setTimeout(() => {
     send({ method: 'session/cancel', params: { sessionId } });
-    stuck = setTimeout(() => process.exit(1), 60e3);
+    stuck = setTimeout(() => { agent.kill('SIGKILL'); process.exit(1); }, 60e3);
   }, 15 * 60e3);
 }
 
@@ -146,10 +146,15 @@ async function session(caps, mcpServers) {
     const mail = text.startsWith('[mailbox]');
     if (lost && !text.startsWith('/')) text = `(Your earlier conversation is gone: read note.md in your work folder first.)\n\n${text}`;
     lost = false;
-    try { await call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] }); }
+    let end;
+    try { end = await call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] }); }
     catch (e) { reply += `\n[error: ${e.message}]`; }
     clearTimeout(stuck);
     stuck = null;
+    if (!main && end?.stopReason !== 'end_turn') {  // failed: started once more; the second time its parent is told
+      console.log(`turn failed: ${end?.stopReason || reply.trim().slice(-300)}`);
+      process.exit(1);
+    }
     await fetch(`${keeper}/reply`, { method: 'POST', headers: auth, body: reply.trim() || (mail ? '' : '(no reply)') })
       .then(r => r.ok || console.log(`keeper: reply HTTP ${r.status}`), e => console.log(`keeper: ${e.message}`));
     if (restart) process.exit(0);  // a reload failed with a message in hand: a fresh start loads the tools cleanly

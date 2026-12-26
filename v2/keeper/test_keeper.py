@@ -279,11 +279,16 @@ e = sent[-1]; ai_tap(e, 2); check("someone else's tap: nothing", len(MAIL.held("
 ai_tap(e); check("the owner's Go on: they do", not MAIL.held("main|main/a") and wait(lambda: any(x[0] == "editMessageText" and x[1].endswith("→ Go on") for x in sent)))
 K["TOKEN"] = ""; sent.clear(); msg("/sessions"); check("/sessions: who, and the last messages", says("· main/a: working, «Task A»") and says("main → main/a (note, new): «again 2»"))
 sent.clear(); msg("/limit main/a 30"); check("/limit: set by the owner", says("main/a: up to 30 messages") and MAIL.at("main/a")["max"] == 30)
-o, K["turn_on"], K["TOKEN"] = (K["catalog"], K["turn_on"]), lambda n: calls.append(("turn_on", n)), "t"
-K["catalog"] = lambda *a: {"claude": {"title": "Claude", "kind": "assistant", "on": True, "keys": ["BOT_KEY", "NEW"]}}
-calls.clear(); K["setup"](); check("an update: a running assistant that lacks a key is started again with it", calls == [("turn_on", "claude")])
-K["catalog"] = lambda *a: {"claude": {"title": "Claude", "kind": "assistant", "on": True, "keys": ["BOT_KEY"]}}
-calls.clear(); K["setup"](); check("... one that has it isn't", not calls); (K["catalog"], K["turn_on"]), K["TOKEN"] = o, ""
+o, K["TOKEN"] = (K["catalog"], K["inst"], K["tg"]), "t"; tries = []
+K["tg"] = lambda m, *a, **p: {"username": "bot"} if m == "getMe" else tg(m, *a, **p)
+def inst(path, body=None):
+    tries.append((path, sorted(json.loads(body))))
+    if len(tries) == 1: raise OSError("the build failed")
+K["catalog"], K["inst"] = lambda *a: {"claude": {"title": "Claude", "kind": "assistant", "on": True, "keys": ["BOT_KEY"]}}, inst
+try: K["setup"]()
+except OSError: pass
+K["setup"](); check("an update: a running assistant that lacks a key is started again with it, and again if that failed", tries == [("/start/claude", ["BOT_KEY"])] * 2)
+K["setup"](); check("... one that has it isn't", len(tries) == 2); (K["catalog"], K["inst"], K["tg"]), K["TOKEN"] = o, ""
 sent.clear(); msg("/limit main 5"); check("/limit: not main, not a made-up name", says("Like this: /limit"))
 sent.clear()
 t = threading.Thread(target=lambda: api("/ask", json.dumps({"title": "x" * 30000, "options": ["Yes"]}).encode())); t.start()

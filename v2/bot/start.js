@@ -12,7 +12,7 @@ function start({ address, ...s }) {
   fork('/app/bridge.js', [], { env: { ...env, KEEPER_URL: keeper, SESSION: JSON.stringify({ address, ...s }) } })
     .on('exit', async code => {
       console.log(`end ${address}: ${code}`);
-      if (code) await pause(10e3);  // one that keeps failing
+      if (code !== 0) await pause(10e3);  // one that keeps failing
       running.delete(address);
     });
 }

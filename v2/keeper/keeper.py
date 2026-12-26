@@ -192,8 +192,8 @@ def setup():
             time.sleep(3)
     else:
         cat = catalog()
-    for n, e in cat.items():  # an update gave a running assistant a key it lacks: without it, it can't get the owner's messages
-        if e["on"] and e["kind"] == "assistant" and set(e.get("keys", [])) - set(services().get(n, {}).get("keys", {})):
+    for n, e in cat.items():  # an update gave a running assistant a key it wasn't started with: without it, it can't get the owner's messages
+        if e["on"] and e["kind"] == "assistant" and set(e.get("keys", [])) - set(services().get(n, {}).get("started", [])):
             return turn_on(n)
     if not any(e["on"] for e in cat.values() if e["kind"] == "assistant"):
         say("Pick your assistant:", [button(e["title"], f"x:on:{n}") for n, e in cat.items() if e["kind"] == "assistant"])
@@ -371,6 +371,7 @@ def turn_on(name, code=None):
     if link := inst(f"/start/{name}", json.dumps({k: keys[k] for k in e.get("keys", [])}).encode()):  # it needs a sign-in first
         want["signin"] = name
         return say(f"Sign in to {e['title']}: {link}\nThen paste the code you get here.")
+    service(name, started=e.get("keys", []))
     cached[0] = 0  # a new copy: the bot's catalog and the service calls see it now
     say(f"{e['title']} is ready. Open @{tg('getMe')['username']} and say hi." if e["kind"] == "assistant" else f"{e['title']} is on.")
     if (first := e.get("first")) and e.get("features"):  # what to do right away, e.g. link it: the service's own action, once it answers
@@ -479,7 +480,7 @@ def go_on(q, token):
 
 def sessions():
     """/sessions: what the sessions are doing and their last messages; the owner can see all of it."""
-    names = [f"{'· ' if a['address'] != 'main' else ''}{a['address']}: {a['state']}" + (f", {quoted(a['title'][:60])}" if a["address"] != "main" else "") for a in MAIL.who("main")]
+    names = [f"{'· ' if a['address'] != 'main' else ''}{a['address']}: {a['state']}" + (f", {quoted(a['title'][:60])}" if a["address"] != "main" else "") for a in MAIL.who("main") if a["state"] != "closed"]
     last = [f"#{m['id']} {m['sender']} → {m['recipient']} ({m['kind']}, {m['status']}): {quoted(m['text'][:150])}" for m in MAIL.rows("SELECT * FROM mail ORDER BY id DESC LIMIT 10")]
     say("\n".join(["Sessions", *names, "", "Last messages", *(reversed(last) if last else ["none yet"]), "", "/limit website/fix-login 20: how many messages it may exchange without you."])[:4000])
 
@@ -661,6 +662,9 @@ def pasted(key, w, text, finish):
 
 
 class Base(BaseHTTPRequestHandler):
+    def key(self):
+        return self.headers.get("Authorization", "").removeprefix("Bearer ")
+
     def reply(self, code, body=b"", ctype=None):
         try:
             self.send_response(code)
@@ -696,10 +700,10 @@ class Api(Base):
     them, /mcp/mailbox and /file are its mail. For any of them: GET /catalog lists what can be turned on, POST /offer suggests one to the owner (buttons here, not in the AI chat)."""
     def me(self):
         """The calling session's address, from its key."""
-        return MAIL.caller(self.headers.get("Authorization", "").removeprefix("Bearer "))
+        return MAIL.caller(self.key())
 
     def wake(self, running):
-        key = self.headers.get("Authorization", "").removeprefix("Bearer ").encode()
+        key = self.key().encode()
         if not any(secrets.compare_digest(key, k.encode()) for s in services().values() if (k := s.get("keys", {}).get("BOT_KEY"))):
             return self.reply(401)
         end = time.time() + 10
@@ -773,7 +777,7 @@ class Api(Base):
         if not (me := self.me()):
             return self.reply(401)
         if self.path == "/ask":
-            return self.ask("The bot asks" if me == "main" else f"{me} asks", text, pool=svc_slots.setdefault(("bot", me), threading.BoundedSemaphore(3)))  # stays under the bridge's 300 s fetch limit
+            return self.ask("The bot asks" if me == "main" else f"Session {me} asks", text, pool=svc_slots.setdefault(("bot", me), threading.BoundedSemaphore(3)))  # stays under the bridge's 300 s fetch limit
         MAIL.turn(me, False)
         if me != "main":  # only the main chat talks to the owner; for the others this is just the end of a turn
             return self.reply(200)
@@ -838,7 +842,7 @@ class Svc(Base):
     timeout = 30  # a service can't hold a thread by sending slowly
 
     def do_POST(self):
-        key = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        key = self.key()
         name = next((n for n, s in services().items() if key and secrets.compare_digest(key.encode(), s.get("keys", {}).get("ADMIN_TOKEN", "").encode())), None)
         if self.path not in ("/ask", "/offer") or not name or not OWNER:
             return self.reply(404)

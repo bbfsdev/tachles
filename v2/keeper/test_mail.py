@@ -52,7 +52,7 @@ check("a project opens tasks of its own only", M.open("web", "task", "css", "Css
       and refused(M.open, "web", "task", "y", "Y", "x", parent="api") and refused(M.open, "web/css", "task", "y", "Y", "x"))
 check("its task writes to it, not to another project", M.send("web/css", "web", "note", "x") and refused(M.send, "web/css", "api", "note", "x"))
 check("two projects may each have a task of the same name", M.open("main", "task", "css", "Css", "x", parent="api")["address"] == "api/css")
-check("bad names, types, kinds, statuses", all((refused(M.open, "main", "task", "../x", "X", "x"), refused(M.open, "main", "main", "x", "X", "x"), refused(M.open, "main", "project", "main", "X", "x"), refused(M.open, "main", "project", "owner", "X", "x"), refused(M.send, "main", "main/one", "order", "x"),
+check("bad names, types, kinds, statuses", all((refused(M.open, "main", "task", "../x", "X", "x"), refused(M.open, "main", "main", "x", "X", "x"), refused(M.open, "main", "project", "main", "X", "x"), refused(M.open, "main", "project", "keeper", "X", "x"), refused(M.send, "main", "main/one", "order", "x"),
       refused(M.mark, "main/two", last("main/two")["id"], "new"), refused(M.send, "main", "main/none", "note", "x"), refused(M.open, "main", "task", "one", "One", "x"))))
 
 M.owner_spoke(); held.clear()
@@ -106,6 +106,9 @@ M.read("main/two"); M.turn("main/two", True)
 check("a turn cut off: started again, told so", [w["address"] for w in M.waiting(["main", *(a["address"] for a in M.who("main") if a["address"] != "main/two")])] == ["main/two"] and (M.started("main/two"), "cut off" in M.news("main/two"))[1])
 M.turn("main/two", True)
 check("... but only once in a row", "main/two" not in [w["address"] for w in M.waiting([])])
+check("... the second time its parent is told, and it waits for new mail", "main/two failed twice" in M.read("main")[-1]["text"] and "main/two" not in [w["address"] for w in M.waiting([])])
+M.turn("main/two", True); M.started("main/two"); M.send("main", "main/two", "question", "poison"); M.turn("main/two", True); M.waiting([])
+check("a message that fails it twice doesn't start it for ever, and stays open", "main/two" not in [w["address"] for w in M.waiting([])] and M.read("main/two", "open")[-1]["text"] == "poison")
 M.started("main/two"); M.news("main/two"); M.turn("main/two", False); M.turn("main/two", True)
 check("... and again after a good turn", "main/two" in [w["address"] for w in M.waiting([])])
 
@@ -125,7 +128,7 @@ r = call("main/one", "tools/call", name="who", arguments={})
 check("mcp: a call as the caller", '"address": "main/one"' in (t := r["result"]["content"][0]["text"]) and t.count('"you"') == 1 and "key" not in t)
 check("mcp: made-up tools, arguments and values are errors, not crashes", all(call("main", "tools/call", name=n, arguments=a)["result"]["isError"] for n, a in
       (("set_max", {"address": "main/one", "n": 99}), ("run", {"sql": "x"}), ("send", {"to": "main/one"}), ("send", {"me": "x", "to": "main/one", "kind": "note", "text": "x"}),
-       ("read", {"which": ["x"]}), ("mark", {"id": {"a": 1}, "status": "done"}))))
+       ("read", {"which": ["x"]}), ("read", {"which": 2 ** 70}), ("mark", {"id": {"a": 1}, "status": "done"}))))
 M2 = Mailbox(path)
 check("a restart keeps it all", M2.caller(key("main/one")) == "main/one" and len(M2.who("main")) == len(M.who("main")))
 os.remove(path)

@@ -13,7 +13,8 @@ OPENS = 5  # new sessions without a word from the owner
 FILES = 100_000_000  # bytes one session's files may take
 THEIRS = "(sender = ? OR recipient = ? AND status NOT IN ('held', 'stopped'))"  # what a session may see: not what the owner hasn't let through
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS addresses (address TEXT PRIMARY KEY, type TEXT, title TEXT, parent TEXT, ai TEXT, max INTEGER, key TEXT UNIQUE, opened REAL, closed REAL);
+CREATE TABLE IF NOT EXISTS addresses (address TEXT PRIMARY KEY, type TEXT, title TEXT, parent TEXT, ai TEXT, max INTEGER, key TEXT UNIQUE, opened REAL, closed REAL,
+  busy INTEGER DEFAULT 0, cuts INTEGER DEFAULT 0);  -- in the middle of a turn; the turn before was cut off
 CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, recipient TEXT, pair TEXT, re INTEGER, kind TEXT, text TEXT, file INTEGER, time REAL);
 CREATE TABLE IF NOT EXISTS statuses (id INTEGER PRIMARY KEY AUTOINCREMENT, message INTEGER, status TEXT, who TEXT, time REAL);
 CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, name TEXT, data BLOB, time REAL, fetched REAL);
@@ -36,10 +37,9 @@ class Mailbox:
         self.lock = threading.RLock()
         self.on_hold = on_hold  # a conversation reached its limit: ask the owner about this message
         self.told = set()  # messages a running session was told about
-        self.busy = set()  # addresses in the middle of a turn
-        self.cut, self.again = set(), set()  # started again after a turn that was cut off: to be told so; already told once
+        self.cut = set()  # started again after a turn that was cut off: to be told so
         if not self.row("SELECT 1 FROM addresses WHERE address = 'main'"):
-            self.run("INSERT INTO addresses VALUES ('main', 'main', 'Main chat', NULL, 'claude', NULL, ?, ?, NULL)", secrets.token_urlsafe(32), time.time())
+            self.run("INSERT INTO addresses (address, type, title, ai, key, opened) VALUES ('main', 'main', 'Main chat', 'claude', ?, ?)", secrets.token_urlsafe(32), time.time())
 
     def run(self, sql, *args):
         with self.lock:
@@ -79,31 +79,42 @@ class Mailbox:
 
     def waiting(self, running):
         """Sessions to start: main always, another one when it has new mail, or (once) when its turn was cut off."""
-        return self.rows("SELECT address, type, title, parent, ai, key FROM addresses WHERE closed IS NULL AND (address = 'main' OR address IN "
-                         "(SELECT recipient FROM mail WHERE status = 'new') OR address IN (SELECT value FROM json_each(?))) "
-                         "AND address NOT IN (SELECT value FROM json_each(?)) ORDER BY address != 'main'", json.dumps(list(self.busy - self.again)), json.dumps(running))
+        with self.lock:
+            for a in self.rows("SELECT * FROM addresses WHERE busy AND cuts AND address != 'main' AND closed IS NULL"):
+                if a["address"] not in running:
+                    self.give_up(a)
+            want = {"main", *(r["recipient"] for r in self.rows("SELECT recipient FROM mail WHERE status = 'new'")),
+                    *(a["address"] for a in self.rows("SELECT address FROM addresses WHERE busy"))} - set(running)
+            return [a for a in self.rows("SELECT address, type, title, parent, ai, key FROM addresses WHERE closed IS NULL ORDER BY address != 'main'") if a["address"] in want]
+
+    def give_up(self, a):
+        """Its turn failed twice in a row: it waits for a new message, and its parent is told."""
+        self.turn(a["address"], False)
+        for m in self.rows("SELECT id FROM mail WHERE recipient = ? AND status = 'new'", a["address"]):
+            self.status(m["id"], "read", "keeper")  # still open, but doesn't start it again and again
+        i = self.run("INSERT INTO messages (sender, recipient, pair, kind, text, time) VALUES ('keeper', ?, 'keeper', 'note', ?, ?)", a["parent"],
+                     f"{a['address']} failed twice in a row (an error, or no end after 15 minutes) and stopped. Its messages stay open. A new message makes it try again.", time.time()).lastrowid
+        self.status(i, "new", "keeper")
 
     def started(self, address):
         """A session (re)started: what it was told before is told again."""
         with self.lock:
             self.told -= {m["id"] for m in self.rows("SELECT id FROM messages WHERE recipient = ?", address)}
-            if address in self.busy and address != "main":
+            if address != "main" and self.at(address)["busy"]:
                 self.cut.add(address)
-                self.again.add(address)
-            self.busy.discard(address)
+                self.run("UPDATE addresses SET cuts = 1 WHERE address = ?", address)
+            self.run("UPDATE addresses SET busy = 0 WHERE address = ?", address)
 
     def turn(self, address, on):
-        """A session took up something, or came back for more."""
-        if on:
-            self.busy.add(address)
-        else:
-            self.busy.discard(address)
-            self.again.discard(address)
+        """A session took up something, or ended it well."""
+        self.run("UPDATE addresses SET busy = 1 WHERE address = ?" if on else "UPDATE addresses SET busy = 0, cuts = 0 WHERE address = ?", address)
 
     def news(self, address):
-        """A line about each new message, once: ids and kinds only, never text."""
+        """A line when something new came: every unread message's id and kind, never its text."""
         with self.lock:
-            new = [m for m in self.rows("SELECT * FROM mail WHERE recipient = ? AND status = 'new'", address) if m["id"] not in self.told]
+            new = self.rows("SELECT * FROM mail WHERE recipient = ? AND status = 'new'", address)
+            if {m["id"] for m in new} <= self.told:
+                new = []
             self.told |= {m["id"] for m in new}
             was_cut = address in self.cut
             self.cut.discard(address)
@@ -129,7 +140,7 @@ class Mailbox:
             for i in old:
                 self.run("DELETE FROM messages WHERE id = ?", i)
                 self.run("DELETE FROM statuses WHERE message = ?", i)
-            self.run("DELETE FROM files WHERE fetched < ? OR fetched IS NULL AND time < ?", now - 30 * day, now - 90 * day)
+            self.run("DELETE FROM files WHERE fetched < ? OR fetched IS NULL AND time < ? AND id NOT IN (SELECT file FROM messages WHERE file IS NOT NULL)", now - 30 * day, now - 90 * day)
 
     def put_file(self, who, name, data):
         """-> its number, or None when the caller's files take too much already."""
@@ -210,7 +221,7 @@ class Mailbox:
 
     def who(self, me):
         return [{"address": a["address"], "title": a["title"], **({"parent": a["parent"]} if a["parent"] else {}),
-                 "state": "closed" if a["closed"] else "working" if a["address"] in self.busy else "idle", **({"you": True} if a["address"] == me else {})}
+                 "state": "closed" if a["closed"] else "working" if a["busy"] else "idle", **({"you": True} if a["address"] == me else {})}
                 for a in self.rows("SELECT * FROM addresses ORDER BY address != 'main', address")]
 
     def open(self, me, type, name, title, text, parent=None):
@@ -218,7 +229,7 @@ class Mailbox:
         with self.lock:
             mine, parent = self.at(me), parent or me
             address = name if type == "project" else f"{parent}/{name}"  # as in v1: two projects may each have a task of the same name
-            if type not in ("project", "task") or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", str(name)) or name == "owner":
+            if type not in ("project", "task") or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", str(name)) or name in ("owner", "keeper"):
                 raise Refused("type: project or task; name: small letters, digits and -, up to 64")
             if mine["type"] == "task" or mine["type"] == "project" and (type, parent) != ("task", me):
                 raise Refused("a project may open tasks of its own; a task opens none: ask main")
@@ -233,7 +244,7 @@ class Mailbox:
             if old:
                 self.run("UPDATE addresses SET closed = NULL, opened = ?, title = ? WHERE address = ?", time.time(), str(title)[:100], address)
             else:
-                self.run("INSERT INTO addresses VALUES (?, ?, ?, ?, 'claude', 4, ?, ?, NULL)", address, type, str(title)[:100], parent, secrets.token_urlsafe(32), time.time())
+                self.run("INSERT INTO addresses (address, type, title, parent, ai, max, key, opened) VALUES (?, ?, ?, ?, 'claude', 4, ?, ?)", address, type, str(title)[:100], parent, secrets.token_urlsafe(32), time.time())
             return {"address": address, **self.send(me, address, "task", text)}
 
     def close(self, me, address):
@@ -242,6 +253,7 @@ class Mailbox:
                 raise Refused("only main or its project closes one")
             if still := self.rows("SELECT address FROM addresses WHERE parent = ? AND closed IS NULL", address):
                 raise Refused("still open under it: " + ", ".join(a["address"] for a in still))
+            self.turn(address, False)
             self.run("UPDATE addresses SET closed = ? WHERE address = ? AND closed IS NULL", time.time(), address)
         return "closed"
 
@@ -268,7 +280,7 @@ class Mailbox:
             if not tool or not set(schema["required"]) <= set(args) <= set(schema["properties"]):
                 raise Refused("no such tool" if not tool else f"needs {schema['required']}, takes {list(schema['properties'])}")
             out, bad = getattr(self, tool["name"])(me, **args), False
-        except (Refused, sqlite3.Error) as e:  # sqlite: a value of the wrong type
+        except (Refused, sqlite3.Error, OverflowError) as e:  # the last two: a value of the wrong type or size
             out, bad = str(e), True
         return ok({"content": [{"type": "text", "text": out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)}], "isError": bad})
 

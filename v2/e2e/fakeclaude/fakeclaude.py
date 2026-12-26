@@ -5,7 +5,7 @@ proxy, as it reaches the real one), scripted answers so the real bot (bridge.js 
   "e2e: run <command>", "e2e: search", "e2e: fetch" -> a call to Bash, WebSearch, WebFetch, then "RESULT: ..."
   "e2e: open <type> <name> <text>" -> the mailbox's open; "e2e: who else" -> its who
   a [mailbox] line   -> read; then by what the message says: "job: <x>" is answered "did <x>", "file: <n>" fetches it,
-                        "ping" is answered "ping" (for ever), else "RESULT: ..."
+                        "ping" is answered "ping" (for ever), "broken job" makes every later answer an error, else "RESULT: ..."
   "e2e: who"         -> whether the bot's own instructions (bot/CLAUDE.md) came along
   anything else      -> "e2e echo: <the message>"."""
 import itertools
@@ -29,6 +29,8 @@ def answer(req):
     msgs = req.get("messages") or [{}]
     blocks_ = lambda m: m.get("content") if isinstance(m.get("content"), list) else []
     after = len(msgs) - next((i for i, m in enumerate(reversed(msgs)) if m.get("role") == "assistant"), len(msgs))
+    if any('"text": "broken job"' in text_of(b.get("content")) for m in msgs for b in blocks_(m) if b.get("type") == "tool_result"):
+        return "fail", ""  # who read that: every answer after it fails
     results = [b for m in msgs[after:] for b in blocks_(m) if b.get("type") == "tool_result"
                and b.get("tool_use_id") not in answered]  # new since the last answer (Claude Code may send old ones again)
     used = {b["id"]: b["name"] for m in msgs for b in blocks_(m) if b.get("type") == "tool_use"}
@@ -104,7 +106,9 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {})
         with open(f"/tmp/req-{len(req.get('tools') or [])}.json", "w") as f:  # what Claude Code sent, by tool count
             json.dump(req, f)
-        content, stop = blocks(a := answer(req))
+        if (a := answer(req))[0] == "fail":
+            return self.send(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "e2e failure"}})
+        content, stop = blocks(a)
         print("messages:", a[0], a[1][:80], flush=True)
         msg = {"id": "msg_e2e", "type": "message", "role": "assistant", "model": req.get("model", "claude"), "content": content,
                "stop_reason": stop, "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 10}}

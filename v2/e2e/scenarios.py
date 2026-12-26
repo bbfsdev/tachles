@@ -682,6 +682,15 @@ def a_task_works():
         raise AssertionError("the idle task still runs")
 
 
+def a_failing_task_is_told():
+    """A task whose AI fails: tried once more, then main is told; it isn't started for ever."""
+    send("e2e: open task bad broken job", token=AT)
+    ai_result("RESULT: .*main/bad failed twice")
+    n = docker("logs", f"{P}-claude-bot-1").count("start main/bad")
+    time.sleep(15)
+    assert n == docker("logs", f"{P}-claude-bot-1").count("start main/bad") == 2, n
+
+
 def a_task_gets_a_file():
     """A file goes from one session to another, with no question; only from the work folder. The ended task starts again."""
     in_bot("sh", "-c", "echo hello-file > ~/work/list.txt; ln -sf /etc/passwd ~/work/link.txt")
@@ -788,6 +797,7 @@ STEPS = [
     ("auto mode on, then a model without it: the bot asks", bot_asks_after_a_model_switch),
     ("the bot has no WebFetch", bot_has_no_webfetch),
     ("a task: its own session works, answers, and ends when idle", a_task_works),
+    ("a task that fails: tried once more, then the main chat is told", a_failing_task_is_told),
     ("a file from one session to another, only from the work folder; an ended task starts again", a_task_gets_a_file),
     ("two sessions in a loop: stopped at the limit, the owner decides", two_sessions_dont_loop),
     ("sessions and mail kept after a restart; nothing without a key", sessions_shown_and_kept),
