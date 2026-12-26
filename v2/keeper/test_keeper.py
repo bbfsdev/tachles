@@ -235,7 +235,7 @@ def busy(method, *cs):
 check("Telegram busy: waits as told, sends again", busy("sendMessage", (429, 0), (429, 0)) == ("ok", 3))
 check("Telegram down for a moment (502): sends again", busy("sendMessage", (502, None)) == ("ok", 2))
 check("still busy the third time: gives up", busy("sendMessage", *[(429, 0)] * 5) == (429, 3))
-check("told to wait too long, a refused message, the poller: no retry", [busy("sendMessage", (429, 31)), busy("sendMessage", (400, None)), busy("getUpdates", (502, None))] == [(429, 1), (400, 1), (502, 1)])
+check("told to wait too long, a refused message, the poller, an edit: no retry", [busy("sendMessage", (429, 31)), busy("sendMessage", (400, None)), busy("getUpdates", (502, None)), busy("editMessageText", (429, 0))] == [(429, 1), (400, 1), (502, 1), (429, 1)])
 B = ThreadingHTTPServer(("127.0.0.1", 0), K["Api"]); threading.Thread(target=B.serve_forever, daemon=True).start()
 sent.clear()
 t = threading.Thread(target=lambda: urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{B.server_port}/ask", json.dumps({"title": "x" * 30000, "options": ["Yes"]}).encode()), timeout=20).read()); t.start()

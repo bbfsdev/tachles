@@ -4,18 +4,23 @@
 set -eu
 umask 077   # it holds keys
 P=${PROJECT:-tachles-v2} DIR=${BACKUPS:-$HOME/tachles-v2-backups}
-new=$DIR/$(date +%Y-%m-%d-%H%M%S) paused=
+secrets=$(realpath "${V2_SECRETS:-$(dirname "$0")/secrets.env}")
+vols=$(docker volume ls -q | grep "^${P}_" | grep -v '_src$')   # none, or no Docker: stops here; src: downloaded again when needed
+docker image inspect alpine:3 >/dev/null 2>&1 || docker pull -q alpine:3 >/dev/null   # not while a container is paused
+mkdir -p "$DIR"; cd "$DIR"
+exec 9>.lock; flock -n 9 || { echo "another backup is running" >&2; exit 1; }
+rm -rf ./*.part   # left by a run that failed
+new=$(date +%Y-%m-%d-%H%M%S) paused=
 resume() { [ -z "$paused" ] || docker unpause $paused >/dev/null; paused=; }
-trap resume EXIT; trap 'exit 130' INT TERM
-mkdir -p "$new.part"
-cp "${V2_SECRETS:-$(dirname "$0")/secrets.env}" "$new.part/secrets.env"
-for v in $(docker volume ls -q | grep "^$P[_-]" | grep -v '_src$'); do   # src: downloaded again when needed
+trap resume EXIT; trap 'exit 130' HUP INT TERM
+mkdir "$new.part"
+cp "$secrets" "$new.part/secrets.env"
+for v in $vols; do
   paused=$(docker ps -q --filter "volume=$v" --filter status=running)
   [ -z "$paused" ] || docker pause $paused >/dev/null
   docker run --rm --network none -v "$v:/d:ro" alpine:3 tar cz -C /d . > "$new.part/$v.tgz"
   resume
 done
 mv "$new.part" "$new"   # only a complete copy gets its name
-ls -d "$DIR"/20??-??-??-?????? | head -n -7 | xargs -r rm -rf
-rm -rf "$DIR"/*.part
-echo "$new"
+ls -d 20??-??-??-?????? | head -n -7 | xargs -r rm -rf
+echo "$DIR/$new"

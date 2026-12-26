@@ -7,9 +7,9 @@ Design: the task's `simple-design.md`; build order: `build-plan.md`.
     docker compose logs -f           # watch
     docker compose -f catalog/claude/compose.yaml down && docker compose down   # stop (volumes kept)
 
-Backup: `backup.sh` (run it daily) copies the volumes and `secrets.env` to `~/tachles-v2-backups`, the last 7 kept. It holds keys: keep it private. Restore one volume, with the bot stopped:
+Backup: `backup.sh` (run it daily) copies the volumes and `secrets.env` to `~/tachles-v2-backups`, the last 7 kept. It holds keys: keep it private. Restore one volume, with every container that uses it stopped:
 
-    docker run --rm -i -v <volume>:/d alpine:3 sh -c 'find /d -mindepth 1 -delete; tar xz -C /d' < <backup>/<volume>.tgz
+    gzip -t <backup>/<volume>.tgz && docker run --rm -i -v <volume>:/d alpine:3 sh -c 'find /d -mindepth 1 -delete; tar xz -C /d' < <backup>/<volume>.tgz
 
 Install: `install.sh` (one line, Linux or WSL; see its header). It asks for the keeper bot's token only and prints the pairing link; the keeper then guides creating the assistant's bot, picking the assistant and signing in, all in Telegram. By hand: put `TG_KEEPER_TOKEN` (optionally `TG_AI_TOKEN`, `TG_OWNER_ID`) in `secrets.env` (or the file `V2_SECRETS` names), never in this repo.
 

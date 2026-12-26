@@ -54,12 +54,12 @@ def tg(method, token=None, **params):
         note("keeper" if token == KEEPER else "ai", params["text"])
     req = urllib.request.Request(f"{TG}/bot{token or TOKEN}/{method}", json.dumps(params).encode(),
                                  {"Content-Type": "application/json"})
-    for wait in (2, 5, None):  # Telegram busy (429, 5xx): again, so a message or a question isn't lost
+    for wait in (2, 5, None):  # Telegram busy (429, 5xx): again, so a message or a question isn't lost (twice after a 5xx is possible, and better)
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 return json.load(r)["result"]
         except urllib.error.HTTPError as e:
-            if wait is None or method == "getUpdates" or e.code != 429 and e.code < 500:  # the poller has its own loop
+            if wait is None or method != "sendMessage" or e.code != 429 and e.code < 500:  # the rest runs on the poller or under a lock: no waiting
                 raise
             try:
                 wait = json.load(e)["parameters"]["retry_after"]
@@ -536,7 +536,8 @@ def on_ai(u, token):
         inbox.put(m["text"])
     elif sender not in told and len(told) < 1000:
         told.add(sender)
-        tg("sendMessage", chat_id=sender, text=f"Your Telegram ID is {sender}. Not allowed yet.")
+        threading.Thread(target=tg, args=("sendMessage",), daemon=True, kwargs={  # its retries don't hold up the owner's messages
+            "chat_id": sender, "text": f"Your Telegram ID is {sender}. Not allowed yet."}).start()
 
 
 def on_keeper(u, _=None):
