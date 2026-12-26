@@ -345,10 +345,13 @@ def watch_once():
 def watch():
     while not time.sleep(WATCH):
         try:
-            MAIL.clean()
             OWNER and watch_once()
         except Exception as ex:  # the installer didn't answer: next time
             print(f"watch: {ex}")
+        try:
+            MAIL.clean()
+        except Exception as ex:
+            print(f"mailbox: {ex}")
 
 
 def add(name, label=None):
@@ -729,7 +732,7 @@ class Api(Base):
                 text = inbox.get(timeout=0.5) if me == "main" else time.sleep(0.5) or ""
             except queue.Empty:
                 pass
-            text = text or MAIL.news(me, fresh)
+            text = text or MAIL.news(me)
         if text:
             MAIL.turn(me, True)
         self.reply(200 if text else 204, text.encode())

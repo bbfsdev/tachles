@@ -36,7 +36,7 @@ check("a wrong key is nobody", M.caller("x") is None and M.caller("") is None)
 check("main always runs; a task when it has mail", [w["address"] for w in M.waiting([])] == ["main", "main/one"] and M.waiting(["main", "main/one"]) == [])
 check("news: numbers and kinds, no text, once", "#1 (task from main)" in (n := M.news("main/one")) and "do it" not in n and M.news("main/one") == "")
 M.started("main/one")
-check("a session started again is told again", "#1" in M.news("main/one", fresh=True))
+check("a session started again is told again", "#1" in M.news("main/one"))
 check("read: its text, once", M.read("main/one")[0]["text"] == "do it" and M.read("main/one") == [] and M.read("main/one", "open")[0]["id"] == 1)
 check("a read message starts nobody", M.waiting(["main"]) == [])
 M.send("main/one", "main", "answer", "done it", re=1)
@@ -104,7 +104,7 @@ check("... and to who it was sent", bytes(M.take_file("main/two", f)["data"]) ==
 
 two = lambda *failed, running=(): "main/two" in [w["address"] for w in M.waiting(["main", *running], failed)]
 def start():  # what a session does first
-    M.started("main/two"); n = M.news("main/two", fresh=True); M.turn("main/two", bool(n)); return n
+    M.started("main/two"); n = M.news("main/two"); M.turn("main/two", bool(n)); return n
 M.read("main/two"); M.turn("main/two", False)
 check("nothing to do: not started", not two())
 M.send("main", "main/two", "question", "poison"); M.send("main", "main/two", "answer", "by the way"); start()
@@ -127,6 +127,9 @@ check("the question that couldn't be sent is asked again", len(held) == 2)
 check("too long: refused, not cut", "too long" in refused(M.send, "main", "main/one", "note", "x" * 50001))
 M.owner_spoke()
 
+M.owner_spoke(); M.send("main/two", "main", "note", "waiting"); M.news("main"); M.started("main"); M.turn("main", True); M.turn("main", False)
+check("main started again, the owner's words first: its unread mail is still told", "note from main/two" in M.news("main") and M.news("main") == "")
+check("a refused open leaves nothing", "too long" in refused(M.open, "main", "task", "big", "B", "x" * 50001) and "no address" in refused(M.at, "main/big"))
 mail.FILES = 1000
 check("one session's files have a total", M.put_file("main/two", "x", b"x" * 900) and M.put_file("main/two", "x", b"x" * 200) is None and M.put_file("web/css", "x", b"x" * 200))
 n = M.row("SELECT count(*) AS n FROM messages")["n"]

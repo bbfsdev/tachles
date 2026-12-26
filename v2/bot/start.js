@@ -10,6 +10,7 @@ const pause = ms => new Promise(ok => setTimeout(ok, ms));
 function start(s) {
   console.log(`start ${s.address}`);
   running.set(s.address, fork('/app/bridge.js', [], { env: { ...env, KEEPER_URL: keeper, SESSION: JSON.stringify(s) } })
+    .on('error', e => { console.log(`${s.address}: ${e.message}`); running.delete(s.address); })
     .on('exit', async code => {
       console.log(`end ${s.address}: ${code}`);
       if (code !== 0) { await pause(10e3); failed.push(s.address); }
@@ -27,7 +28,7 @@ function start(s) {
       const wanted = await r.json();
       for (const s of wanted) if (s.address === 'main' || running.size < MAX) start(s);
       if (wanted.some(s => !running.has(s.address))) {  // no place: the idle ones end early
-        for (const child of running.values()) child.connected && child.send('full');
+        for (const child of running.values()) child.connected && child.send('full', () => {});  // it may just be ending
         await pause(5e3);
       }
     } catch (e) {

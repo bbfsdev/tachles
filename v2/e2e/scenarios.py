@@ -680,6 +680,8 @@ def a_task_works():
         time.sleep(2)
     else:
         raise AssertionError("the idle task still runs")
+    left = in_bot("sh", "-c", "for p in /proc/[0-9]*; do tr '\\0' '\\n' < $p/environ 2>/dev/null | grep -qx WORK=/home/bot/sessions/main.one/work && echo $p; done; true")
+    assert not left.strip(), f"still running: {left}"
 
 
 def a_failing_task_is_told():

@@ -1,6 +1,7 @@
 """The mailbox: who the assistant's sessions are (main, projects, tasks) and the messages between them, in SQLite. No AI.
 An address and its inbox stay when its session ends or another AI takes over. The sender comes from the caller's key, never
 from a message; a message's text never changes and is never an approval."""
+import contextlib
 import json
 import re
 import secrets
@@ -39,6 +40,21 @@ class Mailbox:
         self.asked = set()  # conversations the owner was asked about
         if not self.row("SELECT 1 FROM addresses WHERE address = 'main'"):
             self.run("INSERT INTO addresses (address, type, title, ai, key, opened) VALUES ('main', 'main', 'Main chat', 'claude', ?, ?)", secrets.token_urlsafe(32), time.time())
+
+    @contextlib.contextmanager
+    def together(self):
+        """All of it is written, or none."""
+        with self.lock:
+            if self.db.in_transaction:  # inside another one
+                yield
+                return
+            self.db.execute("BEGIN")
+            try:
+                yield
+                self.db.execute("COMMIT")
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
 
     def run(self, sql, *args):
         with self.lock:
@@ -83,7 +99,7 @@ class Mailbox:
     def waiting(self, running, failed=()):
         """Sessions to start: main always, another one when it has new mail, or once more when it failed. failed: those whose
         process just ended with an error."""
-        with self.lock:
+        with self.together():
             for a in self.rows("SELECT * FROM addresses WHERE address != 'main' AND closed IS NULL"):
                 if a["cuts"] and (a["address"] in failed or a["busy"] and a["address"] not in running):  # the last: the box died with it
                     self.give_up(a)
@@ -103,20 +119,22 @@ class Mailbox:
 
     def started(self, address):
         """A session (re)started."""
-        self.run("UPDATE addresses SET cuts = max(cuts, busy AND address != 'main'), busy = 0 WHERE address = ?", address)
+        with self.together():
+            self.run("UPDATE addresses SET cuts = max(cuts, busy AND address != 'main'), busy = 0 WHERE address = ?", address)
+            self.restatus("new", address, "recipient = ? AND status = 'unread'", address)  # told again
 
     def turn(self, address, on):
         """A session took up something, or ended it well."""
         self.run("UPDATE addresses SET busy = 1 WHERE address = ?" if on else "UPDATE addresses SET busy = 0, cuts = 0 WHERE address = ?", address)
 
-    def news(self, address, fresh=False):
-        """A line when something new came (fresh: or is still unread): every unread message's id and kind, never its text."""
+    def news(self, address):
+        """A line when something new came: every unread message's id and kind, never its text."""
         with self.lock:
             new = self.rows("SELECT * FROM mail WHERE recipient = ? AND status IN ('new', 'unread')", address)
-            if not fresh and all(m["status"] == "unread" for m in new):
+            if all(m["status"] == "unread" for m in new):
                 new = []
             self.restatus("unread", address, "recipient = ? AND status = 'new'", address)  # told; it doesn't start a session by itself any more
-            was_cut = fresh and self.at(address)["cuts"]
+            was_cut = self.at(address)["cuts"]
         return " ".join(["[mailbox]"] * bool(new or was_cut) + ["Your last turn was cut off: read open shows what isn't finished."] * bool(was_cut) +
                         ["New: " + ", ".join(f"#{m['id']} ({m['kind']} from {m['sender']})" for m in new) + ". Read with the mailbox's read tool."] * bool(new))
 
@@ -139,7 +157,7 @@ class Mailbox:
             for i in old:
                 self.run("DELETE FROM messages WHERE id = ?", i)
                 self.run("DELETE FROM statuses WHERE message = ?", i)
-            self.run("DELETE FROM files WHERE fetched < ? OR fetched IS NULL AND time < ? AND id NOT IN (SELECT file FROM messages WHERE file IS NOT NULL)", now - 30 * day, now - 90 * day)
+            self.run("DELETE FROM files WHERE (fetched < ? OR fetched IS NULL AND time < ?) AND id NOT IN (SELECT file FROM messages WHERE file IS NOT NULL)", now - 30 * day, now - 90 * day)
 
     def put_file(self, who, name, data):
         """-> its number, or None when the caller's files take too much already."""
@@ -171,7 +189,7 @@ class Mailbox:
     # --- the sessions' tools; `me` is the caller's address
 
     def send(self, me, to, kind, text, re=None, file=None):
-        with self.lock:
+        with self.together():
             a, b = self.at(me), self.at(to)
             if b["closed"]:
                 raise Refused(f"{to} is closed; open it again if there is more to do")
@@ -227,7 +245,7 @@ class Mailbox:
 
     def open(self, me, type, name, title, text, parent=None):
         """A new project or task (or a closed one again), with its first message."""
-        with self.lock:
+        with self.together():
             mine, parent = self.at(me), parent or me
             address = name if type == "project" else f"{parent}/{name}"  # as in v1: two projects may each have a task of the same name
             if type not in ("project", "task") or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", str(name)) or name in ("owner", "keeper"):

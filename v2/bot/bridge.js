@@ -16,6 +16,11 @@ const IDLE = (env.IDLE_MINUTES || 10) * 6;  // polls of 10 s: a project or a tas
 fs.mkdirSync(cwd, { recursive: true });
 
 const agent = spawn(ai.command, [], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...env, MAIL_KEY: key, WORK: cwd } });  // mailfile's
+process.on('exit', () => {  // nothing of this session runs on in the shared box: its AI, and commands that hang
+  for (const p of fs.readdirSync('/proc').filter(Number)) {
+    try { if (fs.readFileSync(`/proc/${p}/environ`, 'utf8').includes(`MAIL_KEY=${key}`)) process.kill(p, 'SIGKILL'); } catch {}
+  }
+});
 agent.on('exit', code => { console.log(`agent exited: ${code}`); process.exit(1); });
 
 let nextId = 1, reply = '', idle = 0, restart = false, tools = [], stuck = null, answered = true, lost = false, full = false;
@@ -87,7 +92,7 @@ function watch(sessionId) {  // stuck for 15 minutes: cancel, and if that doesn'
   clearTimeout(stuck);
   stuck = setTimeout(() => {
     send({ method: 'session/cancel', params: { sessionId } });
-    stuck = setTimeout(() => { agent.kill('SIGKILL'); process.exit(1); }, 60e3);
+    stuck = setTimeout(() => process.exit(1), 60e3);
   }, 15 * 60e3);
 }
 
@@ -146,8 +151,10 @@ async function session(caps, mcpServers) {
     await refresh(false);  // a service turned on a moment ago is already usable for this message
     reply = '';
     const mail = text.startsWith('[mailbox]');
-    if (lost && !text.startsWith('/')) text = `(Your earlier conversation is gone: read note.md in your work folder first.)\n\n${text}`;
-    lost = false;
+    if (lost && !text.startsWith('/')) {
+      text = `(Your earlier conversation is gone: read note.md in your work folder first.)\n\n${text}`;
+      lost = false;
+    }
     let end;
     try { end = await call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] }); }
     catch (e) { reply += `\n[error: ${e.message}]`; }
