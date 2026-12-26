@@ -73,7 +73,7 @@ def tg(method, token=None, file=None, **params):
     req = urllib.request.Request(f"{TG}/bot{token or TOKEN}/{method}", body, {"Content-Type": ctype})
     for wait in (2, 5, None):  # Telegram busy (429, 5xx): again, so a message or a question isn't lost (twice after a 5xx is possible, and better)
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with urllib.request.urlopen(req, timeout=120 if file else 60) as r:
                 return json.load(r)["result"]
         except urllib.error.HTTPError as e:
             if e.code == 400 and params.get("message_thread_id") and b"thread not found" in e.read():

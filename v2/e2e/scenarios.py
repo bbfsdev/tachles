@@ -464,6 +464,7 @@ def keeper_restarts():
     r = later(mcp, "browse", {"url": "https://example.org/"})
     tap(said("wants to read example.org", timeout=90), "^Just once$")  # not held as denied: the owner never said no
     assert (out := r()).get("r", {}).get("status") == 200, f"after Just once: {out}"
+    wait(lambda c: c["method"] == "createForumTopic" and c["params"]["name"] == "main", "main topic at the start, before the owner wrote to the assistant", since=0)
 
 
 def restart_keeper():
