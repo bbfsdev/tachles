@@ -10,13 +10,16 @@ import time
 
 KINDS = ("question", "answer", "task", "update", "note", "done")
 OPENS = 5  # new sessions without a word from the owner
+FILES = 100_000_000  # bytes one session's files may take
+THEIRS = "(sender = ? OR recipient = ? AND status NOT IN ('held', 'stopped'))"  # what a session may see: not what the owner hasn't let through
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS addresses (address TEXT PRIMARY KEY, type TEXT, title TEXT, parent TEXT, ai TEXT, max INTEGER, key TEXT UNIQUE, opened REAL, closed REAL);
-CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, recipient TEXT, re INTEGER, kind TEXT, text TEXT, file INTEGER, time REAL);
+CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, recipient TEXT, pair TEXT, re INTEGER, kind TEXT, text TEXT, file INTEGER, time REAL);
 CREATE TABLE IF NOT EXISTS statuses (id INTEGER PRIMARY KEY AUTOINCREMENT, message INTEGER, status TEXT, who TEXT, time REAL);
 CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, name TEXT, data BLOB, time REAL, fetched REAL);
 CREATE TABLE IF NOT EXISTS times (name TEXT PRIMARY KEY, time REAL);
 CREATE INDEX IF NOT EXISTS by_message ON statuses (message);
+CREATE INDEX IF NOT EXISTS by_pair ON messages (pair);
 CREATE VIEW IF NOT EXISTS mail AS SELECT *, (SELECT status FROM statuses WHERE message = messages.id ORDER BY id DESC LIMIT 1) AS status FROM messages;
 """
 
@@ -68,8 +71,11 @@ class Mailbox:
         return (self.row("SELECT address FROM addresses WHERE key = ? AND closed IS NULL", key) or {}).get("address")
 
     def owner_spoke(self):
-        """The owner wrote to the assistant: every conversation's count starts again."""
-        self.time("owner", time.time())
+        """The owner wrote to the assistant: every conversation's count starts again, and what was held goes on."""
+        with self.lock:
+            self.time("owner", time.time())
+            for m in self.rows("SELECT id FROM mail WHERE status = 'held'"):
+                self.status(m["id"], "new", "owner")
 
     def waiting(self, running):
         """Sessions to start: main always, another one when it has new mail, or (once) when its turn was cut off."""
@@ -88,8 +94,10 @@ class Mailbox:
 
     def turn(self, address, on):
         """A session took up something, or came back for more."""
-        (self.busy.add if on else self.busy.discard)(address)
-        if not on and address not in self.cut:
+        if on:
+            self.busy.add(address)
+        else:
+            self.busy.discard(address)
             self.again.discard(address)
 
     def news(self, address):
@@ -107,10 +115,9 @@ class Mailbox:
         with self.lock:
             m = self.row("SELECT * FROM mail WHERE id = ? AND status = 'held'", message)
             if m:
-                pair = self.pair(m["sender"], m["recipient"])
-                self.time(("go " if go else "stop ") + pair, time.time())
-                for h in self.held(m["sender"], m["recipient"]):
-                    self.status(h["id"], "new" if go else "declined", "owner")
+                self.time(("go " if go else "stop ") + m["pair"], time.time())
+                for h in self.held(m["pair"]):
+                    self.status(h["id"], "new" if go else "stopped", "owner")
             return m
 
     def clean(self, now=None):
@@ -118,18 +125,21 @@ class Mailbox:
         now, day = now or time.time(), 86400
         with self.lock:
             old = [m["id"] for m in self.rows("SELECT id, kind, status, (SELECT max(time) FROM statuses WHERE message = mail.id) AS last FROM mail")
-                   if m["last"] < now - 90 * day and (m["status"] in ("done", "declined") or m["status"] == "read" and m["kind"] not in ("question", "task"))]
+                   if m["last"] < now - 90 * day and (m["status"] in ("done", "declined", "stopped") or m["status"] == "read" and m["kind"] not in ("question", "task"))]
             for i in old:
                 self.run("DELETE FROM messages WHERE id = ?", i)
                 self.run("DELETE FROM statuses WHERE message = ?", i)
             self.run("DELETE FROM files WHERE fetched < ? OR fetched IS NULL AND time < ?", now - 30 * day, now - 90 * day)
 
     def put_file(self, who, name, data):
+        """-> its number, or None when the caller's files take too much already."""
+        if self.row("SELECT total(length(data)) AS n FROM files WHERE owner = ?", who)["n"] + len(data) > FILES:
+            return None
         return self.run("INSERT INTO files (owner, name, data, time) VALUES (?, ?, ?, ?)", who, name, data, time.time()).lastrowid
 
     def take_file(self, who, i):
         """Only its owner or the receiver of a message that carries it (not one still held) gets a file."""
-        f = self.row("SELECT * FROM files WHERE id = ? AND (owner = ? OR id IN (SELECT file FROM mail WHERE recipient = ? AND status != 'held'))", i, who, who)
+        f = self.row(f"SELECT * FROM files WHERE id = ? AND (owner = ? OR id IN (SELECT file FROM mail WHERE {THEIRS}))", i, who, who, who)
         if f:
             self.run("UPDATE files SET fetched = ? WHERE id = ?", time.time(), i)
         return f
@@ -138,14 +148,17 @@ class Mailbox:
 
     pair = staticmethod(lambda a, b: "|".join(sorted((a, b))))
 
-    def held(self, a, b):
-        return self.rows("SELECT * FROM mail WHERE status = 'held' AND (sender, recipient) IN (VALUES (?, ?), (?, ?))", a, b, b, a)
+    def held(self, pair):
+        return self.rows("SELECT * FROM mail WHERE status = 'held' AND pair = ?", pair)
+
+    def check_stopped(self, pair):
+        if self.time("stop " + pair) > self.time("owner"):
+            raise Refused("the owner stopped this conversation: don't write there until they write to you again")
 
     def over(self, a, b):
         """Did a and b already exchange as many messages as allowed since the owner last wrote (or let them go on)?"""
-        since = max(self.time("owner"), self.time("go " + self.pair(a["address"], b["address"])))
-        n = self.row("SELECT count(*) AS n FROM messages WHERE time > ? AND (sender, recipient) IN (VALUES (?, ?), (?, ?))", since,
-                     a["address"], b["address"], b["address"], a["address"])["n"]
+        pair = self.pair(a["address"], b["address"])
+        n = self.row("SELECT count(*) AS n FROM messages WHERE pair = ? AND time > ?", pair, max(self.time("owner"), self.time("go " + pair)))["n"]
         return n >= min(x["max"] for x in (a, b) if x["type"] != "main")
 
     # --- the sessions' tools; `me` is the caller's address
@@ -159,14 +172,13 @@ class Mailbox:
                 raise Refused(f"{me} may write to main, its project and what it opened; projects also to each other")
             if kind not in KINDS:
                 raise Refused(f"kind: one of {', '.join(KINDS)}")
-            if re is not None and not self.row("SELECT 1 FROM messages WHERE id = ? AND ? IN (sender, recipient)", re, me):
+            if re is not None and not self.row(f"SELECT 1 FROM mail WHERE id = ? AND {THEIRS}", re, me, me):
                 raise Refused(f"no message #{re} of yours")
             if file is not None and not self.row("SELECT 1 FROM files WHERE id = ? AND owner = ?", file, me):
                 raise Refused(f"no file {file} of yours: run mailfile put <path> first")
-            if self.time("stop " + self.pair(me, to)) > self.time("owner"):
-                raise Refused("the owner stopped this conversation: don't write there until they write to you again")
-            waiting, hold = self.held(me, to), self.over(a, b)
-            i = self.run("INSERT INTO messages (sender, recipient, re, kind, text, file, time) VALUES (?, ?, ?, ?, ?, ?, ?)", me, to, re, kind, str(text)[:50000], file, time.time()).lastrowid
+            self.check_stopped(pair := self.pair(me, to))
+            waiting, hold = self.held(pair), self.over(a, b)
+            i = self.run("INSERT INTO messages (sender, recipient, pair, re, kind, text, file, time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", me, to, pair, re, kind, str(text)[:50000], file, time.time()).lastrowid
             self.status(i, "held" if hold else "new", "mailbox")
             if kind in ("answer", "done") and (q := self.row("SELECT * FROM mail WHERE id = ? AND recipient = ?", re, me)) and q["status"] != "done":
                 self.status(re, "done", me)
@@ -181,7 +193,7 @@ class Mailbox:
                 ms = self.rows("SELECT * FROM mail WHERE recipient = ? AND " + ("status = 'new'" if which == "new" else
                                "(status = 'taken' OR status = 'read' AND kind IN ('question', 'task'))") + " ORDER BY id", me)
             else:
-                ms = self.rows("SELECT * FROM mail WHERE id = ? AND (sender = ? OR recipient = ? AND status != 'held')", which, me, me)
+                ms = self.rows(f"SELECT * FROM mail WHERE id = ? AND {THEIRS}", which, me, me)
             for m in ms:
                 if m["status"] == "new" and m["recipient"] == me:
                     self.status(m["id"], "read", me)
@@ -191,7 +203,7 @@ class Mailbox:
     def mark(self, me, id, status):
         if status not in ("taken", "declined", "done"):
             raise Refused("status: taken, declined or done")
-        if not self.row("SELECT 1 FROM mail WHERE id = ? AND recipient = ? AND status != 'held'", id, me):
+        if not self.row(f"SELECT 1 FROM mail WHERE id = ? AND recipient = ? AND {THEIRS}", id, me, me, me):
             raise Refused(f"no message #{id} to you")
         self.status(id, status, me)
         return "ok"
@@ -204,18 +216,20 @@ class Mailbox:
     def open(self, me, type, name, title, text, parent=None):
         """A new project or task (or a closed one again), with its first message."""
         with self.lock:
-            mine, address, parent = self.at(me), f"{type}/{name}", parent or me
-            if type not in ("project", "task") or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", str(name)):
-                raise Refused("type: project or task; name: small letters, digits and -, up to 41")
+            mine, parent = self.at(me), parent or me
+            address = name if type == "project" else f"{parent}/{name}"  # as in v1: two projects may each have a task of the same name
+            if type not in ("project", "task") or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", str(name)) or name == "owner":
+                raise Refused("type: project or task; name: small letters, digits and -, up to 64")
             if mine["type"] == "task" or mine["type"] == "project" and (type, parent) != ("task", me):
                 raise Refused("a project may open tasks of its own; a task opens none: ask main")
             if self.at(parent)["type"] == "task" or type == "project" and parent != "main" or self.at(parent)["closed"]:
                 raise Refused("a task's parent is main or an open project, a project's is main")
             old = self.row("SELECT * FROM addresses WHERE address = ?", address)
-            if old and (not old["closed"] or old["parent"] != parent):
-                raise Refused(f"{address} exists" + (f", under {old['parent']}" if old["closed"] else ": write to it"))
+            if old and not old["closed"]:
+                raise Refused(f"{address} exists: write to it")
             if self.row("SELECT count(*) AS n FROM addresses WHERE opened > ? AND address != 'main'", self.time("owner"))["n"] >= OPENS:
                 raise Refused(f"{OPENS} opened since the owner last wrote: ask them first")
+            self.check_stopped(self.pair(me, address))
             if old:
                 self.run("UPDATE addresses SET closed = NULL, opened = ?, title = ? WHERE address = ?", time.time(), str(title)[:100], address)
             else:
@@ -275,6 +289,6 @@ TOOLS = [
          ("id", "status"), id=NUMBER, status={"type": "string", "enum": ["taken", "declined", "done"]}),
     tool("open", "Open a project or a task with its own session, or a closed one again. text: its first message, everything it needs to start.",
          ("type", "name", "title", "text"), type={"type": "string", "enum": ["project", "task"]}, name={**TEXT, "description": "short-name-like-this"}, title=TEXT, text=TEXT,
-         parent={**TEXT, "description": "a task's project, e.g. project/website"}),
+         parent={**TEXT, "description": "a task's project, e.g. website"}),
     tool("close", "Close a project or a task that is over. Its files and messages stay; it can be opened again.", ("address",), address=TEXT),
 ]

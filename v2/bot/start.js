@@ -22,7 +22,7 @@ function start({ address, ...s }) {
     try {
       const r = await fetch(`${keeper}/wake?running=${[...running]}`, { headers: { Authorization: `Bearer ${key}` } });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      for (const s of await r.json()) if (running.size < MAX) start(s);
+      for (const s of await r.json()) if (s.address === 'main' || running.size < MAX) start(s);
       if (running.size >= MAX) await pause(5e3);  // the others wait for a free place
     } catch (e) {
       console.log(`keeper: ${e.message}`);

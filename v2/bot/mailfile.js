@@ -4,12 +4,12 @@
 const fs = require('fs'), path = require('path');
 const [verb, arg] = process.argv.slice(2), headers = { Authorization: `Bearer ${process.env.MAIL_KEY}` };
 (async () => {
-  if (!arg || !['put', 'get'].includes(verb)) throw new Error('usage: mailfile put <path> | mailfile get <number>');
+  if (!(verb === 'put' && arg || verb === 'get' && /^\d+$/.test(arg))) throw new Error('usage: mailfile put <path> | mailfile get <number>');
   process.chdir(process.env.WORK);
   if (verb === 'put' && !fs.realpathSync(arg).startsWith(process.env.WORK + '/')) throw new Error('only files in your work folder');  // it runs without asking the owner
   const r = await fetch(`${process.env.KEEPER_URL}/file` + (verb === 'put' ? `?name=${encodeURIComponent(path.basename(arg))}` : `/${arg}`),
     verb === 'put' ? { method: 'POST', headers, body: fs.readFileSync(arg) } : { headers });
-  if (!r.ok) throw new Error({ 404: 'no such file for you', 413: 'too big (10 MB at most)' }[r.status] || `HTTP ${r.status}`);
+  if (!r.ok) throw new Error({ 404: 'no such file for you', 413: 'too big: 10 MB a file, 100 MB in all' }[r.status] || `HTTP ${r.status}`);
   if (verb === 'put') return console.log(await r.text());
   const to = `files/${arg}-${path.basename(decodeURIComponent(r.headers.get('content-type').split('name=')[1]))}`;
   fs.mkdirSync('files', { recursive: true });

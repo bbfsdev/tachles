@@ -670,12 +670,12 @@ def in_bot(*a):
 def a_task_works():
     """The real bot: main opens a task, its own process works on it and answers, main tells the owner."""
     send("e2e: open task one job: tidy", token=AT)
-    ai_result("RESULT: .*task/one")
+    ai_result("RESULT: .*main/one")
     ai_result("RESULT: .*did tidy")
     send("e2e: who else", token=AT)
-    ai_result("RESULT: .*task/one")
+    ai_result("RESULT: .*main/one")
     for _ in range(60):  # idle: its process ends
-        if "end task/one: 0" in docker("logs", f"{P}-claude-bot-1"):
+        if "end main/one: 0" in docker("logs", f"{P}-claude-bot-1"):
             break
         time.sleep(2)
     else:
@@ -689,9 +689,9 @@ def a_task_gets_a_file():
     ai_result("RESULT: .*only files in your work folder")
     send("e2e: run mailfile put list.txt", token=AT)
     n = re.search(r"RESULT: (\d+)", ai_result(r"RESULT: \d+")["params"]["text"])[1]
-    send(f"e2e: send task/one {n} file: {n}", token=AT)
+    send(f"e2e: send main/one {n} file: {n}", token=AT)
     for _ in range(60):
-        if "hello-file" in in_bot("sh", "-c", "cat ~/sessions/task/one/work/files/*"):
+        if "hello-file" in in_bot("sh", "-c", "cat ~/sessions/main.one/work/files/*"):
             return
         time.sleep(1)
     raise AssertionError("the file didn't arrive")
@@ -700,10 +700,18 @@ def a_task_gets_a_file():
 def two_sessions_dont_loop():
     """Two sessions that answer each other for ever: held at the limit, the owner asked once; Stop ends it, and the chat still works."""
     send("e2e: open task loop ping", token=AT)
-    tap(said("main and task/loop wrote each other many times|task/loop and main wrote each other many times"), "^Stop$")
+    tap(said("main and main/loop wrote each other many times|main/loop and main wrote each other many times"), "^Stop$")
     time.sleep(5)
-    n = docker("exec", f"{P}-keeper-1", "python", "-c", "import sqlite3; print(sqlite3.connect('/home/keeper/mailbox.db').execute(\"select count(*) from messages where 'task/loop' in (sender, recipient)\").fetchone()[0])")
+    n = docker("exec", f"{P}-keeper-1", "python", "-c", "import sqlite3; print(sqlite3.connect('/home/keeper/mailbox.db').execute(\"select count(*) from messages where 'main/loop' in (sender, recipient)\").fetchone()[0])")
     assert 5 <= int(n) <= 6, f"{n} messages"
+    send("e2e: close main/loop", token=AT)
+    ai_result("RESULT: closed")
+    for _ in range(20):  # its process, still running, ends
+        if "end main/loop: 0" in docker("logs", f"{P}-claude-bot-1"):
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError("the closed task still runs")
     send("still there?", token=AT)
     ai_said("e2e echo: still there")
 
@@ -714,7 +722,7 @@ def sessions_shown_and_kept():
     time.sleep(12)
     start_over()
     send("/sessions")
-    said("task/one: idle.*did tidy")
+    said("main/one: idle.*did tidy")
     code = in_bot("node", "-e", "Promise.all(['next','wake?running=','file/1'].map(p => fetch('http://keeper:8080/'+p).then(r => r.status))).then(s => console.log(s.join()))")
     assert code.strip() == "401,401,401", code
     send("hello again", token=AT)

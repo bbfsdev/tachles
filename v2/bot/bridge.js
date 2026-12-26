@@ -5,11 +5,11 @@ const fs = require('fs');
 const path = require('path');
 
 const { SESSION, ...env } = process.env;
-const { address, type, title, parent, ai: aiName, key } = JSON.parse(SESSION);
+const { address, type, parent, ai: aiName, key } = JSON.parse(SESSION);
 const ai = require(`./${aiName}.js`);
 const keeper = env.KEEPER_URL, main = address === 'main';
 const auth = { Authorization: `Bearer ${key}` };
-const home = main ? '/home/bot' : `/home/bot/sessions/${address}`;
+const home = main ? '/home/bot' : `/home/bot/sessions/${address.replace('/', '.')}`;
 const sessionFile = `${home}/acp.session`;
 const cwd = `${home}/work`;
 const IDLE = (env.IDLE_MINUTES || 10) * 6;  // polls of 10 s: a project or a task then ends, and starts again when it has mail
@@ -18,10 +18,10 @@ fs.mkdirSync(cwd, { recursive: true });
 const agent = spawn(ai.command, [], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...env, MAIL_KEY: key, WORK: cwd } });  // mailfile's
 agent.on('exit', code => { console.log(`agent exited: ${code}`); process.exit(1); });
 
-let nextId = 1, reply = '', idle = 0, restart = false, tools = [], stuck = null, answered = true;
+let nextId = 1, reply = '', idle = 0, restart = false, tools = [], stuck = null, answered = true, lost = false;
 const mailbox = { type: 'http', name: 'mailbox', url: `${keeper}/mcp/mailbox`, headers: [{ name: 'Authorization', value: auth.Authorization }] };
 // What a project or a task is told; what they all share is in the image (CLAUDE.md)
-const about = `You are not the main chat: you are the session of the ${type} ${address} ("${title}"), under ${parent}. The owner doesn't see what you write here. Work on what your messages ask, and answer with the mailbox's send tool (with re), usually to ${parent}.`;
+const about = `You are not the main chat: you are the session of the ${type} ${address}, under ${parent}. The owner doesn't see what you write here. Work on what your messages ask, and answer with the mailbox's send tool (with re), usually to ${parent}.` + (type === 'project' ? ' You keep the overview of this project (what blocks what, what is next, what waits on the owner) and send work to its tasks; you do no task work yourself.' : '');
 const params = mcpServers => ({ cwd, mcpServers: [...mcpServers, mailbox], _meta: ai._meta, ...(main ? {} : { systemPrompt: { mode: 'append', content: [{ type: 'text', text: about }] } }) });
 // The services the owner turned on that have tools (catalog "mcp"), reached through the keeper, which adds the token
 const services = () => fetch(`${keeper}/catalog`).then(r => r.json()).catch(() => null).then(c => c && Object.entries(c)
@@ -68,7 +68,7 @@ async function ask(m) {  // Allow/Deny on the phone via the keeper bot; no answe
   const t = ai.tool(toolCall || {});
   // No OK needed: web search, the catalog (turning an entry on still asks), files for a message, a service's tools (the
   // keeper limits them), the mailbox, its own note
-  const free = t.search || /^(catalog( [\w-]+)?|mailfile (put|get) [\w./-]+)$/.test(t.command)
+  const free = t.search || /^(catalog( [\w-]+)?|mailfile (put [\w./-]+|get \d+))$/.test(t.command)
     || t.service && [mailbox, ...tools].some(s => s.name === t.service) || t.writes && path.resolve(cwd, t.writes) === `${cwd}/note.md`;
   const once = free && options.find(o => o.kind === 'allow_once');
   if (once) return send({ id: m.id, result: { outcome: { outcome: 'selected', optionId: once.optionId } } });
@@ -98,6 +98,7 @@ async function session(caps, mcpServers) {
   }
   const { sessionId } = await call('session/new', params(mcpServers));
   fs.writeFileSync(sessionFile, sessionId);
+  lost = fs.existsSync(`${cwd}/note.md`);
   return sessionId;
 }
 
@@ -129,6 +130,7 @@ async function session(caps, mcpServers) {
         if (++idle % 6 === 0) await refresh();
         continue;
       }
+      if (r.status === 401) process.exit(0);  // closed
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       text = await r.text();
     } catch (e) {
@@ -141,11 +143,14 @@ async function session(caps, mcpServers) {
     watch(sessionId);
     await refresh(false);  // a service turned on a moment ago is already usable for this message
     reply = '';
+    const mail = text.startsWith('[mailbox]');
+    if (lost && !text.startsWith('/')) text = `(Your earlier conversation is gone: read note.md in your work folder first.)\n\n${text}`;
+    lost = false;
     try { await call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] }); }
     catch (e) { reply += `\n[error: ${e.message}]`; }
     clearTimeout(stuck);
     stuck = null;
-    if (main) await fetch(`${keeper}/reply`, { method: 'POST', headers: auth, body: reply.trim() || '(no reply)' })
+    await fetch(`${keeper}/reply`, { method: 'POST', headers: auth, body: reply.trim() || (mail ? '' : '(no reply)') })
       .then(r => r.ok || console.log(`keeper: reply HTTP ${r.status}`), e => console.log(`keeper: ${e.message}`));
     if (restart) process.exit(0);  // a reload failed with a message in hand: a fresh start loads the tools cleanly
     if (text.startsWith('/model')) await auto();  // another model may have auto mode, or not

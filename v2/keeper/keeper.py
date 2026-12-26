@@ -30,7 +30,7 @@ inbox = queue.Queue()
 told = set()  # strangers already told their ID
 FILE_MAX = 10_000_000  # bytes, a file sent between sessions
 asks = {}  # open Allow/Deny questions: id -> Queue(1); a tap or the timeout pops it, the first one wins
-slots, svc_slots, svc_quiet = threading.BoundedSemaphore(3), {}, {}  # per service: one open question; (path, service) -> until when it is refused: no answer 10 minutes, an offer 1
+svc_slots, svc_quiet = {}, {}  # open questions: one per service, three per session of the assistant; (path, service) -> until when it is refused: no answer 10 minutes, an offer 1
 INSTALLER = "http://installer:8081"
 TG = os.environ.get("TG_API", "https://api.telegram.org")  # a stand-in in end-to-end runs (e2e/)
 want = {}  # what the keeper waits for from the owner: token, signin, copy, or an action's input
@@ -192,6 +192,9 @@ def setup():
             time.sleep(3)
     else:
         cat = catalog()
+    for n, e in cat.items():  # an update gave a running assistant a key it lacks: without it, it can't get the owner's messages
+        if e["on"] and e["kind"] == "assistant" and set(e.get("keys", [])) - set(services().get(n, {}).get("keys", {})):
+            return turn_on(n)
     if not any(e["on"] for e in cat.values() if e["kind"] == "assistant"):
         say("Pick your assistant:", [button(e["title"], f"x:on:{n}") for n, e in cat.items() if e["kind"] == "assistant"])
 
@@ -476,14 +479,14 @@ def go_on(q, token):
 
 def sessions():
     """/sessions: what the sessions are doing and their last messages; the owner can see all of it."""
-    names = [f"{'· ' if a['address'] != 'main' else ''}{a['address']}: {a['state']}" + (f", {flat(a['title'], 60)}" if a["address"] != "main" else "") for a in MAIL.who("main")]
-    last = [f"#{m['id']} {m['sender']} → {m['recipient']} ({m['kind']}, {m['status']}): {flat(m['text'], 150)}" for m in MAIL.rows("SELECT * FROM mail ORDER BY id DESC LIMIT 10")]
-    say("\n".join(["Sessions", *names, "", "Last messages", *(reversed(last) if last else ["none yet"]), "", "/limit task/name 20: how many messages it may exchange without you."])[:4000])
+    names = [f"{'· ' if a['address'] != 'main' else ''}{a['address']}: {a['state']}" + (f", {quoted(a['title'][:60])}" if a["address"] != "main" else "") for a in MAIL.who("main")]
+    last = [f"#{m['id']} {m['sender']} → {m['recipient']} ({m['kind']}, {m['status']}): {quoted(m['text'][:150])}" for m in MAIL.rows("SELECT * FROM mail ORDER BY id DESC LIMIT 10")]
+    say("\n".join(["Sessions", *names, "", "Last messages", *(reversed(last) if last else ["none yet"]), "", "/limit website/fix-login 20: how many messages it may exchange without you."])[:4000])
 
 
 def limit(text):
     m = re.fullmatch(r"/limit (\S+) (\d{1,4})", text.strip())
-    say(f"{m[1]}: up to {m[2]} messages in a conversation without you." if m and MAIL.set_max(m[1], int(m[2])) else "Like this: /limit task/name 20. /sessions shows the names.")
+    say(f"{m[1]}: up to {m[2]} messages in a conversation without you." if m and MAIL.set_max(m[1], int(m[2])) else "Like this: /limit website/fix-login 20. /sessions shows the names.")
 
 
 def file_text(doc):
@@ -568,8 +571,8 @@ def on_ai(u, token):
         return
     if sender == OWNER:
         note("owner > ai", m["text"])
-        MAIL.owner_spoke()
         inbox.put(m["text"])
+        MAIL.owner_spoke()
     elif sender not in told and len(told) < 1000:
         told.add(sender)
         threading.Thread(target=lambda: tg("sendMessage", chat_id=sender, text=f"Your Telegram ID is {sender}. Not allowed yet."), daemon=True).start()  # its retries don't hold up the owner's messages
@@ -668,7 +671,7 @@ class Base(BaseHTTPRequestHandler):
         except OSError:  # the client hung up first
             pass
 
-    def ask(self, text, body, wait=230, pool=slots):
+    def ask(self, text, body, wait=230, *, pool):
         """{title, options: [names]} -> buttons in the assistant's chat (else the keeper's) -> {"choice": index, or null if no answer in time}."""
         try:
             req = json.loads(body)
@@ -689,7 +692,7 @@ class Base(BaseHTTPRequestHandler):
 
 class Api(Base):
     """For the bot. start.js, with the bot's key: GET /wake waits for sessions to start. A session, with its own key: GET /next
-    waits for the owner's next message (main only) or new mail, POST /reply sends text to the owner (main only), POST /ask asks
+    waits for the owner's next message (main only) or new mail, POST /reply ends its turn, and sends the text to the owner (main only), POST /ask asks
     them, /mcp/mailbox and /file are its mail. For any of them: GET /catalog lists what can be turned on, POST /offer suggests one to the owner (buttons here, not in the AI chat)."""
     def me(self):
         """The calling session's address, from its key."""
@@ -726,7 +729,8 @@ class Api(Base):
             return self.reply(401)
         if data is not None:
             name = urllib.parse.parse_qs(self.path.partition("?")[2]).get("name", ["file"])[0]
-            return self.reply(200, str(MAIL.put_file(me, os.path.basename(name)[:200] or "file", data)).encode())
+            i = MAIL.put_file(me, os.path.basename(name)[:200] or "file", data)
+            return self.reply(200 if i else 413, str(i).encode())
         if not (i := self.path[6:]).isdigit() or not (f := MAIL.take_file(me, int(i))):
             return self.reply(404)
         self.reply(200, f["data"], "application/octet-stream; name=" + urllib.parse.quote(f["name"]))
@@ -769,9 +773,10 @@ class Api(Base):
         if not (me := self.me()):
             return self.reply(401)
         if self.path == "/ask":
-            return self.ask("The bot asks" if me == "main" else f"{me} asks", text)  # stays under the bridge's 300 s fetch limit
-        if me != "main":  # only the main chat talks to the owner
-            return self.reply(403)
+            return self.ask("The bot asks" if me == "main" else f"{me} asks", text, pool=svc_slots.setdefault(("bot", me), threading.BoundedSemaphore(3)))  # stays under the bridge's 300 s fetch limit
+        MAIL.turn(me, False)
+        if me != "main":  # only the main chat talks to the owner; for the others this is just the end of a turn
+            return self.reply(200)
         try:
             for i in range(0, min(len(text), 20000), 2000):  # Telegram allows 4096 UTF-16 units; an emoji is 2
                 if t := POSE.sub("", text[i:i + 2000]).strip():  # Telegram refuses blank messages
@@ -849,7 +854,7 @@ class Svc(Base):
         body = self.rfile.read(min(n, 20000)).decode(errors="replace")
         if self.path == "/offer":
             return self.offer(name, title, body)
-        if self.ask(title, body, 120, svc_slots.setdefault(name, threading.BoundedSemaphore(1))) is None:
+        if self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1))) is None:
             svc_quiet["/ask", name] = time.time() + 600
 
     def offer(self, name, title, body):
