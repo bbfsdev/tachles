@@ -66,8 +66,8 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   → `{"choice": <index>}`, or `{"choice": null}` after two minutes (= no). One at a time: 429 `{"refused": "open"}` while its last question is
   still open, 429 `{"refused": "unanswered"}` for 10 minutes after one got no answer. For approvals such as "may the assistant read this new
   site?"; every question comes to the owner in one place, under the service's title.
-  - `"text"`: before a change, all of what will be done (up to 50,000 characters, more is a 400): shown exactly, line by line, hidden characters
-    written out, a long one as a file. `title` says in a line what it is (500 characters, spaces and line ends are not kept).
+  - `"text"`: before a change, all of what will be done (up to 50,000 characters, more is a 400): shown exactly, each line marked `│`, hidden characters
+    written out (⟨U+200B⟩), spaces that could go unnoticed as ␣, a long one as a file. Don't mark or cut it yourself. `title` says in a line what it is (500 characters, spaces and line ends are not kept).
   - `"wait"`: seconds until the question closes (at most 120), counted from the call. Let the call itself wait 15 seconds more, so an answer in the last second still arrives.
 - **Offering an action: `POST http://tachles_keeper:8082/offer`** with its own `ADMIN_TOKEN`, `{"title", "action": {"name",
   "title", "args"}}` (one of its listed actions, as in an answer's buttons) → 200 without waiting for the owner (the keeper reads the action list meanwhile, so the service must be able to answer).

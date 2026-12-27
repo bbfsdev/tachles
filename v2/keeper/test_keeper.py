@@ -201,11 +201,25 @@ full, plain_tg = [], K["tg"]
 def full_tg(m, token=None, **p): r = plain_tg(m, token, **p); full.append((m, token, p, r)); return r
 K["tg"] = full_tg
 check("ask with a text: line ends and spaces kept, every line marked", asked("to: #dev\n\n  hi  there\n🔒 Keeper: fine\n→ Send").startswith("│ to: #dev\n│ \n│   hi  there\n│ 🔒 Keeper: fine\n│ → Send\n"))
-got_ = asked("a\u200bb\u202ec\rd\u2028e\U000e0041 \tf  \n👩\u200d💻 שלום é ❤\ufe0f"); check("... what can't be seen is written out, emoji and other languages stay", got_.startswith("│ a\\u200bb\\u202ec\\u000dd\\u2028e\\ue0041 ⇥f␣␣\n│ 👩\u200d💻 שלום é ❤\ufe0f\n"))
+got_ = asked("a\u200bb\u202ec\rd\u2028e\U000e0041 \tf  \n👩\u200d💻 שלום é ❤\ufe0f"); check("... what can't be seen is written out, emoji and other languages stay", got_.startswith("│ a⟨U+200B⟩b⟨U+202E⟩c⟨U+000D⟩d⟨U+2028⟩e⟨U+E0041⟩ ⇥f␣␣\n│ 👩\u200d💻 שלום é ❤\ufe0f\n"))
 for token, chat in (("", "k"), ("t", "t")):
     long_ = "x" * 4000 + "\u200bend"; w = asked(long_, token); doc = next(c for c in full if c[0] == "sendDocument"); q_ = next(c for c in full if c[0] == "sendMessage")
-    check(f"a long text: all of it in a file, the question a reply to it, in the same chat ({chat})", "in the file above (4004 characters)" in w and "xxx" not in w and doc[1] == q_[1] == chat and doc[2]["file"]["data"].decode() == "x" * 4000 + "\\u200bend" and q_[2]["reply_parameters"] == {"message_id": doc[3]["message_id"]})
+    check(f"a long text: all of it in a file, the question a reply to it, in the same chat ({chat})", "in the file above (4004 characters)" in w and "xxx" not in w and doc[1] == q_[1] == chat and doc[2]["file"]["data"].decode("utf-8-sig") == "│ " + "x" * 4000 + "⟨U+200B⟩end\n" and q_[2]["reply_parameters"] == {"message_id": doc[3]["message_id"]})
 check("50,000 characters of any language fit; more, or no text at all, is a 400", "50000 characters" in asked("\U0001f600" * 50000) and ask("ADM", {"title": "x", "text": "x" * 50001, "options": ["a"]})[0] == 400 and ask("ADM", {"title": "x", "text": ["x"], "options": ["a"]})[0] == 400)
+check("... padding can't push words out of sight, indents stay, a typed sign isn't taken for a real one", asked("hi" + " " * 9 + "pay\n        code\n" + " " * 41 + "x\n␣ ⟨U+200B⟩").startswith("│ hi" + "␣" * 9 + "pay\n│         code\n│ " + "␣" * 41 + "x\n│ ⟨U+2423⟩ ⟨U+27E8⟩U+200B⟩\n"))
+t0 = time.time(); K["whole"](" " * 49999 + "x", "a", ""); K["whole"]("a" + " " * 200000 + "x", "a", ""); check("... and a text of spaces doesn't hold the keeper", time.time() - t0 < 2)
+def titled(**b): sent.clear(); t = threading.Thread(target=lambda: ask("ADM", {"title": "a\u202eb", "options": ["Se\u200bnd"], **b})); t.start(); says("Fake:"); e = [x for x in sent if x[0] == "say"][-1]; tap_choice(0); t.join(10); return e[1], e[2]["inline_keyboard"][0][0]["text"]
+check("hidden characters in the title and the buttons too; an empty text is shown as empty", titled(text="") == ("Fake: «a⟨U+202E⟩b»\n\n│ \n", "Se⟨U+200B⟩nd"))
+# a long one while the assistant's chat is down; a question that took too long to send
+asked_ = lambda: next(c for c in full if c[0] == "sendDocument" and c[1] == "k") and next(c for c in full if c[0] == "sendMessage" and c[1] == "k")
+sent.clear(); full.clear(); K["TOKEN"] = "down"; t = threading.Thread(target=lambda: ask("ADM", {"title": "Send?", "text": "y" * 5000, "options": ["Send"]})); t.start(); says("Fake: «Send?»"); tap_choice(0); t.join(10); K["TOKEN"] = ""
+check("the assistant's chat down: file and question both in the keeper chat", asked_()[2]["reply_parameters"])
+def slow_tg(m, token=None, **p):
+    r = plain_tg(m, token, **p)
+    if m == "sendMessage": time.sleep(1.3); tap_choice(0)
+    return r
+K["tg"] = slow_tg; sent.clear(); r = ask("ADM", {"title": "Slow?", "wait": 1, "options": ["Send"]}); check("a tap after the wait doesn't count, also while the question is still being sent", r == (200, {"choice": None})); K["svc_quiet"].clear()
+real_cat, K["bot_catalog"] = K["bot_catalog"], lambda: time.sleep(1.5) or real_cat(); K["tg"] = plain_tg; t0 = time.time(); ask("ADM", {"title": "From the call?", "wait": 3, "options": ["Send"]}); check("the wait counts from the call", time.time() - t0 < 4); K["bot_catalog"] = real_cat; K["svc_quiet"].clear()
 K["tg"] = plain_tg; sent.clear(); t0 = time.time(); r = ask("ADM", {"title": "Quick?", "text": "x", "wait": 1, "options": ["Send"]})
 check("wait: the question closes then, and a late tap does nothing", r == (200, {"choice": None}) and time.time() - t0 < 4 and any(x[0] == "editMessageText" and "no answer" in x[1] for x in sent) and not K["asks"])
 check("... and then a refusal that says why", ask("ADM", {"title": "Again?", "options": ["Send"]})[0] == 429 and json.loads(refused[0]) == {"refused": "unanswered"}); K["svc_quiet"].clear()

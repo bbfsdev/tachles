@@ -123,20 +123,25 @@ def hidden(s, i):
     """A character the owner wouldn't see (words could hide in them); an emoji's own joiners are fine."""
     c, around = s[i], [unicodedata.category(x) for x in (s[i - 1:i] or " ") + (s[i + 1:i + 2] or " ")]
     if c == "\ufe0f":
-        return around[0] != "So"
+        return around[0] != "So" and s[i + 1:i + 2] != "\u20e3"
     if c == "\u200d":
         return not (around[0] in ("So", "Sk") or s[i - 1:i] == "\ufe0f") or around[1] != "So"
-    return not c.isprintable() or c in "\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0" or "\ufe00" <= c <= "\ufe0e" or "\u180b" <= c <= "\u180f" or "\U000e0100" <= c <= "\U000e01ef"
+    return not c.isprintable() or c in "\u034f\u115f\u1160\u17b4\u17b5\u2800\u2d7f\u3164\uffa0\ufffc\U00016fe4\U0001d159" or "\ufe00" <= c <= "\ufe0e" or "\u180b" <= c <= "\u180f" or "\U000e0100" <= c <= "\U000e01ef"
+
+
+def seen(s, signs=""):
+    """Every hidden character written out, and those of signs, which stand for something themselves."""
+    return "".join(f"⟨U+{ord(c):04X}⟩" if c != "\n" and (c in signs or hidden(s, i)) else c for i, c in enumerate(s))
 
 
 def whole(text, name, head):
     """All of a text the owner decides about, exactly -> what to write under head, and a file when that is too long for a message.
-    Each line is marked, so none can look like the keeper's; a hidden character is written out, a space at a line's end is ␣."""
-    lines = re.sub(" +$", lambda m: "␣" * len(m[0]), text, flags=re.M)
-    lines = "".join(c if c == "\n" else "⇥" if c == "\t" else f"\\u{ord(c):04x}" if hidden(lines, i) else c for i, c in enumerate(lines))
+    Each line is marked, so none can look like the keeper's; spaces that could go unnoticed (at a line's end, a long run) are ␣, a tab is ⇥."""
+    lines = "⇥".join(seen(part, "⟨␣⇥") for part in text.split("\t"))
+    lines = re.sub(r" +$|(?<=\S) {8,}| {40,}", lambda m: "␣" * len(m[0]), lines, flags=re.M)
     words = "".join(f"│ {line}\n" for line in lines.split("\n"))
     if len((head + words).encode("utf-16-le")) > 2 * 3500:  # Telegram's messages end at 4096 units
-        return f"All of its text is in the file above ({len(text)} characters).", {"name": name, "data": lines.encode()}
+        return f"All of its text is in the file above ({len(text)} characters).", {"name": name, "data": words.encode("utf-8-sig")}  # sig: phones then read Hebrew right
     return words, None
 
 
@@ -514,7 +519,7 @@ def choose(text, options, wait=230, ai=False, **where):
     """A question with buttons (post) -> the index tapped, or None if no answer in time (no answer = no)."""
     ask_id, choice = secrets.token_hex(4), None
     asks[ask_id] = answer = queue.Queue(1)
-    deadline = time.time() + wait
+    answer.until = deadline = time.time() + wait
     try:  # a send that timed out but arrived leaves both chats asking: the first tap wins, the other says too late
         tok, t, msg = post(text, [button(flat(o, 40) or str(i + 1), f"{ask_id}:{i}") for i, o in enumerate(options)], ai, **where)
         try:
@@ -822,7 +827,7 @@ def picked(q, token):
     if str(q["from"]["id"]) != OWNER:
         return
     ask_id, _, i = q["data"].partition(":")
-    if ok := asks.pop(ask_id, None):
+    if ok := (a := asks.get(ask_id)) and time.time() < a.until and asks.pop(ask_id, None):  # past its time: choose() closes it
         ok.put(int(i))
     show_choice(q, ok, token)
 
@@ -965,21 +970,22 @@ class Base(BaseHTTPRequestHandler):
     def ask(self, text, body, wait=230, *, pool, began=None, **where):
         """{title, options: [names], text?, wait?} -> buttons in the assistant's chat (else the keeper's) -> {"choice": index, or null if no answer in time}."""
         began, file = began or time.time(), None
+        if not pool.acquire(False):  # a looping bot or service must not hold threads or flood the owner
+            return self.reply(429, b'{"refused": "open"}') or False
         try:
             req = json.loads(body)
-            text = f'{text}: {quoted(req["title"])}'
-            wait = min(wait, max(1, int(req.get("wait") or wait)))
-            if req.get("text"):  # what will be done, exactly
+            text = f'{text}: {quoted(seen(flat(req["title"], None)))}'
+            wait = min(wait, max(1, int(wait if req.get("wait") is None else req["wait"])))
+            if req.get("text") is not None:  # what will be done, exactly
                 if not isinstance(req["text"], str) or len(req["text"]) > TEXT_MAX:
                     raise ValueError
                 words, file = whole(req["text"], "text.txt", text + "\n\n")
                 text += "\n\n" + words
-            if not (options := [str(o) for o in list(req["options"])[:6]]):
+            if not (options := [seen(flat(o, None)) for o in list(req["options"])[:6]]):
                 raise ValueError
         except Exception:
+            pool.release()
             return self.reply(400) or False  # not None: only no answer quiets a service
-        if not pool.acquire(False):  # a looping bot or service must not hold threads or flood the owner
-            return self.reply(429, b'{"refused": "open"}') or False
         try:
             choice = choose(text, options, began + wait - time.time(), ai=True, file=file, **where)  # the bot's and the services' questions come from what the assistant does
         finally:
