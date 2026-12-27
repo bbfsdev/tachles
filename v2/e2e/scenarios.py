@@ -984,6 +984,8 @@ def slack_writes_ask():
         done = in_background("api", method=method, args=args)
         tap(said(shows), "^No$")
         assert "said no" in done()
+    for args in ({"timestamp": "1.1", "ts": ts}, {"timestamp": ts, "a: 1\nNOW the message": "x"}, {"timestamp": ts, "channel_id": "C00OPS"}):  # a second target, a forged line
+        assert "only the method's own" in mcp_text("slack", "api", {"method": "pins.remove", "args": {"channel": "C00DEV", **args}})
     done = in_background("send", to="#dev", text="Hi\ufe01\u200b  ok\u3164 ❤️")
     tap(said(r"Hi\\ufe01\\u200b \\u0020ok\\u3164 ❤️"), "^No$")
     done()
@@ -1004,6 +1006,8 @@ def slack_events_picked():
     said("New messages from 4 places become events")
     time.sleep(3)
     start_at = f"{time.time() - 5:.6f}:"
+    fakeslack("busy", method="users.list", seconds=4)
+    fakeslack("busy", method="users.info", seconds=4)
     top = wrote("C00DEV", "mine", user="U00ME")
     for i in range(1100):  # a busy channel that isn't ticked hides nothing
         wrote("C00DEV", "not ticked")
@@ -1032,6 +1036,14 @@ def slack_events_picked():
     a = slack_events(r["cursor"])
     b = slack_events(a["cursor"])
     assert [e["text"] for e in a["events"] + b["events"]] == [f"many {i}" for i in range(130)] and len(a["events"]) == 100, (len(a["events"]), len(b["events"]))
+    wrote("C00OPS", "waiting while the owner ticks all")
+    tap(menu("Slack"), "^Events from$")
+    tap(said("^Events from: Which new messages"), "^All")
+    said("New messages from everywhere become events")
+    time.sleep(1)
+    wrote("C00DEV", "now ticked too")
+    r = slack_events(b["cursor"])
+    assert [e["text"] for e in r["events"]] == ["waiting while the owner ticks all", "now ticked too"], r["events"]
 
 
 def slack_becomes_a_task():

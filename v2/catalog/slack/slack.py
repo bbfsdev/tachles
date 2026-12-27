@@ -2,6 +2,7 @@
 Reading is free; every change shows the owner exactly what will be done and waits for their tap. The token stays here."""
 import datetime
 import hmac
+import http.client
 import json
 import os
 import re
@@ -52,7 +53,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 web = urllib.request.build_opener(NoRedirect)
 lock, asking = threading.RLock(), threading.Lock()
-busy, names, began = {}, {}, threading.local()  # method -> until when Slack said to wait; user id -> name; when this tool call came
+busy, names, began = {}, {}, threading.local()  # method -> until when Slack said to wait; user id -> name; this call: when it came (at), no time to wait for Slack (hurry)
 try:
     with open(FILE) as f:
         cfg = json.load(f)
@@ -80,18 +81,18 @@ def call(method, token=None, patient=True, **args):
     req = urllib.request.Request(f"{API}/{method}", urllib.parse.urlencode(form).encode(), {"Authorization": f"Bearer {token}"})
     unsure = " It may have been done: look before trying again." if method in CHANGES else ""
     try:
-        with web.open(req, timeout=30) as r:
+        with web.open(req, timeout=20) as r:
             out, scopes = json.load(r), r.headers.get("X-OAuth-Scopes") or ""
     except urllib.error.HTTPError as e:
         if e.code != 429:
             raise Refused(f"Slack answered {e.code}.{unsure}") from None
         wait = int(e.headers.get("Retry-After") or 30)
-        if patient and wait <= 15:
+        if patient and wait <= 15 and not getattr(began, "hurry", False):
             time.sleep(wait)
             return call(method, token, False, **args)
         busy[method] = time.time() + wait
         raise Busy(f"Slack asked to wait {wait} seconds") from None
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, http.client.HTTPException) as e:
         raise Refused(f"No answer from Slack ({type(e).__name__}).{unsure}") from None
     if not out.get("ok"):
         need = f": the token lacks {out['needed']}; the owner adds it to the Slack app and connects again" if out.get("needed") else ""
@@ -112,17 +113,20 @@ def pages(method, field, **args):
             return
 
 
-everyone, people_at = [], 0
+everyone, people_next = [], 0
 
 
 def people():
-    """Everyone, once an hour: one call instead of one per name."""
-    global people_at
+    """Everyone, once an hour: one call instead of one per name. After a failure not again for 5 minutes."""
+    global people_next
     with lock:
-        if time.time() - people_at > 3600:
+        if time.time() > people_next:
+            people_next = time.time() + 300
             everyone[:] = pages("users.list", "members")
             names.update({u["id"]: u.get("real_name") or u.get("name") or u["id"] for u in everyone})
-            people_at = time.time()
+            people_next = time.time() + 3600
+        if not everyone:
+            raise Refused("Slack doesn't give the list of people right now")
         return list(everyone)
 
 
@@ -130,11 +134,14 @@ def who(uid):
     if uid and uid not in names:
         try:
             people()
+        except Refused:
+            pass
+        try:
             if uid not in names:  # another workspace's person, or a new one
                 u = api("users.info", user=uid)["user"]
                 names[uid] = u.get("real_name") or u.get("name") or uid
         except Refused:
-            return uid
+            names[uid] = uid
     return names.get(uid, "?")
 
 
@@ -196,12 +203,12 @@ def when(ts):
 
 def hidden(s, i):
     """A character the owner wouldn't see (words could hide in them); an emoji's own joiners are fine."""
-    c, kind_, around = s[i], unicodedata.category(s[i]), [unicodedata.category(x) for x in (s[i - 1:i] or " ") + (s[i + 1:i + 2] or " ")]
+    c, around = s[i], [unicodedata.category(x) for x in (s[i - 1:i] or " ") + (s[i + 1:i + 2] or " ")]
     if c == "\ufe0f":
         return around[0] != "So"
     if c == "\u200d":
         return not (around[0] in ("So", "Sk") or s[i - 1:i] == "\ufe0f") or around[1] != "So"
-    return kind_ in ("Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp") or kind_ == "Zs" and (c != " " or s[i - 1:i] == " ") \
+    return not c.isprintable() or c == " " == s[i - 1:i] \
         or c in "\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0" or "\ufe00" <= c <= "\ufe0e" or "\u180b" <= c <= "\u180f" or "\U000e0100" <= c <= "\U000e01ef"
 
 
@@ -222,6 +229,8 @@ def listed(v):
 
 def shown(method, args):
     """All of a change's arguments, where and who by name; then what it touches, as it is now."""
+    if any(not re.fullmatch("[a-z_]+", k) for k in args) or {"ts", "timestamp"} <= set(args) or {"channel", "channel_id"} <= set(args):
+        raise Refused("args: only the method's own arguments")  # a second target could be shown in place of the real one
     out = []
     for k, v in sorted(args.items(), key=lambda kv: kv[0] not in ("channel", "channel_id", "channel_ids", "user", "users", "user_ids")):
         if k in ("channel", "channel_id", "channel_ids"):
@@ -234,10 +243,10 @@ def shown(method, args):
             v = said(v)
         out.append(f"{k}: {v}")
     ch, now = args.get("channel") or args.get("channel_id"), []
-    ts = args.get("ts") or args.get("timestamp")
+    ts = args.get("timestamp" if method.startswith(("reactions.", "pins.")) else "ts")
     if ch and ts:
         now.append(lambda: next(f"the message, by {author(m)}: {said(words(m))}" for m in api("conversations.replies", channel=ch, ts=ts, limit=1)["messages"] if m["ts"] == ts))
-    for f in filter(None, (args.get("file"), args.get("canvas_id"), args.get("list_id"))):
+    for f in filter(None, (args.get("file"), args.get("canvas_id"), args.get("list_id") or method == "slackLists.update" and args.get("id"))):
         now.append(lambda f=f: (lambda x: f"{f} is {said(x.get('title') or x.get('name'))}, by {who(x.get('user'))}")(api("files.info", file=f)["file"]))
     if i := args.get("bookmark_id"):
         now.append(lambda: next(f"the bookmark: {said(b.get('title'))} {said(b.get('link'))}" for b in api("bookmarks.list", channel_id=ch)["bookmarks"] if b["id"] == i))
@@ -265,29 +274,29 @@ def where(ch):
 
 def approve(what, yes):
     """The owner sees all of it (a question holds 500 characters: a long one comes in parts) and taps, or it isn't done."""
-    end = began.at + 200  # the keeper gives up on the assistant's call at 300 s: the rest is for doing it
+    latest = began.at + 120  # a question stays open for 120 s and the keeper gives up on the assistant's call at 300 s: the rest is for doing it
     what = seen_exactly(what)
     parts = [what[i:i + 440] for i in range(0, len(what), 440)]
     if len(parts) > 12:
         raise Refused("Too long to show the owner: at most 5000 characters in one go")
-    if not asking.acquire(timeout=max(0, end - 60 - time.time())):
+    if not asking.acquire(timeout=max(0, latest - time.time())):
         raise Refused("The owner is still busy with another Slack question: try again later")
     try:
         for i, part in enumerate(parts):
+            if time.time() > latest:
+                raise Refused("There was no time left to ask the owner. Not done.")
             last = i == len(parts) - 1
             body = {"title": (f"({i + 1} of {len(parts)}) " if len(parts) > 1 else "") + part, "options": [yes if last else "Next part", "No"]}
             req = urllib.request.Request(f"{KEEPER}/ask", json.dumps(body).encode(), {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}"})
             try:
-                with web.open(req, timeout=max(1, end - time.time())) as r:
+                with web.open(req, timeout=130) as r:
                     choice = json.load(r)["choice"]
             except urllib.error.HTTPError as e:
                 raise Refused("The owner didn't answer the last question: not asked again for 10 minutes. Not done." if e.code == 429 else "The owner couldn't be asked. Not done.") from None
-            except (OSError, ValueError):
+            except (OSError, ValueError, http.client.HTTPException):
                 raise Refused("The owner couldn't be asked in time. Not done.") from None
             if choice != 0:
                 raise Refused("The owner said no. Not done; don't ask again unless they bring it up." if choice == 1 else "The owner didn't answer. Not done.")
-        if time.time() > end:
-            raise Refused("The answer came too late. Not done.")
     finally:
         asking.release()
 
@@ -352,7 +361,7 @@ def show_file(ref, start=0):
                 text = r.read(5_000_001).decode()
         except UnicodeDecodeError:
             return NOTE + about + "Its content isn't text, so it can't be shown here."
-        except OSError:
+        except (OSError, http.client.HTTPException):
             raise Refused("Slack didn't give the file") from None
     start = int(start)
     more = f"\n(cut: go on with start={start + 40000} of {len(text)})" if len(text) > start + 40000 else ""
@@ -362,18 +371,21 @@ def show_file(ref, start=0):
 def send(to, text, thread=None):
     ch, ts, th = channel(to)
     args = {"channel": ch, "text": text, "thread_ts": thread or th or ts}
-    approve(f"Send to {where(ch)}, {ch}" + f", in the thread {args['thread_ts']}{thread_about(ch, args['thread_ts'])}" * bool(args["thread_ts"]) + f":\n{text}", "Send")
+    approve(f"Send to {target(ch, args['thread_ts'])}:\n{text}", "Send")
     if ch[0] in "UW":
         args["channel"] = api("conversations.open", users=ch)["channel"]["id"]
     r = call("chat.postMessage", patient=False, **args)[0]
     return f"Sent: channel {r['channel']}, ts {r['ts']}"
 
 
-def thread_about(ch, ts):
+def target(ch, thread):
+    if not thread:
+        return f"{where(ch)}, {ch}"
     try:
-        return f" («{words(api('conversations.replies', channel=ch, ts=ts, limit=1)['messages'][0])[:80]}»)"
+        about = said(words(api("conversations.replies", channel=ch, ts=thread, limit=1)["messages"][0])[:80])
     except (Refused, IndexError):
-        return ""
+        about = "that couldn't be read"
+    return f"{where(ch)}, {ch}, in the thread {said(thread)} ({about})"
 
 
 def upload(name, content, to=None, thread=None, comment=None):
@@ -381,14 +393,13 @@ def upload(name, content, to=None, thread=None, comment=None):
     data, thread = content.encode(), thread or th or ts
     if not data:
         raise Refused("The file is empty")
-    approve(f"Upload to {f'{where(ch)}, {ch}' if ch else 'my files, private'}" + f", in the thread {thread}{thread_about(ch, thread)}" * bool(thread)
-            + f", a file named {json.dumps(name, ensure_ascii=False)}" + f", with the comment {json.dumps(comment, ensure_ascii=False)}" * bool(comment) + f". The file:\n{content}", "Upload")
+    approve(f"Upload to {target(ch, thread) if ch else 'my files, private'}, a file named {json.dumps(name, ensure_ascii=False)}" + f", with the comment {json.dumps(comment, ensure_ascii=False)}" * bool(comment) + f". The file:\n{content}", "Upload")
     if ch and ch[0] in "UW":
         ch = api("conversations.open", users=ch)["channel"]["id"]
     r = api("files.getUploadURLExternal", filename=name, length=len(data))
     try:
         web.open(urllib.request.Request(slack_url(r["upload_url"]), data, {"Content-Type": "application/octet-stream"}), timeout=20).close()
-    except OSError:
+    except (OSError, http.client.HTTPException):
         raise Refused("Slack didn't take the file. Not uploaded.") from None
     call("files.completeUploadExternal", patient=False, files=[{"id": r["file_id"], "title": name}], channel_id=ch, thread_ts=thread, initial_comment=comment)
     return f"Uploaded: file {r['file_id']}"
@@ -483,7 +494,7 @@ def before(m):
     ch, th = m["channel"], thread_of(m)
     try:
         if th:
-            ms = call("conversations.replies", patient=False, channel=ch["id"], ts=th, latest=m["ts"], oldest=f"{float(m['ts']) - 7 * 86400:.6f}", limit=200)[0]["messages"]
+            ms = call("conversations.replies", patient=False, channel=ch["id"], ts=th, latest=m["ts"], oldest=f"{float(m['ts']) - 7 * 86400:.6f}", limit=999)[0]["messages"]
         elif ch.get("is_im") or ch.get("is_mpim"):
             ms = call("conversations.history", patient=False, channel=ch["id"], latest=m["ts"], limit=5)[0]["messages"][::-1]
         else:
@@ -494,14 +505,14 @@ def before(m):
 
 
 def events(after):
-    now = time.time()
+    now, began.hurry = time.time(), True
     picked = cfg.get("places", {})  # place -> since when it is ticked
     if not after or not picked:
-        return {"cursor": f"{now:.6f}:", "events": []}
+        return {"cursor": f"{min(picked.values(), default=now):.6f}:", "events": []}
     seen, me = set(cfg.get("seen", {}).get(after, [])), cfg["me"]  # what was given up to this cursor: an answer that got lost is given again
     since = float(after.partition(":")[0])
     ids = [p for p in picked if p not in GROUPS and p != "*"]
-    looks = [("", ["*"])] if "*" in picked else [(q, [p]) for p, q in (("dm", "is:dm"), ("mention", f"<@{me}>"), ("thread", "is:thread with:me")) if p in picked] \
+    looks = [(q, [p]) for p, q in (("dm", "is:dm"), ("mention", f"<@{me}>"), ("thread", "is:thread with:me"), ("*", "")) if p in picked] \
         + [(" ".join(f"in:<#{c}>" for c in ids[i:i + 20]), ids[i:i + 20]) for i in range(0, len(ids), 20)]  # several in: mean any of them
     fresh, whole = {}, True
     for query, places in looks:  # only the ticked places: a busy other channel can't crowd them out
@@ -509,7 +520,8 @@ def events(after):
         whole &= all_
         for m in ms:
             ch = m["channel"]
-            if key(m) not in seen and float(m["ts"]) > picked[ch["id"] if ch["id"] in places else places[0]]:
+            place = ch["id"] if places[0] in ids else places[0]
+            if key(m) not in seen and place in places and float(m["ts"]) > picked[place]:
                 fresh[key(m)] = (m, bool(ch.get("is_im") or ch.get("is_mpim") or f"<@{me}" in (m.get("text") or "")))
     todo = sorted(fresh.values(), key=lambda x: float(x[0]["ts"]))
     give = todo[:100]
@@ -549,10 +561,10 @@ def connect(token):
     if not token.startswith("xoxp-"):
         raise Refused("That isn't a user token: it starts with xoxp-")
     r, missing = check(token)
-    global people_at
+    global people_next
     with lock:
         same = (cfg.get("me"), cfg.get("team_id")) == (r["user_id"], r["team_id"])
-        people_at = 0
+        people_next = 0
         names.clear(), busy.clear()
         save(token=token, me=r["user_id"], team_id=r["team_id"], as_=f"{r['user']} in {r['team']}", **({} if same else {"places": {}, "seen": {}}))
     return {"next": {"text": f"Slack is connected as {cfg['as_']}.{lacks(missing)} Next: Events from, to pick what comes by itself."}}
