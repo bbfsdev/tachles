@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from mail import Mailbox
+from mail import Mailbox, Refused
 
 os.umask(0o077)  # the owner and token files: keeper only
 MAIL = Mailbox(os.environ.get("MAILBOX", "/home/keeper/mailbox.db"))  # the assistant's sessions and their messages
@@ -599,31 +599,35 @@ def open_topic(address):
         new_topic(address)
         if not MAIL.row("SELECT 1 FROM mail WHERE recipient = ? AND status = 'new'", address):  # e.g. just opened: its task comes first
             MAIL.hear(address, "[keeper] The owner opened a topic for you and reads it. In two or three lines: where this stands, and what you need from them, if anything.", "keeper")
-        tell(address, f"{quoted(MAIL.at(address)['title'])} What you write here goes to this task. /away puts it away: the topic and its messages go, the task goes on.")
+        tell(address, f"{quoted(MAIL.at(address)['title'])} What you write here goes to this task. /hide puts it away for later, /close when it's done: the topic goes, with its messages; the main chat can open it again.")
 
 
 MAIL.on_topic = open_topic
 
 
-def away(message_thread_id):
+def drop_topic(address, text):
+    """A task the owner hides or closes: its topic goes, with its messages. text: said in the main chat."""
     with topics_lock:
-        try:
-            tg("deleteForumTopic", chat_id=OWNER, message_thread_id=message_thread_id)
-        except urllib.error.HTTPError as e:
-            if e.code != 400:  # 400: it's gone already
-                raise
-        MAIL.topic_gone(message_thread_id)
+        if topic := MAIL.at(address)["topic"]:
+            try:
+                tg("deleteForumTopic", chat_id=OWNER, message_thread_id=topic)
+            except urllib.error.HTTPError as e:
+                if e.code != 400:  # 400: it's gone already
+                    raise
+            MAIL.topic_gone(topic)
+    if text:
+        tell("main", text)
 
 
-def here(f, *args, **where):
-    """For the owner's commands in the assistant's chat: in the background, and a failure is said where they are."""
-    def go():
-        try:
-            f(*args, **where)
-        except Exception as e:
-            print(f"topics: {e}")
-            keeper_says("That didn't work. Try again.", **where)
-    bg(go)
+MAIL.on_leave = drop_topic
+
+
+def leave(how, address, **where):
+    """/hide or /close in a task's topic."""
+    try:
+        getattr(MAIL, how)("owner", address)
+    except Refused as e:
+        keeper_says(str(e), **where)
 
 
 def topic_of(m):
@@ -631,12 +635,12 @@ def topic_of(m):
 
 
 def on_words(text, **where):
-    """The owner's message in the assistant's chat: a command for the keeper, a session's (in its topic), or the main chat's."""
+    """The owner's message in the assistant's chat: /hide and /close, a session's (in its topic), or the main chat's."""
     topic = where.get("message_thread_id")
     a = MAIL.at_topic(topic) if topic else MAIL.at("main")
     main = a and a["address"] == "main"
-    if text == "/away":
-        bg(keeper_says, "/away is for a task's topic: write it there.", **where) if main else here(away, **where)
+    if text in ("/hide", "/close"):
+        bg(leave, text[1:], a["address"], **where) if a and not main else bg(keeper_says, f"Write {text} in a task's topic, or tell your assistant which task.", **where)
     elif main:  # its topic, or outside topics
         if not a["topic"]:
             bg(main_topic)
@@ -645,7 +649,7 @@ def on_words(text, **where):
     elif a and not a["closed"]:
         MAIL.hear(a["address"], text)
     else:
-        bg(keeper_says, "This task is closed: the main chat can open it again." if a else "This topic belongs to no task. /away removes it.", **where)
+        bg(keeper_says, "This task is closed: the main chat can open it again." if a else "This topic belongs to no task.", **where)
 
 
 def file_text(doc):

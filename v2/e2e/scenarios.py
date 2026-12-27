@@ -707,7 +707,7 @@ def in_topic(topic, pattern, timeout=90):
 
 
 def topic_of_a_task():
-    """The owner opens a topic for a task and talks to it there, not through main; a file, a question, a restart; then /away."""
+    """The owner opens a topic for a task and talks to it there, not through main; a file, a question, a restart; then it is closed there."""
     send("e2e: open task chat job: wait", token=AT)
     ai_result("RESULT: .*main/chat")
     for _ in range(60):  # before it did its job, a topic asks it nothing
@@ -735,8 +735,17 @@ def topic_of_a_task():
     in_topic(m, "^e2e echo: and main\\?$")
     send("in its topic", token=AT, thread=m)
     in_topic(m, "^e2e echo: in its topic$")
-    send("/away", token=AT, thread=t)
+    send("e2e: close main/chat", token=AT, thread=t)  # in words; then /hide
     wait(lambda c: c["method"] == "deleteForumTopic" and c["params"]["message_thread_id"] == t, "the topic gone", since=start)
+    in_topic(m, "main/chat is closed")
+    start_over()
+    send("e2e: open task chat job: wait", token=AT)
+    ai_result("RESULT: .*main/chat")
+    send("e2e: topic main/chat", token=AT)
+    t = wait(lambda c: c["method"] == "createForumTopic" and c["params"]["name"] == "main/chat", "a new topic", since=start)["message_id"]
+    send("/hide", token=AT, thread=t)
+    wait(lambda c: c["method"] == "deleteForumTopic" and c["params"]["message_thread_id"] == t, "that topic gone too", since=start)
+    in_topic(m, "main/chat is hidden")
 
 
 def a_failing_task_is_told():
@@ -859,7 +868,7 @@ STEPS = [
     ("two sessions in a loop: stopped at the limit, the owner decides", two_sessions_dont_loop),
     ("sessions and mail kept after a restart; nothing without a key", sessions_shown_and_kept),
     ("more tasks than places: each gets its turn", more_tasks_than_places),
-    ("a task's own topic: the owner talks to it there; a file; after a restart; put away", topic_of_a_task),
+    ("a task's own topic: the owner talks to it there; a file; after a restart; closed there; opened again, /hide", topic_of_a_task),
     ("no secret in any log, record, transcript or chat message", no_secrets_leaked),
 ]
 

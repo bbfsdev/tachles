@@ -43,6 +43,7 @@ class Mailbox:
         self.tell = lambda address, text: None  # the keeper's word in that topic
         self.on_show = lambda text, file, topic: None  # a session shows the owner something
         self.on_topic = lambda address: None  # the owner wants to talk to it directly
+        self.on_leave = lambda address, text: None  # its topic goes; text: for the owner, in the main chat
         self.on_hold = on_hold  # a conversation reached its limit: ask the owner about this message
         self.asked = set()  # conversations the owner was asked about
         if not self.row("SELECT 1 FROM addresses WHERE address = 'main'"):
@@ -325,17 +326,30 @@ class Mailbox:
                 self.run("INSERT INTO addresses (address, type, title, parent, ai, max, key, opened) VALUES (?, ?, ?, ?, 'claude', 4, ?, ?)", address, type, str(title)[:100], parent, secrets.token_urlsafe(32), time.time())
             return {"address": address, **self.send(me, address, "task", text)}
 
+    def leave(self, me, address, text):
+        """Its topic goes: hidden or closed."""
+        a, itself = self.at(address), me == address and self.answering(me)  # the owner is talking to it
+        if address == "main" or not itself and me not in ("owner", "main", a["parent"]):
+            raise Refused("only main or its project does that, or the task itself when the owner asks it to in its topic")
+        lost = self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND (status IN ('new', 'unread') OR status = 'taken' AND ?)", address, not itself)
+        if a["topic"]:
+            try:  # main tells the owner itself
+                self.on_leave(address, f"{address} {text}{' What you wrote there last was not answered.' if lost else ''}" if lost or me != "main" else "")
+            except Exception as e:  # Telegram's answer
+                raise Refused(f"its topic couldn't be deleted ({type(e).__name__}), so nothing changed: try again")
+
+    def hide(self, me, address):
+        """Not now: no topic, still open."""
+        self.leave(me, address, "is hidden, not closed. Ask here to open it.")
+        return "hidden"
+
     def close(self, me, address):
-        with self.lock:
-            if address == "main" or me not in ("main", self.at(address)["parent"]):
-                raise Refused("only main or its project closes one")
-            if still := self.rows("SELECT address FROM addresses WHERE parent = ? AND closed IS NULL", address):
-                raise Refused("still open under it: " + ", ".join(a["address"] for a in still))
-            lost = self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND status IN ('new', 'unread', 'taken')", address)
+        if still := self.rows("SELECT address FROM addresses WHERE parent = ? AND closed IS NULL", address):
+            raise Refused("still open under it: " + ", ".join(a["address"] for a in still))
+        self.leave(me, address, "is closed. Ask here to open it again.")
+        with self.together():
             self.turn(address, False)
-            now = self.run("UPDATE addresses SET closed = ? WHERE address = ? AND closed IS NULL", time.time(), address).rowcount
-        if now:
-            self.tell(address, f"Closed by {me}. {'What you wrote last was not answered. ' if lost else ''}The main chat can open it again; /away removes this topic.")
+            self.run("UPDATE addresses SET closed = ? WHERE address = ? AND closed IS NULL", time.time(), address)
         return "closed"
 
     def shown(self, me, text, file=None):
@@ -418,7 +432,8 @@ TOOLS = [
     tool("open", "Open a project or a task with its own session, or a closed one again. text: its first message, everything it needs to start.",
          ("type", "name", "title", "text"), type={"type": "string", "enum": ["project", "task"]}, name={**TEXT, "description": "short-name-like-this"}, title=TEXT, text=TEXT,
          parent={**TEXT, "description": "a task's project, e.g. website"}),
-    tool("close", "Close a project or a task that is over. Its files and messages stay; it can be opened again.", ("address",), address=TEXT),
+    tool("close", "Close a project or a task that is done (you yourself, when the owner says so in your topic: then this is the last you do). Its files and mail stay and it can be opened again; its topic is deleted, with what is written there.", ("address",), address=TEXT),
+    tool("hide", "Put a project or a task away for later, when the owner asks: its topic is deleted as with close, but it stays open, pending.", ("address",), address=TEXT),
     tool("topic", "Main only, when the owner asks to open a task or a project, or to talk to it: gives it its own topic in their chat, or a word in the one it has.", ("address",), address=TEXT),
     tool("show", "Show the owner a file or a line of progress now, in your topic (the main chat: there). Your answer to what they wrote reaches them by itself: don't show it. After a [mailbox] line only a short line does: show a result they wait for.",
          text=TEXT, file={**NUMBER, "description": "a file's number from: mailfile put <path>"}),

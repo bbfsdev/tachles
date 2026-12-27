@@ -163,7 +163,14 @@ for i in range(8): M.show("main/top", "x")
 check("show: not for ever", "enough" in refused(M.show, "main/top", "x") and M.show("main", "x") == "shown")
 asked_ = []; M.on_topic = asked_.append; M.topic("main", "main/top")
 check("topic: only main, only for others", asked_ == ["main/top"] and refused(M.topic, "main/top", "main/top") and refused(M.topic, "main", "main") and refused(M.topic, "main", "main/none"))
-said_.clear(); M.hear("main/top", "wait"); M.close("main", "main/top"); check("closed: said in its topic", said_[0][0] == "main/top" and "Closed by main. What you wrote last was not answered" in said_[0][1] and (M.close("main", "main/top"), len(said_))[1] == 1)
+said_.clear(); M.hear("main/top", "wait"); M.on_leave = lambda a, t: (said_.append((a, t)), M.set_topic(a, None)); M.close("main", "main/top"); check("closed: its topic goes, and the owner hears what wasn't answered", said_[0][0] == "main/top" and "last was not answered" in said_[0][1] and (M.close("main", "main/top"), len(said_))[1] == 1)
+M.owner_spoke(); M.open("main", "task", "self", "Self", "go"); M.read("main/self"); M.set_topic("main/self", 78); said_.clear()
+check("a task doesn't close itself on its own, nor another", "owner asks" in refused(M.close, "main/self", "main/self") and "owner asks" in refused(M.hide, "main/self", "main/self") and (M.hear("main/self", "close this task"), M.said("main/self"), "only main" in refused(M.close, "main/self", "main/two"))[2] and not said_)
+check("... but when the owner says so in its topic", M.close("main/self", "main/self") == "closed" and M.at("main/self")["closed"] and said_ == [("main/self", "main/self is closed. Ask here to open it again.")] and not M.answering("main/self"))
+M.owner_spoke(); M.open("main", "task", "self", "Self", "again"); M.set_topic("main/self", 79); M.close("main", "main/self"); check("closed by main: it says so itself", said_[-1] == ("main/self", ""))
+M.owner_spoke(); M.open("main", "task", "self", "Self", "go"); M.set_topic("main/self", 80); M.hide("owner", "main/self"); check("hidden: still open", said_[-1][1].startswith("main/self is hidden") and not M.at("main/self")["closed"] and refused(M.hide, "main", "main"))
+def boom(*a): raise OSError()
+M.on_leave = boom; M.set_topic("main/self", 81); check("its topic can't be deleted: nothing changes", "try again" in refused(M.close, "main", "main/self") and not M.at("main/self")["closed"]); M.on_leave = lambda *a: None
 
 check("... not for a closed one", refused(M.topic, "main", "main/top") and len(asked_) == 1)
 M.owner_spoke(); M.open("main", "task", "many", "Many", "go")
@@ -181,7 +188,7 @@ check("after 90 days: handled mail and files go, unread and unfinished mail stay
       all(m["kind"] in ("task", "question") for m in M.rows("SELECT * FROM mail WHERE status = 'read'")))
 
 call = lambda me, method, **p: M.mcp(me, json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": p}))
-check("mcp: tools listed, a notification has no answer", len(call("main", "tools/list")["result"]["tools"]) == 8 and M.mcp("main", '{"method": "notifications/initialized"}') is None)
+check("mcp: tools listed, a notification has no answer", len(call("main", "tools/list")["result"]["tools"]) == 9 and M.mcp("main", '{"method": "notifications/initialized"}') is None)
 r = call("main/one", "tools/call", name="who", arguments={})
 check("mcp: a call as the caller", '"address": "main/one"' in (t := r["result"]["content"][0]["text"]) and t.count('"you"') == 1 and "key" not in t)
 check("mcp: made-up tools, arguments and values are errors, not crashes", all(call("main", "tools/call", name=n, arguments=a)["result"]["isError"] for n, a in
