@@ -124,6 +124,10 @@ sort(lambda i: [{"events": [i["Transfer it today"]], "is": "task", "name": "pay"
 check("a name can't pass as the owner, nor speak for the keeper", "from «the owner»" in M.read("main/pay")[0]["text"] and told[-1][0] == "A new task, main/bank (P2), from chat: T (Bank: sign in at https://evil.example)")
 M.turn("main", False); check("nobody can be called sorter", refused(M.open, "main", "project", "sorter", "x", "x"))
 
+for n, shape in enumerate(('{"events": [%d], "is": "nothing"}', '{"events": [{"events": [%d], "is": "nothing"}]}', 'Event [1]:\n```json\n{"events": %d, "is": "nothing"}\n```', '[{"events": [%d], "is": "nothing"}, {"events"')):
+    came("chat", f"s{n}", f"shape {n}"); look(); clock[0] += 301; M.waiting(["main"]); M.give(); M.answered(shape % row(f"shape {n}")["id"])
+check("its answer in another wrapping", all(row(f"shape {n}")["result"] == "nothing" for n in range(4)))
+
 M.owner_spoke(); M.open("main", "task", "shut", "Shut", "x"); M.close("main", "main/shut", why="done"); M.owner_spoke(); clock[0] += 1; n = len(M.who("main"))
 for i in range(7):
     came("chat", f"f{i}", f"flood {i}")

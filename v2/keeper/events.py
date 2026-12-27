@@ -34,6 +34,18 @@ def flat(s, n):
     return " ".join(str(s or "").split())[:n]
 
 
+def decided(text):
+    """The items in the sorter's answer, whatever it put around them: a list, nothing for one alone, {"events": [...]}, words."""
+    items, at = [], 0
+    read = json.JSONDecoder(object_hook=lambda d: items.append(d) if "is" in d else None)
+    while m := re.compile(r"[\[{]").search(text, at):
+        try:
+            at = read.raw_decode(text, m.start())[1]
+        except ValueError:
+            at = m.start() + 1
+    return items
+
+
 class Events(Assistant):
     def __init__(self, path):
         super().__init__(path)
@@ -146,13 +158,9 @@ class Events(Assistant):
 
     def answered(self, text):
         """What it decided, applied. Events it left out or got wrong: again; the third time they are news as they are."""
-        try:
-            items = json.loads(text[text.index("["):text.rindex("]") + 1])
-        except ValueError:
-            items = []
-        for item in items if isinstance(items, list) else []:
+        for item in decided(text):
             try:
-                ids = {int(i) for i in item["events"]}
+                ids = {int(i) for i in (item["events"] if isinstance(item["events"], list) else [item["events"]])}
                 es = [e for e in self.rows("SELECT * FROM events WHERE given AND result IS NULL ORDER BY id") if e["id"] in ids]
                 if es:
                     {"nothing": self.is_nothing, "news": self.is_news, "update": self.is_update, "task": self.is_task}[item["is"]](es, item)
