@@ -63,8 +63,12 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   Its `"args"` are inputs already known: not asked again (e.g. the website, so only the file is asked).
   After an input the text is shown without the action's title, so it must make sense on its own ("Account work saved", not "Saved").
 - **Asking the owner: `POST http://tachles_keeper:8082/ask`** with its own `ADMIN_TOKEN`, `{"title", "options": [...]}`
-  → `{"choice": <index>}`, or `{"choice": null}` after two minutes (= no); 429 while its last question is still open, and for 10 minutes after one got no answer. For approvals such as "may the assistant read this new
+  → `{"choice": <index>}`, or `{"choice": null}` after two minutes (= no). One at a time: 429 `{"refused": "open"}` while its last question is
+  still open, 429 `{"refused": "unanswered"}` for 10 minutes after one got no answer. For approvals such as "may the assistant read this new
   site?"; every question comes to the owner in one place, under the service's title.
+  - `"text"`: before a change, all of what will be done (up to 50,000 characters, more is a 400): shown exactly, line by line, hidden characters
+    written out, a long one as a file. `title` says in a line what it is (500 characters, spaces and line ends are not kept).
+  - `"wait"`: seconds until the question closes (at most 120), counted from the call. Let the call itself wait 15 seconds more, so an answer in the last second still arrives.
 - **Offering an action: `POST http://tachles_keeper:8082/offer`** with its own `ADMIN_TOKEN`, `{"title", "action": {"name",
   "title", "args"}}` (one of its listed actions, as in an answer's buttons) → 200 without waiting for the owner (the keeper reads the action list meanwhile, so the service must be able to answer).
   The offer shows in the assistant's chat; a tap runs the action in the keeper chat, so what it asks (a file, a
@@ -83,10 +87,9 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
 Each service holds and uses its own credentials: only it knows how to refresh a token, pool connections or keep a
 session. The keeper never stores them and never forwards them.
 
-- **Copies or accounts.** A credential that is a whole running session (a linked WhatsApp phone, a heavy process) is a
-  copy: `"copies": true`, one container set per account, named `<name>-<label>`. Light credentials (database
-  connections, site logins, Google accounts) are accounts inside one service.
-- **One convention.** Every tool takes an `account` argument, and the service offers an `accounts` tool that names
+- **One account = one copy**, for every connection (WhatsApp, Slack, GitHub, Google): `"copies": true`, one container set
+  per account, named `<name>-<label>`, with its own keys, tools and settings.
+- **Only Web Browsing** keeps accounts inside one service: site logins are many and small. There every tool takes an `account` argument, and the service offers an `accounts` tool that names
   them and what each covers, live (never the secrets). When exactly one account fits, the service uses it without being
   told; with several, it refuses and lists them. Tools never return a secret.
 - **The owner manages them** through owner actions: add (with secret, file or link inputs), sign in again, rename,

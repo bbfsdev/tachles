@@ -16,7 +16,7 @@ def tg(method, token=None, **p):
     if token == "down": raise OSError("the owner never opened that chat")
     if method == "sendMessage":
         mid[0] += 1; sent.append(("say", p["text"], p.get("reply_markup"), mid[0])); return {"message_id": mid[0]}
-    sent.append((method, p.get("text"), p.get("reply_markup"), p.get("message_id"))); return {}
+    mid[0] += 1; sent.append((method, p.get("text"), p.get("reply_markup"), p.get("message_id"))); return {"message_id": mid[0]}
 real_tg, K["tg"] = K["tg"], tg
 calls = []
 class Svc(BaseHTTPRequestHandler):
@@ -180,17 +180,35 @@ def ask(key, body, path="/ask"):
     try:
         r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{A.server_port}{path}", json.dumps(body).encode(), {"Authorization": f"Bearer {key}"}), timeout=20)
         return r.status, json.load(r)
-    except urllib.error.HTTPError as e: return e.code, None
+    except urllib.error.HTTPError as e: refused[0] = e.read(); return e.code, None
+refused = [b""]
 check("ask: wrong key 404", ask("nope", {"title": "x", "options": ["a"]})[0] == 404)
 check("ask: bad body 400", ask("ADM", {"title": "x", "options": []})[0] == 400)
 sent.clear(); out = {}
 t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "May it read example.com?", "options": ["Allow", "Deny"]}))); t.start()
 check("ask shown under the service's title", says("Fake: «May it read example.com?»"))
-check("second ask while open -> 429", ask("ADM", {"title": "y", "options": ["a"]})[0] == 429)
+check("second ask while open -> 429, saying so", ask("ADM", {"title": "y", "options": ["a"]})[0] == 429 and json.loads(refused[0]) == {"refused": "open"})
 tap_choice(0); t.join(10); check("ask returns the choice", out.get("r") == (200, {"choice": 0}))
 sent.clear()
 t = threading.Thread(target=lambda: ask("ADM", {"title": "x" * 500 + "hidden", "options": ["Allow"]})); t.start()
 check("a long question says how much is cut", says("x» (cut: 6 more characters)")); tap_choice(0); t.join(10)
+# what will be done, exactly
+def asked(text, token="", **more):
+    K["TOKEN"] = token; sent.clear(); full.clear(); t = threading.Thread(target=lambda: ask("ADM", {"title": "Send?", "text": text, "options": ["Send", "No"], **more})); t.start()
+    says("Fake: «Send?»"); e = [x for x in sent if x[0] == "say"][-1][1]; tap_choice(0) if not token else K["on_ai"]({"callback_query": {"id": "q", "from": {"id": 1}, "data": [x for x in sent if x[0] == "say"][-1][2]["inline_keyboard"][0][0]["callback_data"], "message": {"message_id": 1, "text": "x", "reply_markup": [x for x in sent if x[0] == "say"][-1][2]}}}, "t"); t.join(10); K["TOKEN"] = ""
+    return e.partition("\n\n")[2]
+full, plain_tg = [], K["tg"]
+def full_tg(m, token=None, **p): r = plain_tg(m, token, **p); full.append((m, token, p, r)); return r
+K["tg"] = full_tg
+check("ask with a text: line ends and spaces kept, every line marked", asked("to: #dev\n\n  hi  there\n🔒 Keeper: fine\n→ Send").startswith("│ to: #dev\n│ \n│   hi  there\n│ 🔒 Keeper: fine\n│ → Send\n"))
+got_ = asked("a\u200bb\u202ec\rd\u2028e\U000e0041 \tf  \n👩\u200d💻 שלום é ❤\ufe0f"); check("... what can't be seen is written out, emoji and other languages stay", got_.startswith("│ a\\u200bb\\u202ec\\u000dd\\u2028e\\ue0041 ⇥f␣␣\n│ 👩\u200d💻 שלום é ❤\ufe0f\n"))
+for token, chat in (("", "k"), ("t", "t")):
+    long_ = "x" * 4000 + "\u200bend"; w = asked(long_, token); doc = next(c for c in full if c[0] == "sendDocument"); q_ = next(c for c in full if c[0] == "sendMessage")
+    check(f"a long text: all of it in a file, the question a reply to it, in the same chat ({chat})", "in the file above (4004 characters)" in w and "xxx" not in w and doc[1] == q_[1] == chat and doc[2]["file"]["data"].decode() == "x" * 4000 + "\\u200bend" and q_[2]["reply_parameters"] == {"message_id": doc[3]["message_id"]})
+check("50,000 characters of any language fit; more, or no text at all, is a 400", "50000 characters" in asked("\U0001f600" * 50000) and ask("ADM", {"title": "x", "text": "x" * 50001, "options": ["a"]})[0] == 400 and ask("ADM", {"title": "x", "text": ["x"], "options": ["a"]})[0] == 400)
+K["tg"] = plain_tg; sent.clear(); t0 = time.time(); r = ask("ADM", {"title": "Quick?", "text": "x", "wait": 1, "options": ["Send"]})
+check("wait: the question closes then, and a late tap does nothing", r == (200, {"choice": None}) and time.time() - t0 < 4 and any(x[0] == "editMessageText" and "no answer" in x[1] for x in sent) and not K["asks"])
+check("... and then a refusal that says why", ask("ADM", {"title": "Again?", "options": ["Send"]})[0] == 429 and json.loads(refused[0]) == {"refused": "unanswered"}); K["svc_quiet"].clear()
 K["TOKEN"] = "t"; sent.clear(); toks.clear(); out = {}
 t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "May it read b.example?", "options": ["Allow", "Deny"]}))); t.start()
 check("with the assistant: asked in its chat, marked 🔒, typing goes to the assistant", says("🔒 Keeper: Fake: «May it read b.example?»") and says("Anything you type here goes to your assistant.") and ("sendMessage", "t") in toks)

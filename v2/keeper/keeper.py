@@ -11,6 +11,7 @@ import select
 import socket
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,6 +34,7 @@ inbox = queue.Queue()
 last_next, taking = {}, threading.Lock()  # session -> its newest GET /next, the only one that may take a message
 told = set()  # strangers already told their ID
 FILE_MAX = 10_000_000  # bytes, a file sent between sessions
+TEXT_MAX = 50_000  # characters, what a question shows in full
 asks = {}  # open Allow/Deny questions: id -> Queue(1); a tap or the timeout pops it, the first one wins
 svc_slots, svc_quiet = {}, {}  # open questions: one per service, three per session of the assistant; (path, service) -> until when it is refused: no answer 10 minutes, an offer 1
 INSTALLER = "http://installer:8081"
@@ -117,9 +119,30 @@ def quoted(s):
     return f"«{s[:500].translate({0xAB: None, 0xBB: None})}»{cut}"
 
 
-def say(text, rows=None):
+def hidden(s, i):
+    """A character the owner wouldn't see (words could hide in them); an emoji's own joiners are fine."""
+    c, around = s[i], [unicodedata.category(x) for x in (s[i - 1:i] or " ") + (s[i + 1:i + 2] or " ")]
+    if c == "\ufe0f":
+        return around[0] != "So"
+    if c == "\u200d":
+        return not (around[0] in ("So", "Sk") or s[i - 1:i] == "\ufe0f") or around[1] != "So"
+    return not c.isprintable() or c in "\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0" or "\ufe00" <= c <= "\ufe0e" or "\u180b" <= c <= "\u180f" or "\U000e0100" <= c <= "\U000e01ef"
+
+
+def whole(text, name, head):
+    """All of a text the owner decides about, exactly -> what to write under head, and a file when that is too long for a message.
+    Each line is marked, so none can look like the keeper's; a hidden character is written out, a space at a line's end is ␣."""
+    lines = re.sub(" +$", lambda m: "␣" * len(m[0]), text, flags=re.M)
+    lines = "".join(c if c == "\n" else "⇥" if c == "\t" else f"\\u{ord(c):04x}" if hidden(lines, i) else c for i, c in enumerate(lines))
+    words = "".join(f"│ {line}\n" for line in lines.split("\n"))
+    if len((head + words).encode("utf-16-le")) > 2 * 3500:  # Telegram's messages end at 4096 units
+        return f"All of its text is in the file above ({len(text)} characters).", {"name": name, "data": lines.encode()}
+    return words, None
+
+
+def say(text, rows=None, **more):
     return tg("sendMessage", KEEPER, chat_id=OWNER, text=text, link_preview_options={"is_disabled": True},
-       **({"reply_markup": {"inline_keyboard": rows}} if rows else {}))
+       **({"reply_markup": {"inline_keyboard": rows}} if rows else {}), **more)
 
 
 def button(text, data):
@@ -472,15 +495,19 @@ def tick(arg, msg):
 TAIL = "\nTap a button. Anything you type here goes to your assistant."
 
 
-def post(text, rows, ai=False, **where):
+def post(text, rows, ai=False, file=None, **where):
     """Buttons in the keeper chat, or (ai: what the assistant started) in the assistant's own chat, marked 🔒: there too
     only the keeper sends buttons and gets the taps -> (the bot that sent it, its text, the message)."""
+    def under(token, **where):  # the question is a reply to its file: no other file, e.g. the assistant's, can pass for it
+        if file:
+            where["reply_parameters"] = {"message_id": tg("sendDocument", token, file=file, chat_id=OWNER, caption="🔒 Keeper: all of the text asked about below.", **where)["message_id"]}
+        return where
     if ai and TOKEN:
         try:  # the buttons, which the assistant can't send, are what is the keeper's
-            return TOKEN, f"🔒 Keeper: {text}{TAIL}", keeper_says(text + TAIL, rows, **(where or thread("main")))
+            return TOKEN, f"🔒 Keeper: {text}{TAIL}", keeper_says(text + TAIL, rows, **under(TOKEN, **(where or thread("main"))))
         except Exception as e:  # e.g. the owner never opened the assistant's chat: the keeper chat then
             print(f"telegram: {e}")
-    return KEEPER, text, say(text, rows)
+    return KEEPER, text, say(text, rows, **under(KEEPER))
 
 
 def choose(text, options, wait=230, ai=False, **where):
@@ -541,17 +568,14 @@ def decided(q, token):
 
 def ask_recipe(i, r, address):
     """A recipe is saved or removed only by the owner's tap, with all of it in view: a long one as a file."""
-    where, yes = thread(address) or thread("main"), "Save" if r["text"] else "Remove"
+    yes, file = "Save" if r["text"] else "Remove", None
     if not r["text"]:
         text = f"Remove the recipe {r['name']}? It won't run any more; its versions stay."
     else:
         text = f"{'Change the' if r['old'] else 'A new'} recipe, {r['name']}: {quoted(r['description'])}\nRuns: {r['when'] or 'when you ask'}\n\n"
-        words = "".join(f"│ {line}\n" for line in r["text"].splitlines())  # marked: none of it can look like the keeper's
-        if len((text + words).encode("utf-16-le")) > 2 * 3500:  # Telegram's messages end at 4096 units
-            tg("sendDocument", file={"name": f"{r['name']}.md", "data": r["text"].encode()}, chat_id=OWNER, caption="🔒 Keeper: all of the recipe asked about below.", **where)
-            words = f"All of its text is in the file above ({len(r['text'])} characters)."
+        words, file = whole(r["text"], f"{r['name']}.md", text)
         text += words
-    post(text, [button(yes, f"r:1:{i}"), button("No", f"r:0:{i}")], ai=True, **where)
+    post(text, [button(yes, f"r:1:{i}"), button("No", f"r:0:{i}")], ai=True, file=file, **(thread(address) or thread("main")))
 
 
 MAIL.on_recipe = ask_recipe
@@ -938,19 +962,26 @@ class Base(BaseHTTPRequestHandler):
         except OSError:  # the client hung up first
             pass
 
-    def ask(self, text, body, wait=230, *, pool, **where):
-        """{title, options: [names]} -> buttons in the assistant's chat (else the keeper's) -> {"choice": index, or null if no answer in time}."""
+    def ask(self, text, body, wait=230, *, pool, began=None, **where):
+        """{title, options: [names], text?, wait?} -> buttons in the assistant's chat (else the keeper's) -> {"choice": index, or null if no answer in time}."""
+        began, file = began or time.time(), None
         try:
             req = json.loads(body)
             text = f'{text}: {quoted(req["title"])}'
+            wait = min(wait, max(1, int(req.get("wait") or wait)))
+            if req.get("text"):  # what will be done, exactly
+                if not isinstance(req["text"], str) or len(req["text"]) > TEXT_MAX:
+                    raise ValueError
+                words, file = whole(req["text"], "text.txt", text + "\n\n")
+                text += "\n\n" + words
             if not (options := [str(o) for o in list(req["options"])[:6]]):
                 raise ValueError
         except Exception:
             return self.reply(400) or False  # not None: only no answer quiets a service
         if not pool.acquire(False):  # a looping bot or service must not hold threads or flood the owner
-            return self.reply(429) or False
+            return self.reply(429, b'{"refused": "open"}') or False
         try:
-            choice = choose(text, options, wait, ai=True, **where)  # the bot's and the services' questions come from what the assistant does
+            choice = choose(text, options, began + wait - time.time(), ai=True, file=file, **where)  # the bot's and the services' questions come from what the assistant does
         finally:
             pool.release()
         self.reply(200, json.dumps({"choice": choice}).encode())
@@ -1119,11 +1150,11 @@ class Svc(Base):
     timeout = 30  # a service can't hold a thread by sending slowly
 
     def do_POST(self):
-        name = service_of(self.key().encode())
+        name, began = service_of(self.key().encode()), time.time()
         if self.path not in ("/ask", "/offer") or not name or not OWNER:
             return self.reply(404)
         if svc_quiet.get((self.path, name), 0) > time.time():  # the owner didn't answer its last question, or just got an offer: not again for a while
-            return self.reply(429)
+            return self.reply(429, b'{"refused": "unanswered"}' if self.path == "/ask" else b"")
         if self.path == "/offer":
             svc_quiet["/offer", name] = time.time() + 60  # now, not once sent: offers sent at the same time count too
         n = max(0, int(self.headers.get("Content-Length") or 0))
@@ -1131,10 +1162,10 @@ class Svc(Base):
             title = bot_catalog()[name]["title"]
         except Exception:  # the installer is down: still asks
             title = name
-        body = self.rfile.read(min(n, 20000)).decode(errors="replace")
+        body = self.rfile.read(min(n, 1_000_000)).decode(errors="replace")
         if self.path == "/offer":
             return self.offer(name, title, body)
-        if self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1))) is None:
+        if self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began) is None:
             svc_quiet["/ask", name] = time.time() + 600
 
     def offer(self, name, title, body):
