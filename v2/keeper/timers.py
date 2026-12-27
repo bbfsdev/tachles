@@ -155,6 +155,7 @@ class Assistant(Mailbox):
                 elif not self.row("SELECT 1 FROM mail WHERE id = ? AND status = 'new'", t["run"]):  # else the last one still waits for its session: one is enough
                     reads = "The owner reads your answer." if t["address"] == "main" or self.at(t["address"])["topic"] else "The owner has no topic open for you: send main what they should know."
                     with self.together():
+                        self.restatus("done", "keeper", "id = ? AND status = 'unread'", t["run"])  # its session failed on it: this one instead
                         i = self.put("keeper", t["address"], "timer", "said", f"[timer] The recipe {t['name']} (a skill) was due {local(t['next'])}: follow it now. {reads}", "new", "keeper")
                         self.run("UPDATE timers SET run = ? WHERE name = ?", i, t["name"])
                         self.move(t, now, again)

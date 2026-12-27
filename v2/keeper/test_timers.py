@@ -1,6 +1,7 @@
 """Offline test of timers.py. Run: python3 keeper/test_timers.py"""
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -116,7 +117,14 @@ M.recipe("main/one", "check", "d", "t", "every 30m"); M.answer_recipe(asked[-1][
 M.timer("main", "ask dana", "every 1h"); clock[0] += 3601; M.due(); run = M.said("main/one")
 check("both come there, also after main changed one", reminded == ["Reminder: Ask Dana @main/one"] and "recipe check" in run and "reads your answer" in run and M.said("main") == ""); M.turn("main/one", False)
 M.hear("main/one", "asked her"); check("its owner's words come with the reminder", M.said("main/one").startswith("asked her\n\n[keeper] Before this they got a reminder")); M.turn("main/one", False)
-M.set_topic("main/one", None); reminded.clear(); clock[0] += 3601; M.due(); check("hidden: the reminder comes to the main chat, named; the recipe tells main", reminded == ["Reminder from main/one: Ask Dana"] and "send main" in M.said("main/one")); M.turn("main/one", False)
+timers.RUNS = 60
+for _ in range(4):
+    clock[0] += 1801; M.due()
+    for _ in range(2): M.started("main/one"); M.said("main/one"); M.turn("main/one", True); M.waiting([], ["main/one"])
+clock[0] += 1801; M.due(); M.started("main/one"); n = 0
+while M.said("main/one"): n += 1; M.turn("main/one", False)
+check("its AI fails for hours: one run after it, not all that were missed", n == 1)
+M.set_topic("main/one", None); reminded.clear(); clock[0] += 3601; M.due(); check("hidden: the reminder comes to the main chat, named; the recipe tells main", len(reminded) == 1 and re.fullmatch(r"Reminder from main/one \(due .*\): Ask Dana", reminded[0]) and "send main" in M.said("main/one")); M.turn("main/one", False)
 reminded.clear(); M.close("main", "main/one"); check("closed: its timers stop, and the owner is told", reminded == ["main/one is closed, so its timers stopped: ask dana, check"] and len(M.timers("main")["timers"]) == 1); M.owner_spoke(); M.recipe("main", "check"); M.answer_recipe(asked[-1][0], True)
 
 M.timer("main", "z", "2027-02-01 09:00", "z"); M.change_zone("Europe/Paris")
