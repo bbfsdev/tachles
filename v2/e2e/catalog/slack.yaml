@@ -1,0 +1,8 @@
+# End-to-end runs only: a fake Slack in place of slack.com. The service itself is the real one.
+services:
+  slack:
+    environment: { SLACK_API: "http://fakeslack:8000/api" }
+  fakeslack:
+    build: { context: /v2/e2e/fakeslack }
+    init: true
+    ports: ["127.0.0.1::8000"]

@@ -1,0 +1,48 @@
+# api.slack.com/apps -> Create New App -> From a manifest: paste this, Install, then copy the User OAuth Token (xoxp-...)
+# into Connect. slack.py reads the permissions it wants from here.
+display_information:
+  name: Tachles
+  description: My own assistant, acting as me
+oauth_config:
+  scopes:
+    user:
+      - channels:history
+      - groups:history
+      - im:history
+      - mpim:history
+      - channels:read
+      - groups:read
+      - im:read
+      - mpim:read
+      - search:read
+      - users:read
+      - users:read.email
+      - users.profile:read
+      - usergroups:read
+      - reactions:read
+      - pins:read
+      - bookmarks:read
+      - files:read
+      - canvases:read
+      - lists:read
+      - emoji:read
+      - team:read
+      - dnd:read
+      - chat:write
+      - channels:write
+      - groups:write
+      - im:write
+      - mpim:write
+      - reactions:write
+      - pins:write
+      - bookmarks:write
+      - files:write
+      - canvases:write
+      - lists:write
+      - dnd:write
+      - users.profile:write
+      - users:write
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false
