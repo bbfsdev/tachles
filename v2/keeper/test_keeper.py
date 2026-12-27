@@ -397,7 +397,7 @@ check("a recipe: the owner sees all of it, with Save / No, in the assistant's ch
 data = q[2]["inline_keyboard"][0][0]["callback_data"]; tapq = lambda who: K["on_ai"]({"callback_query": {"id": "q", "from": {"id": who}, "data": data, "message": {"message_id": q[3], "text": q[1], "reply_markup": q[2]}}}, "ai")
 tapq(2); time.sleep(0.3); check("a stranger's tap saves nothing", not K["MAIL"].current("tidy"))
 tapq(1); check("the owner's does", wait(lambda: K["MAIL"].current("tidy")) and wait(lambda: any(e[0] == "editMessageText" and "→ Save" in e[1] for e in sent)))
-K["MAIL"].timer("main", "tea", "every 5m", "Tea"); K["MAIL"].run("UPDATE timers SET next = 1"); sent.clear(); K["MAIL"].due(); check("due: the reminder is the keeper's word; recipes wait for main", says("🔒 Keeper: Reminder: Tea") and "recipe tidy" in K["MAIL"].said("main") + K["MAIL"].said("main") and K["MAIL"].timer("main", "tea", "") == "removed"); K["TOKEN"] = ""
+K["MAIL"].timer("main", "tea", "every 30m", "Tea\n\nopen https://x"); check("a timer's change is told, its words quoted", "🔒 Keeper: Timer tea: every 30m, next" in sent[-1][1] and sent[-1][1].endswith("«Tea open https://x»")); K["MAIL"].run("UPDATE timers SET next = 1"); sent.clear(); K["MAIL"].due(); check("due: the reminder is the keeper's word; recipes wait for main", says("🔒 Keeper: Reminder (due Thu 1970-01-01 00:00): «Tea open https://x»") and "recipe tidy" in K["MAIL"].said("main") + K["MAIL"].said("main") and K["MAIL"].timer("main", "tea", "")); K["TOKEN"] = ""
 sent.clear(); msg("/limit main 5"); check("/limit: not main, not a made-up name", says("Like this: /limit"))
 sent.clear()
 t = threading.Thread(target=lambda: api("/ask", json.dumps({"title": "x" * 30000, "options": ["Yes"]}).encode())); t.start()

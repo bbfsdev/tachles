@@ -512,12 +512,13 @@ def ask_done(i, address, evidence, done_when):
 MAIL.on_done = ask_done
 
 
-def done_tapped(q, token):
+def decided(q, token):
+    """The owner's tap on whether a task is done (d:) or a recipe is saved (r:)."""
     if str(q["from"]["id"]) != OWNER:
         return
-    _, yes, i = q["data"].split(":")
+    kind, yes, i = q["data"].split(":")
     try:
-        show_choice(q, MAIL.answer_done(int(i), yes == "1"), token)
+        show_choice(q, {"d": MAIL.answer_done, "r": MAIL.answer_recipe}[kind](int(i), yes == "1"), token)
     except Refused as e:  # the buttons stay
         say(str(e)) if token == KEEPER else keeper_says(str(e), **topic_of(q["message"]))
 
@@ -527,22 +528,12 @@ def ask_recipe(i, r):
     if not r["text"]:
         text, yes = f"Remove the recipe {r['name']}? It won't run any more; its versions stay.", "Remove"
     else:
-        text, yes = f"{'Change the' if r['old'] else 'A new'} recipe, {r['name']}: {r['description']}\n{'Runs: ' + r['when'] if r['when'] else 'No new time to run.'}\n\n{r['text']}\n", "Save"
+        text, yes = f"{'Change the' if r['old'] else 'A new'} recipe, {r['name']}: {r['description']}\nRuns: {r['when'] or 'when you ask'}\n\n{r['text']}\n", "Save"
     post(text, [button(yes, f"r:1:{i}"), button("No", f"r:0:{i}")], ai=True)
 
 
 MAIL.on_recipe = ask_recipe
-MAIL.on_remind = lambda text: keeper_says(text, **thread("main"))
-
-
-def recipe_tapped(q, token):
-    if str(q["from"]["id"]) != OWNER:
-        return
-    _, yes, i = q["data"].split(":")
-    try:
-        show_choice(q, MAIL.answer_recipe(int(i), yes == "1"), token)
-    except Refused as e:  # its one time has passed: the buttons stay
-        say(str(e)) if token == KEEPER else keeper_says(str(e), **topic_of(q["message"]))
+MAIL.on_remind = lambda text, words="": keeper_says(text + (words and quoted(words)), **thread("main"))
 
 
 def clock():
@@ -783,10 +774,8 @@ def on_ai(u, token):
     if q := u.get("callback_query"):
         if q["data"].startswith("g:"):
             return go_on(q, token)
-        if q["data"].startswith("d:"):
-            return bg(done_tapped, q, token)
-        if q["data"].startswith("r:"):
-            return bg(recipe_tapped, q, token)
+        if q["data"].startswith(("d:", "r:")):
+            return bg(decided, q, token)
         if not q["data"].startswith("m:"):
             return picked(q, token)  # the bot whose chat it is, even right after a new token
         if str(q["from"]["id"]) == OWNER:  # a service's offer: its action runs in the keeper chat, files and secrets never come here
@@ -829,10 +818,8 @@ def on_keeper(u, _=None):
             show_choice(q, ok, KEEPER)
         elif q["data"].startswith("g:"):
             go_on(q, KEEPER)
-        elif q["data"].startswith("d:"):
-            bg(done_tapped, q, KEEPER)
-        elif q["data"].startswith("r:"):
-            bg(recipe_tapped, q, KEEPER)
+        elif q["data"].startswith(("d:", "r:")):
+            bg(decided, q, KEEPER)
         else:  # Allow/Deny: <ask id>:<option>
             picked(q, KEEPER)
         return

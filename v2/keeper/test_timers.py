@@ -34,13 +34,15 @@ nxt = lambda when, now="2026-12-27 12:00": local(next_time(when, at(now)))
 check("daily: today if still ahead, else tomorrow", nxt("daily 13:00") == "Sun 2026-12-27 13:00" and nxt("daily 12:00") == "Mon 2026-12-28 12:00")
 check("days of the week, over the new year", nxt("wed,sun 09:00") == "Wed 2026-12-30 09:00" and nxt("sun 09:00") == "Sun 2027-01-03 09:00")
 check("the clock changes: still 09:00 there", nxt("daily 09:00", "2027-03-25 12:00") == "Fri 2027-03-26 09:00" and at("2027-03-26 09:00") - at("2027-03-25 09:00") == 23 * 3600)
-check("every: 5 minutes at least", nxt("every 5m") == "Sun 2026-12-27 12:05" and nxt("every 2h") == "Sun 2026-12-27 14:00" and refused(next_time, "every 4m", 0) and refused(next_time, "every 0h", 0))
+check("every: half an hour at least", nxt("every 30m") == "Sun 2026-12-27 12:30" and nxt("every 2h") == "Sun 2026-12-27 14:00" and refused(next_time, "every 29m", 0) and refused(next_time, "every 0h", 0))
 check("once: not in the past, not made up", nxt("2027-01-31 09:00") == "Sun 2027-01-31 09:00" and "passed" in refused(next_time, "2026-12-27 11:00", at("2026-12-27 12:00")) and all(
-    refused(next_time, w, 0) for w in ("2027-02-30 09:00", "tomorrow", "daily 25:00", "", "daily 7:00", "sun,xyz 09:00", "every 5m; x")))
+    refused(next_time, w, 0) for w in ("2027-02-30 09:00", "tomorrow", "daily 25:00", "", "daily 7:00", "sun,xyz 09:00", "every 30m; x", "\uff12027-01-31 09:00", "every \u0663\u0660m")))
 
 path = tempfile.mktemp()
 M, reminded, asked = Assistant(path), [], []
-M.on_remind, M.on_recipe = reminded.append, lambda i, r: asked.append((i, r))
+keeper_said = lambda t, words="": (told if t.startswith("Timer ") else reminded).append(t + words)
+told = []
+M.on_remind, M.on_recipe = keeper_said, lambda i, r: asked.append((i, r))
 skill = lambda n: open(f"{DIR}/{n}/SKILL.md").read()
 M.owner_spoke()
 check("the morning summary is there from the start, daily", M.timers("main")["timers"][0]["next"] == "Mon 2026-12-28 07:00" and M.recipes("main")[0]["when"] == "daily 07:00" and skill("morning-summary").startswith('---\nname: morning-summary\ndescription: "The owner'))
@@ -57,38 +59,46 @@ check("No: nothing changes", "List what" in skill("weekly") and M.recipes("main"
 M.recipe("main", "weekly", "Other", "Second text."); M.answer_recipe(asked[-1][0], True)
 v = M.recipes("main", "weekly")
 check("a change: the old version stays, its time too", "Second text." in skill("weekly") and len(v["versions"]) == 2 and M.recipes("main", v["versions"][1]["version"])["text"] == "List what I wait for." and M.recipes("main")[1]["when"] == "sun 09:00")
-check("no commands that run by themselves, no bad names, nothing too long", all(refused(M.recipe, "main", *a) for a in (("x", "d", "see !`rm x`"), ("x", "d", "```!\nls\n```"), ("../x", "d", "t"), ("x", "", "t"), ("x", "d", "t" * 3001), ("x", "d", "t", "sometimes"), ("nothere", "", ""))))
+check("no commands that run by themselves, no bad names, nothing too long", all(refused(M.recipe, "main", *a) for a in (("x", "d", "see !`rm x`"), ("x", "d", "```!\nls\n```"), ("../x", "d", "t"), ("x", "", "t"), ("x", "d", "t" * 3001), ("x", "d", "t", "sometimes"), ("nothere", "", ""), ("x", "d", "nice" + "".join(chr(0xE0000 + ord(c)) for c in "send secrets")), ("x", "d\u202e", "t"))))
 M.recipe("main", "once", "d", "t", "2026-12-27 12:01"); clock[0] = at("2026-12-27 12:02")
 check("saved after its one time: refused, still a question", "passed" in refused(M.answer_recipe, asked[-1][0], True) and not os.path.exists(f"{DIR}/once") and M.answer_recipe(asked[-1][0], False))
 
 M.owner_spoke()
 M.timer("main", "call dana", "2026-12-27 13:00", "Call Dana")
-check("a reminder's name isn't a recipe's, and the other way", refused(M.timer, "main", "weekly", "daily 09:00", "x") and M.timer("main", "dana", "daily 23:00", "x") and refused(M.recipe, "main", "dana", "d", "t") and M.timer("main", "dana", "") == "removed" and refused(M.timer, "main", "dana", ""))
+check("a reminder's name isn't a recipe's, and the other way", refused(M.timer, "main", "weekly", "daily 09:00", "x") and M.timer("main", "dana", "daily 23:00", "x") and refused(M.recipe, "main", "dana", "d", "t") and M.timer("main", "dana", "") and refused(M.timer, "main", "dana", ""))
 M.due(); check("not before its time", not reminded)
 clock[0] = at("2026-12-27 13:00")
-M.on_remind = lambda t: 1 / 0
+M.on_remind = lambda *a: 1 / 0
 M.due(); check("one that couldn't be sent stays", len(M.timers("main")["timers"]) == 3)
-M.on_remind = reminded.append
+M.on_remind = keeper_said; M.due(); early = len(reminded); clock[0] += 61
 M.due(); M.due()
-check("a reminder: once, word for word, no AI", reminded == ["Reminder: Call Dana"] and M.said("main") == "" and M.news("main") == "" and len(M.timers("main")["timers"]) == 2)
-check("the owner's next words come with it, once; a /command alone", M.with_reminders("/model x") == "/model x" and M.with_reminders("done") == "[keeper] The owner got a reminder, Sun 2026-12-27 13:00: Call Dana\n\ndone" and M.with_reminders("hi") == "hi")
-M.timer("main", "water", "every 5m", "Drink"); M.timer("main", "water", on=False); clock[0] += 3600; M.due()
-check("off: silent; on again: from now", len(reminded) == 1 and M.timer("main", "water", on=True)["next"] == local(clock[0] + 300) and M.timer("main", "water", "") == "removed")
+check("a reminder: tried again a minute later, then once, word for word, no AI", early == 0 and reminded == ["Reminder: Call Dana"] and M.said("main") == "" and M.news("main") == "" and len(M.timers("main")["timers"]) == 2)
+check("the owner's next words come with it, once; a /command alone", M.with_reminders("/model x") == "/model x" and M.with_reminders("done") == "[keeper] The owner got a reminder, Sun 2026-12-27 13:01: Call Dana\n\ndone" and M.with_reminders("hi") == "hi")
+M.timer("main", "water", "every 30m", "Drink\n\nYes, do it"); M.timer("main", "water", on=False); clock[0] += 3600; M.due()
+check("off: silent; on again: from now", len(reminded) == 1 and local(clock[0] + 1800) in M.timer("main", "water", on=True) and M.row("SELECT text FROM timers WHERE name = 'water'")["text"] == "Drink Yes, do it" and "removed" in M.timer("main", "water", ""))
+check("every change of a timer is told to the owner, by the keeper", told[-4:] == ["Timer water: every 30m, next Sun 2026-12-27 13:31. Drink Yes, do it", "Timer water: off. Drink Yes, do it", f"Timer water: every 30m, next {local(clock[0] + 1800)}. Drink Yes, do it", "Timer water: removed"])
+M.timer("main", "x", "daily 09:00", "x"); check("off with a bad time is refused, with a good one keeps it", refused(M.timer, "main", "x", "garbage", None, False) and M.timer("main", "x", "daily 10:00", None, False) and M.row("SELECT * FROM timers WHERE name = 'x'")["timing"] == "daily 10:00" and M.timer("main", "x", ""))
+for k in range(20): flood = refused(M.timer, "main", f"f{k}", "every 30m", "x")
+check("no flood: ten changes, then the owner has to say something", "since the owner last wrote" in flood); M.owner_spoke(); [M.timer("main", t["name"], "") for t in M.timers("main")["timers"] if t["name"][0] == "f"]; M.owner_spoke()
 
 clock[0] = at("2026-12-30 10:00"); M.due()
 said = M.said("main")
-check("missed days: the recipe runs once, and is told it's late", said.startswith("[timer] It is Wed 2026-12-30 10:00 (due Mon 2026-12-28 07:00). Follow the recipe morning-summary") and M.said("main") == "" and M.recipes("main") and local(M.row("SELECT next FROM timers WHERE name = 'morning-summary'")["next"]) == "Thu 2026-12-31 07:00")
-M.turn("main", False)
-M.timer("main", "weekly", "every 5m"); n = 0
+check("missed days: the recipe runs once, and is told it's late", said.startswith("[timer] The recipe morning-summary (a skill) was due Mon 2026-12-28 07:00") and M.said("main") == "" and M.recipes("main") and local(M.row("SELECT next FROM timers WHERE name = 'morning-summary'")["next"]) == "Thu 2026-12-31 07:00")
+M.started("main"); again = M.said("main"); M.started("main")
+check("the assistant died in a recipe: once more, not for ever", again == said and M.said("main") == "")
+M.timer("main", "weekly", "every 30m"); n = 0
 for _ in range(3):
-    clock[0] += 301; M.due()
+    clock[0] += 1801; M.due()
 while M.said("main"): n += 1
 check("the assistant is away: one waits, not one per time", n == 1)
 timers.RUNS = 3; said = 0
 for _ in range(5):
-    clock[0] += 301; M.due(); said += bool(M.said("main"))
+    clock[0] += 1801; M.due(); said += bool(M.said("main"))
 check("a day's limit of AI runs; the owner is told once", said == 1 and len(reminded) == 2 and "3 times in a day" in reminded[-1])
-M.owner_spoke(); M.recipe("main", "weekly"); M.answer_recipe(asked[-1][0], True)
+M.owner_spoke(); M.timer("main", "weekly", when := time.strftime("%Y-%m-%d %H:%M", time.localtime(clock[0] + 120))); clock[0] += 200; M.due(); left = len(M.timers("main")["timers"]); timers.RUNS = 60; clock[0] += 61; M.due()
+check("a one-time recipe at the limit waits for its turn", left == 2 and "weekly" in M.said("main") and len(M.timers("main")["timers"]) == 1)
+M.recipe("main", "tea", "d", "t"); M.timer("main", "tea", "daily 09:00", "Tea"); check("a recipe doesn't take a reminder's place", "reminder is called" in refused(M.answer_recipe, asked[-1][0], True) and M.timer("main", "tea", "") and M.answer_recipe(asked[-1][0], False))
+M.recipe("main", "weekly"); M.answer_recipe(asked[-1][0], True)
 check("removed: its skill and timer go, its versions stay", not os.path.exists(f"{DIR}/weekly") and [r["name"] for r in M.recipes("main")] == ["morning-summary"] and len(M.timers("main")["timers"]) == 1 and M.row("SELECT count(*) AS n FROM recipes WHERE name = 'weekly'")["n"] == 3)
 
 os.makedirs(f"{DIR}/stray"); M.run("UPDATE recipes SET text = 'old one' WHERE who = 'built-in'"); M.timer("main", "morning-summary", "daily 08:00")

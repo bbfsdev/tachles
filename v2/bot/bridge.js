@@ -72,7 +72,7 @@ async function ask(m) {  // Allow/Deny on the phone via the keeper bot; no answe
   // No OK needed: web search, the catalog (turning an entry on still asks), files for a message, a service's tools (the
   // keeper limits them), the mailbox, the owner's recipes, its own note
   const free = t.search || /^(catalog( [\w-]+)?|mailfile (put [\w./-]+|get \d+))$/.test(t.command)
-    || /^[a-z0-9-]+$/.test(t.skill) && fs.existsSync(`${ai.recipes}/${t.skill}`)
+    || t.skill && /^[a-z0-9-]+$/.test(t.skill) && fs.existsSync(`${ai.recipes}/${t.skill}`)
     || t.service && [mailbox, ...tools].some(s => s.name === t.service) || t.writes && path.resolve(cwd, t.writes) === `${cwd}/note.md` && !fs.lstatSync(`${cwd}/note.md`, { throwIfNoEntry: false })?.isSymbolicLink();
   const once = free && options.find(o => o.kind === 'allow_once');
   if (once) return send({ id: m.id, result: { outcome: { outcome: 'selected', optionId: once.optionId } } });

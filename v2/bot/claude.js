@@ -12,7 +12,7 @@ module.exports = {
   tool: ({ name = '', rawInput: i = {} }) => ({
     search: name === 'WebSearch',
     command: name === 'Bash' ? i.command : undefined,
-    skill: name === 'Skill' ? i.skill : undefined,
+    skill: name === 'Skill' && !i.args ? i.skill : undefined,
     service: name.match(/^mcp__(.+?)__/)?.[1],
     writes: ['Write', 'Edit'].includes(name) ? i.file_path : undefined,
   }),
