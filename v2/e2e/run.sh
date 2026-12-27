@@ -3,9 +3,21 @@
 # then the scenarios, then everything removed (KEEP=1 keeps it to look around).
 #   e2e/run.sh                         sources of catalog entries are fetched from GitHub, as in a real install
 #   SRC_galshan=~/src/galshan e2e/run.sh   ... or taken from a local clone (the pinned commit must be in it)
+#   LANE=tasks ONLY=topic e2e/run.sh   one lane, and only the steps that match; without LANE all lanes run side by side
 set -eu
 cd "$(dirname "$0")/.."
-export PROJECT="${PROJECT:-tachles-e2e-$(date +%s)}" V2_SECRETS="$PWD/e2e/test.env"
+export PROJECT="${PROJECT:-tachles-e2e-$(date +%s)}" V2_SECRETS="$PWD/e2e/test.env" AUTO="${AUTO-1}"
+[ -s e2e/.tls/cert.pem ] || { mkdir -p e2e/.tls && openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=fakeclaude \
+  -addext subjectAltName=DNS:fakeclaude -keyout e2e/.tls/key.pem -out e2e/.tls/cert.pem 2>/dev/null && chmod 644 e2e/.tls/key.pem; }  # the fake Claude's test certificate
+if [ -z "${LANE:-}" ]; then
+  lanes="web bot tasks slow" logs=$(mktemp -d) pids="" bad=0
+  trap 'kill $pids 2>/dev/null; wait; exit 130' INT TERM
+  for l in $lanes; do LANE=$l PROJECT="$PROJECT-$l" e2e/run.sh > "$logs/$l" 2>&1 & pids="$pids $!"; done
+  for p in $pids; do wait "$p" || bad=1; done
+  for l in $lanes; do echo "== $l"; cat "$logs/$l"; done
+  rm -r "$logs"; [ $bad = 0 ] && echo "all lanes passed" || echo "FAILED: see above"
+  exit $bad
+fi
 dc() { docker compose -f compose.yaml -f e2e/compose.e2e.yaml -p "$PROJECT" "$@"; }
 clean() {
   [ -n "${KEEP:-}" ] && { echo "kept: $PROJECT"; return; }
@@ -17,12 +29,9 @@ clean() {
   docker images --format '{{.Repository}}' | grep "^$PROJECT-" | xargs -r docker rmi >/dev/null 2>&1 || true
 }
 trap clean EXIT
-trap 'exit 130' INT TERM  # Ctrl-C cleans up too
-[ -s e2e/.tls/cert.pem ] || { mkdir -p e2e/.tls && openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=fakeclaude \
-  -addext subjectAltName=DNS:fakeclaude -keyout e2e/.tls/key.pem -out e2e/.tls/cert.pem 2>/dev/null && chmod 644 e2e/.tls/key.pem; }  # the fake Claude's test certificate
+trap 'kill ${!:-} 2>/dev/null; exit 130' INT TERM  # Ctrl-C cleans up too
 docker run --rm -i -v "${PROJECT}_bot-data:/d" alpine:3 sh -c 'cat > /d/.e2e-ca.pem && chown -R 1000:1000 /d' < e2e/.tls/cert.pem  # the bot trusts it
-# The bot under an organization's settings, which replace the image's own: auto mode off (AUTO=1: the image's, auto mode on;
-# POLICY=<json>: other settings, e.g. '{"model": "claude-haiku-4-5"}', a model without auto mode)
+# The bot under its image's own settings: auto mode on (AUTO= : an organization's, which switch it off, or POLICY=<json>)
 put() { docker run --rm -i -v "${PROJECT}_bot-policy:/d" alpine:3 sh -c "cat > /d/$1"; }
 put CLAUDE.md < bot/CLAUDE.md
 off='{"disableAutoMode": "disable", "permissions": {"disableBypassPermissionsMode": "disable"}}'
@@ -41,4 +50,5 @@ for i in $(seq 30); do  # the fake Telegram listens
   curl -sf "$TG/ctl/sent?since=0" >/dev/null && break
   [ "$i" = 30 ] && { echo "the fake Telegram didn't start"; exit 1; }; sleep 1
 done
-TG="$TG" AI="http://$(dc port aiside 8000)" python3 -I e2e/scenarios.py
+TG="$TG" AI="http://$(dc port aiside 8000)" python3 -uI e2e/scenarios.py &
+wait $!

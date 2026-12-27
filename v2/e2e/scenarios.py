@@ -245,15 +245,10 @@ def web_browsing_on():
     assert sorted(g) == ["keys", "started"] and sorted(g["keys"]) == sorted(g["started"]) == ["ADMIN_TOKEN", "ASSISTANT"], f"keeper record: {sorted(g)}"
 
 
-def owner_buttons():
-    names = [b["text"] for b in buttons(menu())]
-    for want in ("Status", "Websites", "Add website", "Turn off"):
-        assert want in names, f"{want} missing in {names}"
-    assert "Sign in with cookies" not in names, f"a website's own action in the top menu: {names}"
-
-
 def add_website():
     m = menu()
+    names = [b["text"] for b in buttons(m)]
+    assert {"Status", "Websites", "Add website", "Turn off"} <= set(names) and "Sign in with cookies" not in names, names  # a website's own action isn't here
     tap(m, "^Add website$")
     assert "example.com is allowed" in fill("Add website", {"Which website": "example.com"})
     m = site_menu("example.com")
@@ -296,11 +291,6 @@ def unasked_cookies_deleted():
     deleted(ctl("document", name="cookies.txt", content=COOKIES))
 
 
-def read_allowed_site():
-    o = mcp("browse", {"url": "https://example.com/"})
-    assert o.get("status") == 200 and "Example Domain" in (o.get("title") or ""), o.get("error") or o.get("title")
-
-
 def sign_in_offered():
     """Read as a stranger, a site with a sign-in (e2e/catalog/galshan.yaml): offered in the assistant's chat, done in the keeper's."""
     tap(menu(), "^Add website$")
@@ -325,23 +315,28 @@ def sign_in_offered():
     tap(said(r"^Remove website \(example.net\): .*Sure\?"), "^Yes$")
     said("Remove website:\nexample.net isn't allowed any more")
 
-def ask_for_new_site(choice, expect_ok):
-    out = {}
-    t = threading.Thread(target=lambda: out.update(r=mcp("browse", {"url": "https://www.iana.org/"})))
-    t.start()
-    q = said("Your assistant wants to read iana.org", timeout=90)
+
+def ask_for_new_site(host, choice, expect_ok):
+    start_over()
+    r = later(mcp, "browse", {"url": f"https://{host}/"})
+    q = said(f"Your assistant wants to read {host.removeprefix('www.')}", timeout=90)
     assert q["token"] == AT and q["params"]["text"].startswith("🔒 Keeper: Web Browsing: "), "not asked in the assistant's chat"
     tap(q, choice)
-    t.join(200)
-    r = out.get("r", {})
+    r = r().get("r", {})
     assert r.get("status") == 200 if expect_ok else "didn't allow" in r.get("error", ""), r.get("error") or r.get("status")
 
 
-def denied_site_not_asked_again():
-    o = mcp("browse", {"url": "https://www.iana.org/"})
-    assert "didn't allow" in o.get("error", ""), o
+def new_site_asks():
+    ask_for_new_site("www.iana.org", "^Just once$", True)
+    ask_for_new_site("www.iana.org", "^Deny$", False)  # Just once was for once
+    start_over()
+    assert "didn't allow" in mcp("browse", {"url": "https://www.iana.org/"}).get("error", "")
+    ask_for_new_site("example.org", "^Allow this site$", True)
+    assert listed("example.org"), "Allow wasn't saved"
+    start_over()
+    assert mcp("browse", {"url": "https://example.org/"}).get("status") == 200
     time.sleep(2)
-    assert not [c for c in calls(start) if to_owner(c) and "iana.org" in c["params"].get("text", "")], "asked again"
+    assert not asked_about("iana.org") and not asked_about("example.org"), "asked again"
 
 
 def off_and_on_keeps_accounts():
@@ -606,8 +601,10 @@ def ai_result(pattern):
 
 
 def bot_answers():
+    send("let me in", token=AT, **{"from": 999})
     send("hello from the owner", token=AT)
     ai_said("e2e echo: hello from the owner")
+    assert not [c for c in calls(start) if str(c["params"].get("chat_id")) == "999" or "let me in" in c["params"].get("text", "")], "a stranger got through"
 
 
 def bot_browses():
@@ -624,14 +621,15 @@ def bot_works_unasked():
 
 
 def bot_asks_the_owner():
-    """Auto mode off: any other command asks, also one that starts with catalog, and also after the bot wrote itself looser
+    """A model without auto mode: any command asks, also one that starts with catalog, and also after the bot wrote itself looser
     settings; No and Yes do what they say, for this once."""
-    if os.environ.get("AUTO"):
-        return
     bot, loose = f"{P}-claude-bot-1", {"permissions": {"defaultMode": "acceptEdits", "allow": ["Bash(touch:*)"]}}
     docker("exec", bot, "sh", "-c", f"echo '{json.dumps(loose)}' > /home/bot/.claude/settings.json")
     docker("restart", bot)
     time.sleep(11)  # the keeper may hand a message to the old bot's last /next (10 s), and it is lost
+    send("/model claude-haiku-4-5", token=AT)
+    ai_said(".")
+    start_over()
     for command, label in (("touch /home/bot/work/no", "^No$"), ("catalog; touch /home/bot/work/yes", "^Yes$")):
         send(f"e2e: run {command}", token=AT)
         m = said("The bot asks")
@@ -640,17 +638,6 @@ def bot_asks_the_owner():
         ai_said("RESULT: ")
         start_over()
     assert docker("exec", bot, "ls", "/home/bot/work").split() == ["yes"], "No ran it, or Yes didn't"
-
-
-def bot_asks_after_a_model_switch():
-    """Auto mode on, then a model without it: the bot asks, it doesn't edit files on its own."""
-    if not os.environ.get("AUTO"):
-        return
-    send("/model claude-haiku-4-5", token=AT)
-    ai_said(".")
-    send("e2e: run touch /home/bot/work/switched", token=AT)
-    tap(said("The bot asks"), "^No$")
-    ai_said("RESULT: ")
 
 
 def bot_knows_its_rules():
@@ -746,6 +733,12 @@ def topic_of_a_task():
     send("/hide", token=AT, thread=t)
     wait(lambda c: c["method"] == "deleteForumTopic" and c["params"]["message_thread_id"] == t, "that topic gone too", since=start)
     in_topic(m, "main/chat is hidden")
+    start_over()
+    send("e2e: topic main/chat", token=AT)
+    t = wait(lambda c: c["method"] == "createForumTopic" and c["params"]["name"] == "main/chat", "a third topic", since=start)["message_id"]
+    send("/close", token=AT, thread=t)
+    wait(lambda c: c["method"] == "deleteForumTopic" and c["params"]["message_thread_id"] == t, "the third gone too", since=start)
+    in_topic(m, "main/chat is closed")
 
 
 def a_task_says_it_is_done():
@@ -768,6 +761,8 @@ def a_task_says_it_is_done():
     tap(said("main/fin says it is done: «now really»"), "^Done$")
     wait(lambda c: c["method"] == "deleteForumTopic" and c["params"]["message_thread_id"] == t, "the topic gone", since=start)
     said("main/fin is closed")
+    send("e2e: closed", token=AT)
+    ai_result("RESULT: .*main/fin")
 
 
 def a_failing_task_is_told():
@@ -844,62 +839,73 @@ def no_secrets_leaked():
     assert not bad, f"a secret shows in: {bad}"
 
 
+LANES = {  # each on its own fresh install, side by side (run.sh); within one, steps build on earlier ones
+    "web": [
+        ("a stranger gets no answer", stranger_ignored),
+        ("Web Browsing turned on: built, started, keeper keeps its keys only", web_browsing_on),
+        ("the service's own buttons in its menu; Add website, then Websites lists it", add_website),
+        ("Sign in sent as a file: deleted, account listed", cookies_as_file),
+        ("Add cookies pasted as text: deleted, added", cookies_pasted),
+        ("two accounts on one site: As another account; each works; refused off its site; remove one", two_accounts_one_site),
+        ("Sign in with a password on a real login form: it reads as you; a wrong password doesn't", password_sign_in),
+        ("cookies nobody asked for: deleted", unasked_cookies_deleted),
+        ("a site with a sign-in read as a stranger: Sign in offered in the AI chat, once; its steps and the file in the keeper's", sign_in_offered),
+        ("a new site asks the owner: Just once is for once, Deny isn't asked again, Allow is kept", new_site_asks),
+        ("Turn off and on: accounts kept", off_and_on_keeps_accounts),
+    ],
+    "bot": [
+        ("Web Browsing turned on: built, started, keeper keeps its keys only", web_browsing_on),
+        ("the service's own buttons in its menu; Add website, then Websites lists it", add_website),
+        ("Sign in sent as a file: deleted, account listed", cookies_as_file),
+        ("WhatsApp turned on and linked with a phone code", whatsapp_on_and_linked),
+        ("WhatsApp messages reach the assistant, all chats", whatsapp_messages_read),
+        ("Choose chats: the assistant reads only the ticked one", choose_chats),
+        ("a second WhatsApp (work): own keys, own chats, no crossing", second_whatsapp),
+        ("WhatsApp removed in the app: the owner is told, with Link; linked again, chats kept", unlinked_in_app),
+        ("two questions at once: one reaches the owner, the other is told busy; other calls don't wait", two_questions_at_once),
+        ("galshan restarts while asking: the cut call fails once, a late tap saves nothing", service_restarts_while_asking),
+        ("the keeper restarts: still paired, record kept, an unanswered question isn't a no", keeper_restarts),
+        ("old buttons after a keeper restart: a service's work, an old Allow saves nothing", old_buttons_after_restart),
+        ("junk questions from a service: wrong key, bad bodies, huge ones cut, a second refused", junk_from_a_service),
+        ("an oversized file: deleted, refused, nothing saved", oversized_file),
+        ("stray taps: a stranger's does nothing, a used list's second tap does nothing", stray_taps),
+        ("Claude turned on: the real bot built and started", claude_on),
+        ("the owner writes to the bot; it answers through the keeper; a stranger gets nothing", bot_answers),
+        ("the bot is boxed in: nothing but the keeper and, through it, the AI's API", bot_boxed_in),
+        ("the bot reads a website with the browse tool, through the keeper", bot_browses),
+        ("the bot reads WhatsApp: only the chosen chat", bot_reads_whatsapp_as_allowed),
+        ("the bot searches the web and lists the catalog without asking", bot_works_unasked),
+        ("the bot gets its own instructions", bot_knows_its_rules),
+        ("the bot has no WebFetch", bot_has_no_webfetch),
+        ("a model without auto mode: commands ask the owner, whatever settings the bot wrote itself; No and Yes work", bot_asks_the_owner),
+    ],
+    "tasks": [
+        ("Claude turned on: the real bot built and started", claude_on),
+        ("a task: its own session works, answers, and ends when idle", a_task_works),
+        ("a file from one session to another, only from the work folder; an ended task starts again", a_task_gets_a_file),
+        ("two sessions in a loop: stopped at the limit, the owner decides", two_sessions_dont_loop),
+        ("sessions and mail kept after a restart; nothing without a key", sessions_shown_and_kept),
+        ("a task's own topic: the owner talks to it there; a file; after a restart; closed there; opened again, /hide, /close", topic_of_a_task),
+        ("a task says it is done: the owner taps Not yet, then Done; it is in the closed list", a_task_says_it_is_done),
+    ],
+    "slow": [
+        ("Claude turned on: the real bot built and started", claude_on),
+        ("a task that fails: tried once more, then the main chat is told", a_failing_task_is_told),
+        ("more tasks than places: each gets its turn", more_tasks_than_places),
+    ],
+}
 STEPS = [
     ("pairing: wrong codes are told so and pair nobody; the right one pairs; the used one pairs nobody else", pairing),
-    ("a stranger gets no answer", stranger_ignored),
     ("the AI bot's token: checked, kept, deleted from the chat", ai_token),
-    ("Web Browsing turned on: built, started, keeper keeps its keys only", web_browsing_on),
-    ("galshan's own buttons in its menu", owner_buttons),
-    ("Add website, then Websites lists it", add_website),
-    ("Sign in sent as a file: deleted, account listed", cookies_as_file),
-    ("Add cookies pasted as text: deleted, added", cookies_pasted),
-    ("two accounts on one site: As another account; each works; refused off its site; remove one", two_accounts_one_site),
-    ("Sign in with a password on a real login form: it reads as you; a wrong password doesn't", password_sign_in),
-    ("cookies nobody asked for: deleted", unasked_cookies_deleted),
-    ("the AI reads an allowed site with no question", read_allowed_site),
-    ("a site with a sign-in read as a stranger: Sign in offered in the AI chat, once; its steps and the file in the keeper's", sign_in_offered),
-    ("a new site asks the owner: Just once -> read", lambda: ask_for_new_site("^Just once$", True)),
-    ("a new site asks the owner: Deny -> refused", lambda: ask_for_new_site("^Deny$", False)),
-    ("a denied site is refused without asking again", denied_site_not_asked_again),
-    ("Turn off and on: accounts kept", off_and_on_keeps_accounts),
-    ("WhatsApp turned on and linked with a phone code", whatsapp_on_and_linked),
-    ("WhatsApp messages reach the assistant, all chats", whatsapp_messages_read),
-    ("Choose chats: the assistant reads only the ticked one", choose_chats),
-    ("a second WhatsApp (work): own keys, own chats, no crossing", second_whatsapp),
-    ("WhatsApp removed in the app: the owner is told, with Link; linked again, chats kept", unlinked_in_app),
-    ("two questions at once: one reaches the owner, the other is told busy; other calls don't wait", two_questions_at_once),
-    ("galshan restarts while asking: the cut call fails once, a late tap saves nothing", service_restarts_while_asking),
-    ("the keeper restarts: still paired, record kept, an unanswered question isn't a no", keeper_restarts),
-    ("old buttons after a keeper restart: a service's work, an old Allow saves nothing", old_buttons_after_restart),
-    ("junk questions from a service: wrong key, bad bodies, huge ones cut, a second refused", junk_from_a_service),
-    ("an oversized file: deleted, refused, nothing saved", oversized_file),
-    ("stray taps: a stranger's does nothing, a used list's second tap does nothing", stray_taps),
-    ("Claude turned on: the real bot built and started", claude_on),
-    ("the owner writes to the bot; it answers through the keeper", bot_answers),
-    ("the bot is boxed in: nothing but the keeper and, through it, the AI's API", bot_boxed_in),
-    ("the bot reads a website with the browse tool, through the keeper", bot_browses),
-    ("the bot reads WhatsApp: only the chosen chat", bot_reads_whatsapp_as_allowed),
-    ("the bot searches the web and lists the catalog without asking", bot_works_unasked),
-    ("the bot gets its own instructions", bot_knows_its_rules),
-    ("auto mode off: other commands ask the owner, whatever settings the bot wrote itself; No and Yes work", bot_asks_the_owner),
-    ("auto mode on, then a model without it: the bot asks", bot_asks_after_a_model_switch),
-    ("the bot has no WebFetch", bot_has_no_webfetch),
-    ("a task: its own session works, answers, and ends when idle", a_task_works),
-    ("a task that fails: tried once more, then the main chat is told", a_failing_task_is_told),
-    ("a file from one session to another, only from the work folder; an ended task starts again", a_task_gets_a_file),
-    ("two sessions in a loop: stopped at the limit, the owner decides", two_sessions_dont_loop),
-    ("sessions and mail kept after a restart; nothing without a key", sessions_shown_and_kept),
-    ("more tasks than places: each gets its turn", more_tasks_than_places),
-    ("a task's own topic: the owner talks to it there; a file; after a restart; closed there; opened again, /hide", topic_of_a_task),
-    ("a task says it is done: the owner taps Not yet, then Done", a_task_says_it_is_done),
+    *LANES[os.environ["LANE"]],
     ("no secret in any log, record, transcript or chat message", no_secrets_leaked),
 ]
 
-BASE = (pairing, ai_token, web_browsing_on, claude_on)  # the others need these; the rest build on each other only a little
+BASE = (pairing, ai_token, web_browsing_on, claude_on)  # the others need these
 ONLY = os.environ.get("ONLY")  # a regex: just these steps (and BASE), while working on something; a full run has no ONLY
-STEPS = [s for s in STEPS if not ONLY or s[1] in BASE or re.search(ONLY, s[0])]
-if len(STEPS) == len(BASE):
+if ONLY and not any(re.search(ONLY, n) for n, _ in STEPS):
     sys.exit(f"no step matches ONLY={ONLY}")
+STEPS = [s for s in STEPS if not ONLY or s[1] in BASE or re.search(ONLY, s[0])]
 passed = 0
 for name, f in STEPS:
     start_over()

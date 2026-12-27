@@ -3,7 +3,7 @@ proxy, as it reaches the real one), scripted answers so the real bot (bridge.js 
   "e2e: read <url>"  -> a call to the browse tool, then "RESULT: <what it returned>"
   "e2e: chats"       -> a call to WhatsApp's list_chats, then "RESULT: ..."
   "e2e: run <command>", "e2e: search", "e2e: fetch" -> a call to Bash, WebSearch, WebFetch, then "RESULT: ..."
-  "e2e: open <type> <name> <text>" -> the mailbox's open; "e2e: who else" -> its who
+  "e2e: open <type> <name> <text>" -> the mailbox's open; "e2e: who else" -> its who; "e2e: closed" -> who's closed ones
   a [mailbox] line   -> read; then by what the message says: "job: <x>" is answered "did <x>", "file: <n>" fetches it,
                         "ping" is answered "ping" (for ever), "broken job" makes every later answer an error, else "RESULT: ..."
   "e2e: who"         -> whether the bot's own instructions (bot/CLAUDE.md) came along
@@ -58,6 +58,7 @@ def answer(req):
             ("mcp__mailbox__done", {"evidence": m[1]}) if (m := re.search(r"e2e: done (.+)", said)) else
             ("mcp__mailbox__topic", {"address": m[1]}) if (m := re.search(r"e2e: topic (\S+)", said)) else
             ("mcp__mailbox__who", {}) if "e2e: who else" in said else
+            ("mcp__mailbox__who", {"which": "closed"}) if "e2e: closed" in said else
             ("mcp__galshan__browse", {"url": m[1]}) if (m := re.search(r"e2e: read (\S+)", said)) else
             ("mcp__whatsapp__list_chats", {}) if "e2e: chats" in said else
             ("Bash", {"command": m[1], "description": "e2e"}) if (m := re.search(r"e2e: run (.+)", said)) else
