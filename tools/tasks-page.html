@@ -1,4 +1,5 @@
 <title>__TITLE__</title>
+<meta name="claude:search" content="A private task board: a dense table of open tasks with priority, status, age, last update, effort and what counts as done, plus the closed ones. Search, filter by priority, status or project, sort, open a task for its latest updates, and send a short instruction about it.">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
@@ -51,7 +52,7 @@ tr.area td { background: var(--bg); cursor: pointer; font-size: .9rem }
 #draft.on { display: flex } #draft textarea { flex: 1; min-height: 4em; font: inherit } .acts, .ask { display: flex; flex-wrap: wrap; gap: 4px; align-items: center } .acts { margin-top: 6px } .ask[hidden] { display: none } .acts :is(button, select, input) { height: 36px; min-width: 36px; font: inherit } .ask input { width: 18em; max-width: 55vw; padding: 0 6px } #msg { padding: 6px 0; color: var(--muted) }
 </style>
 <main>
-  <header><h1>Task board</h1><span class="updated">From TASKS.md · updated __UPDATED__</span></header>
+  <header><h1>Task board</h1><span class="updated">From __SRC__ · updated __UPDATED__</span></header>
   <div class="bar">
     <input id="q" type="search" placeholder="Search title, person, repo, PR…" aria-label="Search tasks">
     <button id="f-all" data-p="" aria-pressed="true">All</button>
@@ -121,7 +122,7 @@ function taskRow(t) {
       <td class="small">${t.size}</td><td class="small">${t.done}</td></tr>`;
     const det = open.has(t.id) ? `<tr class="detail" data-for="${t.id}"><td colspan="8">
       <div class="acts"><select data-a="set" aria-label="Priority">${["P0","P1","P2","P3"].map(p => `<option${p === t.pri ? " selected" : ""}>${p}</option>`).join("")}</select><button data-a="archive">Archive</button><button data-a="hide">Hide</button><button data-a="re">Re:</button>
-        <span class="ask" hidden><input placeholder="Reason (optional)" aria-label="Reason"><button data-a="go" aria-label="Send">✓</button><button data-a="no" aria-label="Cancel">✕</button></span></div>
+        <span class="ask" hidden><input placeholder="Reason (optional)" aria-label="Reason">${BOT ? `<a target="_blank" rel="noopener">Send in Telegram</a>` : `<button data-a="go" aria-label="Send">✓</button>`}<button data-a="no" aria-label="Cancel">✕</button></span></div>
       ${t.tldr ? `<h3>Summary</h3><div>${t.tldr}</div>` : ""}
       <h3>Latest updates</h3>${t.ups.length ? `<ul>${t.ups.map(u => `<li>${u}</li>`).join("")}</ul>` : "<div>None yet.</div>"}
       <h3>Since</h3><div>${t.since || "—"}</div></td></tr>` : "";
@@ -142,13 +143,17 @@ const dt = document.getElementById("dt"), dr = document.getElementById("draft");
 // An action asks for an optional reason, then goes to the home session as a "send to Claude" comment; if that fails, into the copyable prompt
 const CM = window.claude?.use?.("comments") ?? Promise.resolve(null), msg = document.getElementById("msg"), rows = document.getElementById("rows");
 const ask = (acts, cmd) => { acts.dataset.cmd = cmd; acts.querySelector(".ask").hidden = false;
-  const i = acts.querySelector("input"); i.placeholder = cmd.startsWith("re ") ? "Message about this task" : "Reason (optional)"; i.focus() };
-async function go(acts) { const r = acts.querySelector("input").value.trim(), text = acts.dataset.cmd + (r ? ": " + r : "");
+  const i = acts.querySelector("input"); i.placeholder = cmd.startsWith("re ") ? "Message about this task" : "Reason (optional)"; i.focus(); link(acts) };
+const BOT = "__BOT__";   // v2: ✓ is a link to the assistant's Telegram chat with the text ready to send (a script may not open other sites here)
+const words = acts => { const r = acts.querySelector("input").value.trim(); return acts.dataset.cmd + (r ? ": " + r : "") };
+const link = acts => { const a = acts.querySelector("a"); if (a) a.href = `https://t.me/${BOT}?text=${encodeURIComponent(words(acts))}` };
+async function go(acts) { const text = words(acts);
   try { const c = await CM; await c.sendToClaude({anchor: await c.anchorFor(acts), text}); msg.textContent = "✓ Sent: " + text }
-  catch (e) { dt.value += text + "\n"; dr.classList.add("on"); msg.textContent = `Not sent (${e?.code || "unavailable"}): added to the prompt below` } render() }
+  catch (e) { dt.value += text + "\n"; dr.classList.add("on"); msg.textContent = BOT ? "Copy it to the assistant's chat" : `Not sent (${e?.code || "unavailable"}): added to the prompt below` } render() }
 rows.onclick = e => { const b = e.target.closest("button[data-a]");
   if (b) return b.dataset.a === "go" ? go(b.closest(".acts")) : b.dataset.a === "no" ? render() : ask(b.closest(".acts"), `${b.dataset.a} ${b.closest("tr").dataset.for}`);
   if (!e.target.closest("a, select, input")) toggle(e.target.closest("tr.row")) };
+rows.oninput = e => e.target.matches(".ask input") && link(e.target.closest(".acts"));
 rows.onchange = e => e.target.matches("select[data-a]") && ask(e.target.closest(".acts"), `set ${e.target.closest("tr").dataset.for} ${e.target.value}`);
 document.getElementById("dc").onclick = () => { dt.select(); navigator.clipboard?.writeText(dt.value).catch(() => document.execCommand("copy")) };
 document.getElementById("dx").onclick = () => { dt.value = ""; dr.classList.remove("on") };
