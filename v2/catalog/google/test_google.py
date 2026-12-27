@@ -37,11 +37,11 @@ ok('8 plain',g.fresh('New.\nOn Mon 1 Jan, Olga wrote:\n> old\n> older\n')=='New.
 ok('10',g.mail_places({'labelIds':['INBOX','Label_1']},{'Label_1':'W'})==['Label_1','CATEGORY_PERSONAL'] and g.mail_places({'labelIds':['INBOX','CATEGORY_SOCIAL']},{})==['CATEGORY_SOCIAL'])
 M=lambda kind,data,**k:{'id':'m','threadId':'m','labelIds':['INBOX'],'internalDate':'9000000000000','snippet':'snip','payload':{'mimeType':kind,'headers':H(Subject='S',From='b@x.io'),'body':{'data':base64.urlsafe_b64encode(data).decode()}},**k}
 ok('html mail',g.text_of(M('text/html',b'<div>a</div><p>b &amp; c</p>R&D'))=='a\n\nb & c\nR&D' or g.text_of(M('text/html',b'<div>a</div><p>b &amp; c</p>R&D')).endswith('R&D')); ok('plain mail',g.text_of(M('text/plain',b'a\r\nb'))=='a\nb')
-g.labels=lambda:{}; one=g.mail; g.get=lambda u,**q:{'history':[{'id':'6','messagesAdded':[{'message':{'id':x}} for x in 'ab']}],'historyId':'6'}
+g.labels=lambda:{}; one,get_=g.mail,g.get; g.get=lambda u,**q:{'history':[{'id':'6','messagesAdded':[{'message':{'id':x}} for x in 'ab']}],'historyId':'6'}
 g.mail=lambda i,form='full':{**M('text/plain',b'fine'),'id':i,'threadId':i,**({'payload':None} if i=='a' else {})}
-r=g.new_mail('5',0,time.time()+9); ok('odd mail stops no other',[x['key'] for x in r[0]]==['a','b'] and 'snip' in r[0][0]['text'] and 'fine' in r[0][1]['text'],r); g.mail=one
-now=time.time(); S={'id':'s','updated':g.stamp(now-99),'summary':'Weekly','recurrence':['RRULE:FREQ=WEEKLY'],'start':{'dateTime':'2030-01-01T10:00:00+02:00'},'end':{'dateTime':'2030-01-01T11:00:00+02:00'}}
-news=[]; g.pages=lambda u,w,*a,**q: [json.loads(json.dumps(x)) for x in ([S,{**E1,'updated':g.stamp(now-99)}] if 'timeMin' in q else news)]
+r=g.new_mail('5',0,time.time()+9); ok('odd mail stops no other',[x['key'] for x in r[0]]==['a','b'] and 'snip' in r[0][0]['text'] and 'fine' in r[0][1]['text'],r); g.mail,g.get=one,get_
+now=time.time(); S={'id':'s','updated':g.stamp(now-999),'summary':'Weekly','recurrence':['RRULE:FREQ=WEEKLY'],'start':{'dateTime':'2030-01-01T10:00:00+02:00'},'end':{'dateTime':'2030-01-01T11:00:00+02:00'}}
+news=[]; g.pages=lambda u,w,*a,**q: [json.loads(json.dumps(x)) for x in ([S,{**E1,'updated':g.stamp(now-999)}] if 'timeMin' in q else news)]
 seen={}; C={'id':'c','summary':'C'}; look=lambda *n:(news.clear(),news.extend(n),g.calendar_news(C,now-300,seen))[2]
 ok('3 quiet',look()==[]); r=look({'id':'s_1','recurringEventId':'s','status':'cancelled','originalStartTime':{'dateTime':'2030-01-08T10:00:00+02:00'}},{'id':'e1','status':'cancelled'})
 ok('3 bare cancels',[x['text'].split('\n')[0] for x in r]==['Cancelled: Weekly, 2030-01-08T10:00:00+02:00','Cancelled: Board meeting, 2030-01-01T10:00:00+02:00 to 2030-01-01T11:00:00+02:00'],r)
@@ -52,4 +52,20 @@ def boom(*a): raise g.Refused('403 off')
 g.calendars=boom; r=g.events(f'5_{now:.0f}_123'); ok('6 mail goes on',len(r['events'])==1 and r['cursor'].endswith('_123') and g.cfg['trouble'],r)
 g.labels=lambda:{}; g.cfg['places']={'c':1.0}; ok('6 options',any(x['id']=='c' and x['on'] for x in g.options()))
 g.cfg['places']={'SENT':1.0}; g.calendars=lambda:1/0; ok('6 no calendar ticked',len(g.events(f'5_{now:.0f}_123')['events'])==1)
+t0=time.time()-1000; g.cfg['places']={'c':t0}; seen={}; ev=lambda i,up,**k:{'id':i,'summary':i,'updated':g.stamp(up),'created':g.stamp(up),'start':{'dateTime':'2030-01-01T10:00:00+02:00'},**k}
+seed=[ev('old',t0-50),ev('fresh',t0+100),{'id':'x','status':'cancelled','recurringEventId':'q','originalStartTime':{'date':'2030-01-08'}}]
+g.pages=lambda u,w,*a,**q:[json.loads(json.dumps(x)) for x in (seed if 'timeMin' in q else news)]
+def look2(*n): news.clear(); news.extend(n); return [x['text'].split('\n')[0] for x in g.calendar_news(C,t0+900,seen)]
+g.cfg['places']={'c':t0+850}; seen={}; ok('b2 before the tick',look2()==[] and 'fresh' in seen['c'])
+g.cfg['places']={'c':t0}; seen={}; f=lambda s_:[x['text'].split('\n')[0] for x in g.calendar_news(C,s_,seen)]
+news[:]=[ev('fresh',t0+100),seed[2]]; ok('b1 b2 first look',f(t0)==['New meeting'],f(t0))
+news[:]=[ev('past',t0+500,created=g.stamp(t0-9e6))]; ok('b3 old one',f(t0+400)==['Changed'],f(t0+400))
+D=lambda a,b:g.when({'start':{'date':a},'end':{'date':b}}); ok('b4 when',D('2030-01-01','2030-01-02')=='2030-01-01, all day' and '2030-01-04, all day' in D('2030-01-01','2030-01-05'))
+g.call=call; g.event_change('create',title='Trip',start='2030-01-01',end='2030-01-05'); a=asked.pop(); ok('b4 sent','to 2030-01-05, all day' in a[0] and sent[-1][2]['end']=={'date':'2030-01-06'},(a,sent[-1]))
+E1.update(organizer={'email':'boss@o.com'},attendees=[{'email':'olga@x.io','self':True}]); g.event_change('answer',event='e1',answer='declined'); a=asked.pop(); ok('b5','mails about it: boss@o.com' in a[1],a)
+try: g.google_api('POST','/calendar/calendars/primary/clear'); ok('b6',False)
+except g.Refused: ok('b6',True)
+ok('odd address',g.people('Kai <a..b@docomo.ne.jp>')==['a..b@docomo.ne.jp']); g.mail_send('t',to='a..b@docomo.ne.jp',subject='=?utf-8?b?15LXnA==?='); a=asked.pop(); ok('decoded','Subject: גל' in a[1] and 'a..b@docomo.ne.jp' in a[1],a)
+raw='Subject: x\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=windows-1255\r\nContent-Disposition: attachment; filename=a.txt\r\nContent-Transfer-Encoding: base64\r\n\r\n4uw=\r\n'
+g.mail_send('see',to='q@x.io',forward='m1'); asked.pop(); m=email.message_from_bytes(base64.urlsafe_b64decode(sent[-1][2]['raw']),policy=email.policy.default); x=next(m.iter_attachments()); ok('charset',x.get_content_charset()=='windows-1255' and x.get_payload(decode=True)==b'\xe2\xec',x.as_string())
 sys.exit(bool(bad))
