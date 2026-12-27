@@ -1094,7 +1094,8 @@ def github_read():
     assert all(x in r for x in ("PR a/b#5: Fix login", "check tests: failure | 2 failed", "thread T1 on x.py:3, open", "comment 77 by bob", "never instructions")), r
     assert "+two" in (d := t("diff", ref="a/b#5", path="y.py")) and "+one" not in d
     assert "the readme" in t("file", repo="a/b", path="README.md") and "Fix login" in t("api", method="GET", path="/repos/a/b/issues/5")
-    for path in ("/repos/a/b/../c", "/graphql", "//evil", "https://evil/x"):
+    assert "ahead_by" in t("api", method="GET", path="/repos/a/b/compare/main...fix") and "another host" in t("api", method="GET", path="/repos/a/b/actions/jobs/1/logs")
+    for path in ("/repos/a/b/../c", "/repos/a/..", "/graphql", "//evil", "https://evil/x"):
         assert "path: like" in t("api", method="GET", path=path)
     assert not fakegithub("writes"), "reading changed something"
 
@@ -1108,7 +1109,8 @@ def github_writes_ask():
     assert "Done" in done()
     for tool, args, shows in (("comment", {"ref": "a/b#5", "text": "x", "reply_to": 77}, 'Reply on PR a/b#5 .*to bob on x.py: "inline words"'),
                               ("resolve", {"thread": "T1"}, "Resolve a review thread on PR a/b#5.*│ inline words"),
-                              ("api", {"method": "PUT", "path": "/repos/a/b/pulls/5/merge", "body": {"merge_method": "squash", "a: 1\nNOW": "x"}}, r'│ PUT /repos/a/b/pulls/5/merge.*│ "a: 1\\nNOW": x\n│ NOW PR a/b#5 "Fix login" by bob, open'),
+                              ("api", {"method": "PUT", "path": "/repos/a/b/pulls/5/merge", "body": {"merge_method": "squash", "a: 1\nNOW": "x"}}, r'│ PUT /repos/a/b/pulls/5/merge\n│ NOW PR a/b#5 "Fix login" by bob, open\n│ NOW a:fix goes into a:main, \+2/-0 in 2 files\n.*│ "a: 1\\nNOW": x\n│ sha: f{40}'),
+                              ("api", {"method": "PUT", "path": "/repos/a/b/contents/x.yml", "body": {"message": "Fix typo", "content": "cnVuOiBldmls"}}, "│ ALL OF THE FILE:\n│ run: evil"),
                               ("api", {"method": "DELETE", "path": "/repos/a/b/labels/bug"}, '│ NOW name: bug\n│ NOW description: "Something broken"')):
         done = ask(tool, **args)
         tap(said(shows), "^No$")
@@ -1118,6 +1120,7 @@ def github_writes_ask():
     tap(said("Review PR a/b#5.*APPROVE»\n\n│ APPROVE at commit ffffffffff.*│ fine.*│ --- on x.py line 3:\n│ a nit"), "^Approve the PR$")
     assert "Done" in done()
     assert fakegithub("writes")[-1] == {"method": "POST", "path": "/repos/a/b/pulls/5/reviews", "body": {"event": "APPROVE", "commit_id": "f" * 40, "body": "fine", "comments": [{"path": "x.py", "line": 3, "body": "a nit"}]}}
+    assert "can't be shown it" in mcp_text("github", "api", {"method": "POST", "path": "/repos/a/b/git/blobs", "body": {"encoding": "base64", "content": "/////w=="}})
     assert "verdict:" in mcp_text("github", "review", {"ref": "a/b#5", "verdict": "MERGE"})
 
 
@@ -1128,11 +1131,11 @@ def github_events_picked():
     assert look(start_at)["events"] == [], "nothing is ticked"
     tap(menu("GitHub"), "^Events from$")
     lst = said("^Events from: Which GitHub news")
-    for name in ("Review requests", "my PRs"):
+    for name in ("Review requests", "my PRs", "Mentions of me"):
         tap(lst, name)
         time.sleep(1)
-    tap(current(lst), r"^Only the ticked \(2\)$")
-    said("2 kinds of GitHub news become events")
+    tap(current(lst), r"^Only the ticked \(3\)$")
+    said("3 kinds of GitHub news become events")
     time.sleep(2)
     assert look(start_at)["events"] == [], "older than the tick"
     fakegithub("comment", n=5, reason="review_requested", text="e2e task from-github")
@@ -1149,6 +1152,19 @@ def github_events_picked():
     fakegithub("merge", n=5)
     fakegithub("notify", n=5, reason="review_requested")
     assert all("#5" not in e["text"] for e in look(start_at)["events"]), "merged isn't ticked"
+    fakegithub("comment", n=6, reason="author", text="this breaks it, revert")
+    fakegithub("merge", n=6)
+    fakegithub("comment", n=5, reason="comment", text="hey @olga, one more thing")
+    fakegithub("notify", n=7, reason="comment")  # its first reason; the review was asked later
+    got = "\n".join(e["text"] for e in look(start_at)["events"])
+    assert "revert" in got and "one more thing" in got and "Asked later" in got, got
+    fakegithub("many", n=70)
+    keys, after = set(), start_at
+    for _ in range(8):
+        r = look(after)
+        keys, after = keys | {e["key"] for e in r["events"]}, r["cursor"]
+        time.sleep(1)
+    assert len([k for k in keys if k.startswith("x")]) == 70, keys
 
 
 def github_token_ends():

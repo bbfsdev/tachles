@@ -549,8 +549,8 @@ FEATURES = [
 
 def connect(token):
     token = str(token).strip()
-    if not token.startswith("xoxp-"):
-        raise Refused("That isn't a user token: it starts with xoxp-")
+    if not re.fullmatch(r"xoxp-[\w-]+", token, re.A):
+        raise Refused("That isn't a user token: it starts with xoxp-, all on one line")
     r, missing = check(token)
     global people_next
     with lock:

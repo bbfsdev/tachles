@@ -1,5 +1,6 @@
 """GitHub for tachles (catalog/README.md is the contract), over GitHub's API with the owner's classic token (notifications
 don't work with fine-grained ones). Reading is free; every change waits for the owner's tap. The token stays here."""
+import base64
 import datetime
 import hmac
 import http.client
@@ -23,6 +24,10 @@ MAX = 50000  # characters of one answer
 
 class Refused(Exception):
     """Said to the caller as it is."""
+
+
+class Gone(Refused):
+    """Not there, or not for this token."""
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -64,6 +69,9 @@ def call(method, path, body=None, token=None, accept="application/vnd.github+jso
         with web.open(req, timeout=20) as r:
             return r.read(20_000_000), r.headers
     except urllib.error.HTTPError as e:
+        if 300 <= e.code < 400:
+            to = e.headers.get("Location") or ""
+            raise Refused(f"It moved: ask for {to.removeprefix(API)}" if to.startswith(API + "/") else "GitHub keeps this (a log, an archive) on another host, which this service can't reach") from None
         try:
             why = json.loads(e.read(100_000))
             why = str(why.get("message")) + (f" {json.dumps(why['errors'], ensure_ascii=False)[:500]}" if why.get("errors") else "")
@@ -74,7 +82,7 @@ def call(method, path, body=None, token=None, accept="application/vnd.github+jso
                 max(time.time() + 60, float(e.headers.get("X-RateLimit-Reset") or 0) if e.headers.get("X-RateLimit-Remaining") == "0" else 0)
             raise Refused(f"GitHub asked to wait {busy - time.time():.0f} seconds") from None
         sso = " The organization wants the token authorized for its single sign-on: the owner does it in GitHub's token settings." if e.headers.get("X-GitHub-SSO") else ""
-        raise Refused(f"GitHub answered {e.code}: {why}{sso}{unsure if e.code >= 500 else ''}") from None
+        raise (Gone if e.code in (403, 404, 410, 451) else Refused)(f"GitHub answered {e.code}: {why}{sso}{unsure if e.code >= 500 else ''}") from None
     except (OSError, http.client.HTTPException) as e:
         raise Refused(f"No answer from GitHub ({type(e).__name__}).{unsure}") from None
 
@@ -83,12 +91,12 @@ def get(path, **query):
     return json.loads(call("GET", path + ("?" + urllib.parse.urlencode(query) if query else ""))[0])
 
 
-def pages(path, most=10, **query):
-    """Every item of a list, 100 a page."""
+def pages(path, most=10, per=100, **query):
+    """Every item of a list."""
     out = []
     for page in range(1, most + 1):
-        out += (got := get(path, per_page=100, page=page, **query))
-        if len(got) < 100:
+        out += (got := get(path, per_page=per, page=page, **query))
+        if len(got) < per:
             break
     return out
 
@@ -273,22 +281,37 @@ def resolve(thread, undo=False):
 
 def github_api(method, path, body=None, start=0):
     method = str(method).upper()
-    if method not in ("GET", "POST", "PUT", "PATCH", "DELETE") or not re.fullmatch(r"/[\w./@+=:~,?&%*-]*", str(path), re.A) or re.search(r"\.\.|//|%2e|%2f|^/graphql", path, re.I):
+    if method not in ("GET", "POST", "PUT", "PATCH", "DELETE") or not re.fullmatch(r"/[\w./@+=:~,?&%*-]*", str(path), re.A) or re.search(r"(^|/)\.\.?(/|\?|$)|//|%2e|%2f|^/graphql", path, re.I):
         raise Refused("method: GET, POST, PUT, PATCH or DELETE; path: like /repos/owner/repo/issues, spaces and signs %-encoded")
     if body is not None and not isinstance(body, (dict, list)):
         raise Refused("body: an object")
     if method != "GET":
-        bare, out = path.partition("?")[0], [f"{method} {path}"]
+        bare = path.partition("?")[0]
+        n = re.match(r"/repos/([\w.-]+/[\w.-]+)/(?:issues|pulls)/(\d+)(/merge$)?", bare)
+        merge = None
+        if n and n[3] and method == "PUT":  # what is merged is what the owner was shown
+            merge = get(f"/repos/{n[1]}/pulls/{n[2]}")
+            body = {**(body or {}), "sha": merge["head"]["sha"]}
+        out = [f"{method} {path}"]
         out += [f"{said(k)}: {said(v)}" for k, v in body.items()] if isinstance(body, dict) else [] if body is None else [json.dumps(body, ensure_ascii=False)]
+        if isinstance(body, dict) and "content" in body and (method == "PUT" and "/contents/" in bare or body.get("encoding") == "base64"):
+            try:
+                out = [x for x in out if not x.startswith("content: ")] + ["ALL OF THE FILE:", base64.b64decode(body["content"], validate=False).decode()]
+            except (ValueError, TypeError):
+                raise Refused("The file isn't text in base64, so the owner can't be shown it. Not done.") from None
         try:  # what it touches, as it is now
-            if m := re.match(r"/repos/([\w.-]+/[\w.-]+)/(?:issues|pulls)/(\d+)(?:/|$)", bare):
-                out.append("NOW " + about(m[1], m[2]))
-            if method != "POST":
+            if n:
+                out.insert(1, "NOW " + about(n[1], n[2]))
+            if merge:
+                out.insert(2, f"NOW {merge['head']['label']} goes into {merge['base']['label']}, +{merge['additions']}/-{merge['deletions']} in {merge['changed_files']} files")
+            elif method != "POST":
                 now = get(bare)
                 known = {k: now[k] for k in ("title", "name", "full_name", "body", "state", "message", "description", "path", "ref", "tag_name") if now.get(k)} if isinstance(now, dict) else {}
-                out += [f"NOW {k}: {said(v)}"[:5000] for k, v in known.items()] or ["NOW: something there, not shown here"]
+                out[1:1] = [f"NOW {k}: {said(v)}"[:5000] for k, v in known.items()] or ["NOW: something there, not shown here"]
+        except Gone:
+            out.insert(1, "NOW: there is nothing at this address to show" if method == "PUT" else "NOW: what it touches couldn't be read, so you can't check it here")
         except (Refused, ValueError, KeyError):
-            out.append("NOW: what it touches couldn't be read, so you can't check it here")
+            out.insert(1, "NOW: what it touches couldn't be read, so you can't check it here")
         approve(f"{method} {bare}", "\n".join(out), "Do it")
     raw, _ = call(method, path, body)
     return NOTE + cut(raw.decode(errors="replace") or "Done (no answer to show)", start)
@@ -364,36 +387,53 @@ def event(n, since):
     m = re.search(r"/(?:issues|pulls)/(\d+)$", subject.get("url") or "")
     if not m:
         return {kind}, {**e, "link": e["link"] + "/actions" * (kind == "ci"), "to_me": kind in ("mention", "assign")}
-    num = m[1]
-    i = get(f"/repos/{repo}/issues/{num}")
-    pr, mine = i.get("pull_request"), login(i["user"]) == me
+    num, since = m[1], min(since, stamp(e["time"] - 600))  # a comment is a moment older than its notification
+    try:
+        i = get(f"/repos/{repo}/issues/{num}")
+    except Gone:  # deleted, or no longer the owner's to see: what the notification says, or it would stop all that come after
+        return {kind}, {**e, "to_me": kind in ("review", "mention", "assign")}
+    pr, mine, live = i.get("pull_request"), login(i["user"]) == me, i["state"] == "open"
     new = [(c["created_at"], login(c["user"]), "commented", c["body"]) for c in pages(f"/repos/{repo}/issues/{num}/comments", 2, since=since)]
+    asked = False
     if pr:
         new += [(c["created_at"], login(c["user"]), f"on {c['path']}", c["body"]) for c in pages(f"/repos/{repo}/pulls/{num}/comments", 2, since=since)]
         new += [(v["submitted_at"], login(v["user"]), f"review: {v['state']}", v["body"]) for v in pages(f"/repos/{repo}/pulls/{num}/reviews") if (v.get("submitted_at") or "") >= since]
+        asked = live and me in map(login, get(f"/repos/{repo}/pulls/{num}")["requested_reviewers"])
     new = sorted(x for x in new if x[1] != me and (x[3] or x[2].startswith("review")))
-    done = i["state"] == "closed" and (i.get("closed_at") or "") >= since
+    done = not live and (i.get("closed_at") or "") >= since
     state = "merged" if (pr or {}).get("merged_at") else i["state"]
-    kinds = {"closed"} if done else {"mine" if mine else kind}
-    if not done and i["state"] == "closed" and not new:
-        kinds = {"closed"}  # e.g. a late word on something long finished
+    kinds = {"mine" if mine else kind} if live or new else set()  # all that fit: the reason alone hides the later ones
+    if not live:
+        kinds -= {"review", "assign"}  # nothing left to do there
+    kinds |= {"closed"} if done or not live and not new else set()
+    kinds |= {"review"} if asked else set()
+    kinds |= {"assign"} if live and me in map(login, i["assignees"]) else set()
+    kinds |= {"mention"} if any(re.search(rf"@{re.escape(me)}(?![\w-])", body or "", re.I) for *_, body in new) else set()
     text = [f"{'PR' if pr else 'Issue'} #{num} {i['title']} ({state}, by {login(i['user'])}); you hear of it because: {n['reason']}"]
-    text += [f"{who} {what}" + f": {body[:600]}" * bool(body) for _, who, what, body in new[-8:]] or ([] if done else ["No new comment: new commits, a request or a change of state."])
+    text += [f"{who} {what}" + f": {body[:600]}" * bool(body) for _, who, what, body in new[-8:]] or ([] if not live else ["No new comment: new commits, a request or a change of state."])
     return kinds, {**e, "who": new[-1][1] if new else login(i["user"]), "link": i["html_url"], "text": "\n".join(text),
                    "to_me": kinds & {"review", "mention", "assign", "mine"} != set()}
+
+
+looked = {}  # (notification, when it changed) -> what event() said: many of one second are gone through once, not again each time
 
 
 def events(after):
     now, picked = time.time(), cfg.get("places", {})  # kind -> since when it is ticked
     if not after or not picked:
         return {"cursor": stamp(min(picked.values(), default=now)), "events": []}
-    ns = sorted(pages("/notifications", all="true", since=after), key=lambda n: n["updated_at"])
-    out, upto = [], stamp(now - 600)  # a late one is still seen; the keeper drops the keys it has
-    for i, n in enumerate(ns):
-        if i >= 20 or time.time() > now + 18:  # the keeper waits 30 s; the rest next time
-            upto = n["updated_at"]
-            break
-        kinds, e = event(n, after)
+    ns = sorted(pages("/notifications", per=50, all="true", since=after), key=lambda n: n["updated_at"])
+    for key in set(looked) - {(n["id"], n["updated_at"]) for n in ns if unix(n["updated_at"]) < now - 3}:  # one of this second can still change
+        looked.pop(key, None)
+    out, upto, fresh = [], stamp(now - 600), 0  # a late one is still seen; the keeper drops the keys it has
+    for n in ns:
+        key = n["id"], n["updated_at"]
+        if key not in looked:
+            if fresh >= 20 or time.time() > now + 18:  # the keeper waits 30 s; the rest next time
+                upto = min(upto, stamp(unix(n["updated_at"]) - 1))
+                break
+            looked[key], fresh = event(n, after), fresh + 1
+        kinds, e = looked[key]
         if any(k in picked and e["time"] > picked[k] for k in kinds):
             out.append(e)
     save(looked=now)
@@ -424,6 +464,8 @@ def connect(token):
     token = str(token).strip()
     if token.startswith("github_pat_"):
         raise Refused("That is a fine-grained token: GitHub gives notifications to classic ones only (ghp_...)")
+    if not re.fullmatch(r"[\w-]+", token, re.A):
+        raise Refused("That isn't a token: only its letters and digits, on one line")
     me, lacks = check(token)
     save(token=token, me=me, **({} if me == cfg.get("me") else {"places": {}}))
     return {"next": {"text": f"GitHub is connected as {me}.{lacks} Next: Events from, to pick what comes by itself."}}
@@ -454,6 +496,7 @@ def pick(places):
 def disconnect():
     with lock:
         cfg.clear()
+        looked.clear()
         save()
     return {"next": {"text": "GitHub is disconnected; the token is deleted here. To end it at GitHub too, delete it in github.com/settings/tokens."}}
 
