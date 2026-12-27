@@ -714,6 +714,8 @@ def topic_of_a_task():
         if "did wait" in all_mail():
             break
         time.sleep(1)
+    else:
+        raise AssertionError("the task didn't do its job")
     send("e2e: topic main/chat", token=AT)
     t = wait(lambda c: c["method"] == "createForumTopic" and c["params"]["name"] == "main/chat", "topic", since=start)["message_id"]
     in_topic(t, "e2e echo: .*where this stands")
