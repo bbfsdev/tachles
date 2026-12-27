@@ -210,6 +210,8 @@ check("... padding can't push words out of sight, indents stay, a typed sign isn
 t0 = time.time(); K["whole"](" " * 49999 + "x", "a", ""); K["whole"]("a" + " " * 200000 + "x", "a", ""); check("... and a text of spaces doesn't hold the keeper", time.time() - t0 < 2)
 def titled(**b): sent.clear(); t = threading.Thread(target=lambda: ask("ADM", {"title": "a\u202eb", "options": ["Se\u200bnd"], **b})); t.start(); says("Fake:"); e = [x for x in sent if x[0] == "say"][-1]; tap_choice(0); t.join(10); return e[1], e[2]["inline_keyboard"][0][0]["text"]
 check("hidden characters in the title and the buttons too; an empty text is shown as empty", titled(text="") == ("Fake: «a⟨U+202E⟩b»\n\n│ \n", "Se⟨U+200B⟩nd"))
+sent.clear(); same = "Allow example.com for reading this page and "; t = threading.Thread(target=lambda: ask("ADM", {"title": "Which?", "text": "x", "options": [same + "nothing", same + "delete all"]})); t.start(); says("Fake: «Which?»"); e = [x for x in sent if x[0] == "say"][-1]; tap_choice(1); t.join(10)
+check("long options: all of them in the question, by number", e[1] == f"Fake: «Which?»\n1. «{same}nothing»\n2. «{same}delete all»\n\n│ x\n" and [r[0]["text"] for r in e[2]["inline_keyboard"]] == ["1. " + same[:36] + "…", "2. " + same[:36] + "…"])
 # a long one while the assistant's chat is down; a question that took too long to send
 asked_ = lambda: next(c for c in full if c[0] == "sendDocument" and c[1] == "k") and next(c for c in full if c[0] == "sendMessage" and c[1] == "k")
 sent.clear(); full.clear(); K["TOKEN"] = "down"; t = threading.Thread(target=lambda: ask("ADM", {"title": "Send?", "text": "y" * 5000, "options": ["Send"]})); t.start(); says("Fake: «Send?»"); tap_choice(0); t.join(10); K["TOKEN"] = ""

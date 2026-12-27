@@ -577,7 +577,7 @@ def ask_recipe(i, r, address):
     if not r["text"]:
         text = f"Remove the recipe {r['name']}? It won't run any more; its versions stay."
     else:
-        text = f"{'Change the' if r['old'] else 'A new'} recipe, {r['name']}: {quoted(r['description'])}\nRuns: {r['when'] or 'when you ask'}\n\n"
+        text = f"{'Change the' if r['old'] else 'A new'} recipe, {r['name']}: {quoted(seen(flat(r['description'], None)))}\nRuns: {r['when'] or 'when you ask'}\n\n"
         words, file = whole(r["text"], f"{r['name']}.md", text)
         text += words
     post(text, [button(yes, f"r:1:{i}"), button("No", f"r:0:{i}")], ai=True, file=file, **(thread(address) or thread("main")))
@@ -975,14 +975,17 @@ class Base(BaseHTTPRequestHandler):
         try:
             req = json.loads(body)
             text = f'{text}: {quoted(seen(flat(req["title"], None)))}'
+            if not (options := [seen(flat(o, None)) for o in list(req["options"])[:6]]):
+                raise ValueError
+            if any(len(o) > 40 for o in options):  # more than a button shows: all of each in the question, by number
+                text += "".join(f"\n{i}. {quoted(o)}" for i, o in enumerate(options, 1))
+                options = [f"{i}. {o if len(o) < 37 else o[:36] + '…'}" for i, o in enumerate(options, 1)]
             wait = min(wait, max(1, int(wait if req.get("wait") is None else req["wait"])))
             if req.get("text") is not None:  # what will be done, exactly
                 if not isinstance(req["text"], str) or len(req["text"]) > TEXT_MAX:
                     raise ValueError
                 words, file = whole(req["text"], "text.txt", text + "\n\n")
                 text += "\n\n" + words
-            if not (options := [seen(flat(o, None)) for o in list(req["options"])[:6]]):
-                raise ValueError
         except Exception:
             pool.release()
             return self.reply(400) or False  # not None: only no answer quiets a service
@@ -1168,7 +1171,7 @@ class Svc(Base):
             title = bot_catalog()[name]["title"]
         except Exception:  # the installer is down: still asks
             title = name
-        body = self.rfile.read(min(n, 1_000_000)).decode(errors="replace")
+        body = self.rfile.read(min(n, 20000 if self.path == "/offer" else 1_000_000)).decode(errors="replace")
         if self.path == "/offer":
             return self.offer(name, title, body)
         if self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began) is None:
@@ -1191,7 +1194,7 @@ class Svc(Base):
                 with open(OFFERS + ".tmp", "w") as f:
                     json.dump(dict(kept[-100:]), f)
                 os.replace(OFFERS + ".tmp", OFFERS)
-            post(f'{title}: {quoted(req["title"])}', [b], ai=True)
+            post(f'{title}: {quoted(seen(flat(req["title"], None)))}', [b], ai=True)
         except Exception as e:
             svc_quiet.pop(("/offer", name), None)  # nothing was offered
             print(f"{name} offer: {e}")
