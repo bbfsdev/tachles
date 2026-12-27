@@ -141,7 +141,7 @@ def whole(text, name, head):
     lines = re.sub(r" +$|(?<=\S) {8,}| {40,}", lambda m: "␣" * len(m[0]), lines, flags=re.M)
     words = "".join(f"│ {line}\n" for line in lines.split("\n"))
     if len((head + words).encode("utf-16-le")) > 2 * 3500:  # Telegram's messages end at 4096 units
-        return f"All of its text is in the file above ({len(text)} characters).", {"name": name, "data": words.encode("utf-8-sig")}  # sig: phones then read Hebrew right
+        return f"All of its text is in the file above ({len(text)} characters).", {"name": name, "data": words.encode("utf-8-sig")}  # sig: phones then read any language right
     return words, None
 
 
