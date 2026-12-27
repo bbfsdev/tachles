@@ -12,7 +12,7 @@ from mail import TEXT, TOOLS, Mailbox, Refused, tool
 
 DIR = os.environ.get("RECIPES", "/recipes")
 BUILT_IN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recipes")
-FIRST = {"morning-summary": "daily 07:00"}  # when the built-in ones run, until the owner says otherwise
+FIRST = {"morning-summary": "daily 07:15"}  # when the built-in ones run, until the owner says otherwise
 RUNS = 60  # recipes that timers start in a day, and reminders in a day: then the owner is asked whether it goes on
 ZONE, ZONES = "Asia/Jerusalem", "/usr/share/zoneinfo"  # until the owner sets another
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")

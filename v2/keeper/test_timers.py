@@ -48,7 +48,7 @@ told = []
 M.on_remind, M.on_recipe = keeper_said, lambda i, r, a: asked.append((i, r, a))
 skill = lambda n: open(f"{DIR}/{n}/SKILL.md").read()
 M.owner_spoke()
-check("the morning summary is there from the start, daily", M.timers("main")["timers"][0]["next"] == "Mon 2026-12-28 07:00" and M.recipes("main")[0]["when"] == "daily 07:00" and skill("morning-summary").startswith('---\nname: morning-summary\ndescription: "A short'))
+check("the morning summary is there from the start, daily", M.timers("main")["timers"][0]["next"] == "Mon 2026-12-28 07:15" and M.recipes("main")[0]["when"] == "daily 07:15" and skill("morning-summary").startswith('---\nname: morning-summary\ndescription: "A short'))
 check("... and what the AI reads can be read by it, not changed", os.stat(f"{DIR}/morning-summary").st_mode & 0o777 == 0o755 and os.stat(f"{DIR}/morning-summary/SKILL.md").st_mode & 0o777 == 0o644)
 
 M.open("main", "task", "one", "One", "x")
@@ -87,7 +87,7 @@ check("no flood: ten changes, then the owner has to say something", "since the o
 
 clock[0] = at("2026-12-30 10:00"); M.due()
 said = M.said("main")
-check("missed days: the recipe runs once, and is told it's late", said.startswith("[timer] The recipe morning-summary (a skill) was due Mon 2026-12-28 07:00") and M.said("main") == "" and M.recipes("main") and local(M.row("SELECT next FROM timers WHERE name = 'morning-summary'")["next"]) == "Thu 2026-12-31 07:00")
+check("missed days: the recipe runs once, and is told it's late", said.startswith("[timer] The recipe morning-summary (a skill) was due Mon 2026-12-28 07:15") and M.said("main") == "" and M.recipes("main") and local(M.row("SELECT next FROM timers WHERE name = 'morning-summary'")["next"]) == "Thu 2026-12-31 07:15")
 M.started("main"); again = M.said("main"); M.started("main")
 check("the assistant died in a recipe: once more, not for ever", again == said and M.said("main") == "" and "Cut off twice" in reminded.pop())
 M.timer("main", "weekly", "every 30m"); n = 0

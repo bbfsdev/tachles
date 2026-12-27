@@ -799,7 +799,7 @@ def events_from_two_sources():
     said("New messages of 1 chat become events")
     time.sleep(8)  # both sources were asked where to start
     assert wrote("111@c.us", "Alice", "e2e task fix-login") and wrote("333@c.us", "Bob", "e2e task from-bob")
-    m = said("A new task, main/fix-login \\(P1\\), from whatsapp Alice: «Do fix-login»")
+    m = said("A new task, main/fix-login \\(P1\\), from whatsapp: «Do fix-login \\(Alice\\)»")
     assert m["token"] == AT and not m["params"].get("disable_notification")
     mail = lambda **a: http(f"http://{docker('port', f'{P}-fakemail-fakemail-1', '8000').split()[0]}/ctl/mail", a)
     mail(who="Ops", text="e2e update main/fix-login")
@@ -824,7 +824,7 @@ def recipes_and_reminders():
     """A recipe: saved by the owner's tap only, then every session has it as a skill it can't change; its timer runs it. A
     reminder comes from the keeper, and the assistant knows of it. All of it outlives a restart."""
     tool("timers")
-    ai_result("RESULT: .*morning-summary.*daily 07:00")
+    ai_result("RESULT: .*morning-summary.*daily 07:15")
     tool("recipe", name="tidy", description="Tidies", text="Say mark-one.")
     m = said("A new recipe, tidy: «Tidies».*│ Say mark-one")
     assert not in_bot("ls", "/etc/claude-code/.claude/skills/tidy"), "saved before the tap"

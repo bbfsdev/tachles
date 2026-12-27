@@ -26,7 +26,7 @@ function start(s) {
   for (;;) {
     try {
       const told = failed.splice(0);
-      const r = await fetch(`${keeper}/wake?running=${[...running.keys()]}&failed=${told}`, { headers: { Authorization: `Bearer ${key}` } })
+      const r = await fetch(`${keeper}/wake?running=${[...running.keys()]}&failed=${told}&sorter=1`, { headers: { Authorization: `Bearer ${key}` } })
         .catch(e => { failed.push(...told); throw e; });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const wanted = await r.json();

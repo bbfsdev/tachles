@@ -1010,6 +1010,7 @@ class Api(Base):
         path, _, args = self.path.partition("?")
         if path == "/wake":
             q = dict(urllib.parse.parse_qsl(args))
+            MAIL.can_sort = "sorter" in q
             return self.wake(q.get("running", "").split(","), q.get("failed", "").split(","))
         if path.startswith("/file/"):
             return self.file()

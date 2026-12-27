@@ -396,7 +396,7 @@ class Mailbox:
         with self.together():
             mine, parent = self.at(me), parent or me
             address = name if type == "project" else f"{parent}/{name}"  # as in v1: two projects may each have a task of the same name
-            if type not in ("project", "task") or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", str(name)) or name in ("owner", "keeper", "open", "closed", *STATUSES):  # who's filters too
+            if type not in ("project", "task") or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", str(name)) or name in ("owner", "keeper", "sorter", "open", "closed", *STATUSES):  # who's filters too
                 raise Refused("type: project or task; name: small letters, digits and -, up to 64")
             if mine["type"] == "task" or mine["type"] == "project" and (type, parent) != ("task", me):
                 raise Refused("a project may open tasks of its own; a task opens none: ask main")
