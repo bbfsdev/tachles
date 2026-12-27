@@ -1,6 +1,7 @@
 // Bridge: one session (the main chat, a project or a task): the AI over ACP (JSON-RPC on stdio), its messages through the
 // keeper. No keys here but the session's own. Started by start.js.
 const { spawn } = require('child_process');
+const { createHash } = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -23,7 +24,8 @@ process.on('message', () => { full = true; });  // start.js: others wait for thi
 const mailbox = { type: 'http', name: 'mailbox', url: `${keeper}/mcp/mailbox`, headers: [{ name: 'Authorization', value: auth.Authorization }] };
 // What a project or a task is told; what they all share is in the image (CLAUDE.md)
 const about = `You are not the main chat: you are the session of the ${type} ${address}, under ${parent}. Work on what your messages ask, and answer them with the mailbox's send tool (with re), usually to ${parent}. The owner sees what you write here only if they opened a topic for you in Telegram. There a line without [mailbox] or [keeper] in front is the owner speaking to you: just answer it. After a [mailbox] line, end with one short line for them: what came, what you did.` + (type === 'project' ? ' You keep the overview of this project (what blocks what, what is next, what waits on the owner) and send work to its tasks; you do no task work yourself.' : '');
-const params = mcpServers => ({ cwd, mcpServers: [...mcpServers, mailbox], _meta: ai._meta, ...(main ? {} : { systemPrompt: { mode: 'append', content: [{ type: 'text', text: about }] } }) });
+// X-Recipes: an open conversation is loaded again only when something here changed
+const params = mcpServers => ({ cwd, mcpServers: [...mcpServers, { ...mailbox, headers: [...mailbox.headers, { name: 'X-Recipes', value: createHash('sha256').update(recipes()).digest('hex') }] }], _meta: ai._meta, ...(main ? {} : { systemPrompt: { mode: 'append', content: [{ type: 'text', text: about }] } }) });
 // The services the owner turned on that have tools (catalog "mcp"), reached through the keeper, which adds the token
 const services = () => fetch(`${keeper}/catalog`).then(r => r.json()).catch(() => null).then(c => c && Object.entries(c)
   .filter(([, e]) => e.on && e.mcp).map(([name]) => ({ type: 'http', name, url: `${keeper}/mcp/${name}`, headers: [] })));
@@ -124,11 +126,7 @@ async function session(caps, mcpServers) {
     const now = await services(), found = recipes();  // null: the keeper didn't answer, keep the tools
     if (!now || JSON.stringify(now) === JSON.stringify(tools) && found === known) return;
     const late = new Promise((_, fail) => setTimeout(() => fail(new Error('no answer in 2 minutes')), 120e3).unref());
-    const load = async () => {
-      await call('session/close', { sessionId }).catch(e => console.log(`close: ${e.message}`));  // still open, it may be kept as it was
-      await call('session/load', { sessionId, ...params(now) });
-    };
-    try { await Promise.race([load(), late]); await auto(); tools = now; known = found; }
+    try { await Promise.race([call('session/load', { sessionId, ...params(now) }), late]); await auto(); tools = now; known = found; }
     catch (e) { console.log(`reload: ${e.message}`); if (exitOnFail) process.exit(0); restart = true; }  // a fresh start loads them; never with a message in hand
   };
   for (;;) {
