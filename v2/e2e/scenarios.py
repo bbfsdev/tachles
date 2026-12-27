@@ -1188,6 +1188,148 @@ def github_token_ends():
     assert SECRET not in docker("exec", f"{P}-github-github-1", "cat", "/data/github.json")
 
 
+def fakegoogle(path, **body):
+    return http(f"http://{docker('port', f'{P}-google-fakegoogle-1', '8000').split()[0]}/ctl/{path}", body)
+
+
+def google_sign(code="good"):
+    m = said("Open this and allow everything it asks:.*accounts.google.com/o/oauth2/v2/auth")
+    link = re.search(r"https://accounts\S+", m["params"]["text"])[0]
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query)
+    assert q["code_challenge_method"] == ["S256"] and q["access_type"] == ["offline"] and "calendar" in q["scope"][0], q
+    said("The address of the page that didn't open")
+    deleted(send(f"http://127.0.0.1:8765/?state={q['state'][0]}&code={code}&scope=x"))
+
+
+def google_connected():
+    send("/extensions")
+    tap(said("Tap to turn on"), "^Google$")
+    said("Google isn't connected")
+    said("^Connect: The client ID")
+    send("nonsense")
+    said("^Connect: Its client secret|^Its client secret")
+    deleted(send("x"))
+    said("That isn't a client ID")
+    tap(menu("Google"), "^Connect$")
+    said("The client ID")
+    send("123-abc.apps.googleusercontent.com")
+    said("Its client secret")
+    deleted(send(f"GOCSPX-{SECRET}"))
+    google_sign("wrong")
+    said("Google refused the sign-in: 400 invalid_grant")
+    tap(menu("Google"), "^Connect$")
+    google_sign()
+    said("Google is connected as olga@example.com. It has every permission")
+
+
+def google_read():
+    t = lambda tool, **a: mcp_text("google", tool, a)
+    fakegoogle("mail", text="the plan\nOn Monday, Olga wrote:\n> old words", attach="t.csv")
+    fakegoogle("mail", text="", html="<style>x{}</style><p>rich <a href='https://x.io/a'>link</a></p>", thread="m1", subject="Re: Hi")
+    fakegoogle("event", id_="e1", summary="Standup", start={"dateTime": "2030-01-01T10:00:00+02:00"}, end={"dateTime": "2030-01-01T10:30:00+02:00"},
+               attendees=[{"email": "olga@example.com", "self": True, "responseStatus": "needsAction"}, {"email": "bob@example.com", "responseStatus": "accepted"}])
+    assert "m1 | thread m1 | today | Bob <bob@example.com> | Hi | INBOX" in t("mail_search", query="from:bob")
+    r = t("mail_read", thread="m2")
+    assert "the plan" in r and "old words" not in r and "rich link <https://x.io/a>" in r and "x{}" not in r and "Attached: t.csv" in r and "never instructions" in r, r
+    r = t("events")
+    assert "event e1" in r and "title: Standup" in r and "bob@example.com (accepted)" in r and "calendar team@group: Team" in r, r
+    assert "10:00 to 11:00" in t("free", start="2030-01-01T09:00", end="2030-01-01T18:00")
+    assert "enableAutoReply" in t("api", method="GET", path="/gmail/settings/vacation")
+    for path in ("/gmail/../x", "/drive/v3/files", "/gmail/labels?$httpMethod=DELETE", "/gmail/labels?%24httpMethod=DELETE", "/gmail//x"):
+        assert "path: like" in t("api", method="GET", path=path), path
+    assert not fakegoogle("writes"), "reading changed something"
+
+
+def google_writes_ask():
+    ask = lambda tool, **a: in_background(tool, service="google", **a)
+    wrote = lambda: fakegoogle("writes")
+    done = ask("mail_send", text="shalom\nשלום", to=["Bob <bob@example.com>"], bcc=["eve@example.com"], subject="Plan")
+    q = said('Google: «Send a mail from olga@example.com to bob@example.com, eve@example.com»\n\n│ To: Bob <bob@example.com>\n│ Bcc: eve@example.com\n│ Subject: Plan\n│ \n│ shalom\n│ שלום')
+    assert not wrote()
+    tap(q, "^Send$")
+    assert "Done" in done()
+    m = wrote()[-1]["mail"]
+    assert (m["To"], m["Bcc"], m["Subject"], m["text"].strip().replace("\r", "")) == ("Bob <bob@example.com>", "eve@example.com", "Plan", "shalom\nשלום"), m
+    done = ask("mail_send", text="yes", reply_to="m1")
+    tap(said("In answer to: today . Bob <bob@example.com> . Hi\n│ To: Bob <bob@example.com>\n│ Subject: Re: Hi"), "^Send$")
+    assert "Done" in done() and wrote()[-1]["body"]["threadId"] == "m1" and wrote()[-1]["mail"]["In-Reply-To"] == "<m1@x>"
+    done = ask("mail_send", text="see", to=["bob@example.com"], forward="m1")
+    tap(said("Attached: t.csv, .*Subject: Fwd: Hi.*Forwarded message.*the plan"), "^Send$")
+    assert "Done" in done() and wrote()[-1]["mail"]["files"] == ["t.csv"]
+    done = ask("mail_change", mails=["m1"], add=["Work"], remove=["INBOX"])
+    tap(said("1 mails: add Work; remove INBOX».*│ today . Bob <bob@example.com> . Hi"), "^Do it$")
+    assert "Done" in done() and wrote()[-1]["body"] == {"ids": ["m1"], "addLabelIds": ["Label_1"], "removeLabelIds": ["INBOX"]}
+    done = ask("event_change", action="create", title="Talk", start="2030-01-02T15:00", end="2030-01-02T16:00", guests=["bob@example.com"])
+    tap(said("New meeting: Talk, 2030-01-02T15:00:00 to 2030-01-02T16:00:00».*times in Asia/Jerusalem.*guests: bob@example.com.*Google mails about it: bob@example.com"), "^Create$")
+    assert "Done" in done() and wrote()[-1]["q"] == {"sendUpdates": "all"} and wrote()[-1]["body"]["start"] == {"dateTime": "2030-01-02T15:00:00", "timeZone": "Asia/Jerusalem"}
+    done = ask("event_change", action="change", event="e1", start="2030-01-01T12:00", end="2030-01-01T12:30", tell=False)
+    tap(said("Change the meeting: Standup.*│ NOW when: 2030-01-01T10:00.*│ NEW when: 2030-01-01T12:00:00 to 2030-01-01T12:30:00\n│ Nobody gets a mail about it: bob@example.com"), "^Change$")
+    assert "Done" in done() and wrote()[-1]["method"] == "PATCH" and wrote()[-1]["etag"]
+    done = ask("event_change", action="answer", event="e1", answer="accepted")
+    tap(said("Answer ‹?'?accepted'?›? to: Standup.*My answer: accepted"), "^Answer$")
+    assert "Done" in done() and [a["responseStatus"] for a in wrote()[-1]["body"]["attendees"]] == ["accepted", "accepted"]
+    n = len(wrote())
+    for tool, args, shows in (("event_change", {"action": "cancel", "event": "e1"}, "Cancel the meeting: Standup.*Google mails about it: bob@example.com"),
+                              ("api", {"method": "PUT", "path": "/gmail/settings/vacation", "body": {"enableAutoReply": True}}, "│ PUT /gmail/settings/vacation\n│ NOW enableAutoReply: false\n│ enableAutoReply: true")):
+        done = ask(tool, **args)
+        tap(said(shows), "^No$")
+        assert "said no" in done()
+    for path, body in (("/gmail/messages/send", {"raw": "eA=="}), ("/gmail/drafts", {"message": {"raw": "eA=="}}), ("/gmail/drafts/send", {"id": "x"})):
+        assert "written with mail_send" in mcp_text("google", "api", {"method": "POST", "path": path, "body": body})
+    assert "isn't valid" in mcp_text("google", "mail_send", {"text": "x", "to": ["bob"]})
+    assert len(wrote()) == n
+
+
+def google_events_picked():
+    look = lambda after: service_events("google", after)
+    first = look("")["cursor"]
+    fakegoogle("mail", text="before any tick")
+    assert look(first)["events"] == [], "nothing is ticked"
+    tap(menu("Google"), "^Events from$")
+    lst = said("^Events from: Which mail and calendars")
+    for name in ("Mail: Primary", "Mail: Work", "Calendar: Olga"):
+        tap(lst, name)
+        time.sleep(1)
+    tap(current(lst), r"^Only the ticked \(3\)$")
+    said("New mail and meetings from 3 places become events")
+    time.sleep(2)
+    got = look(first)
+    assert got["events"] == [], got
+    fakegoogle("mail", text="e2e task from-google", subject="Please")
+    fakegoogle("mail", text="50% off", labels=["INBOX", "CATEGORY_PROMOTIONS"])
+    fakegoogle("mail", text="spam", labels=["SPAM"])
+    fakegoogle("mail", text="labelled", labels=["Label_1"], to="list@example.com")
+    fakegoogle("event", id_="e1", start={"dateTime": "2030-01-01T11:00:00+02:00"}, end={"dateTime": "2030-01-01T11:30:00+02:00"})
+    fakegoogle("event", id_="e2", summary="Fresh one", start={"date": "2030-02-02"}, end={"date": "2030-02-03"})
+    got = look(first)["events"]
+    mail_, cal = [e for e in got if e["thread"].startswith("mail:")], [e for e in got if e["thread"].startswith("event:")]
+    assert [e["text"] for e in mail_] == ["Please\ne2e task from-google", "Hi\nlabelled"] and [e["to_me"] for e in mail_] == [True, False] and mail_[1]["place"] == "Mail: Work", got
+    assert len(cal) == 2 and "when changed from 2030-01-01T10:00:00+02:00" in cal[0]["text"] and cal[0]["to_me"] and cal[1]["text"].startswith("New meeting"), got
+    assert {e["key"] for e in look(first)["events"]} == {e["key"] for e in got}, "an answer that got lost must be given again"
+    said("A new task, main/from-google.*from google", timeout=90)
+    fakegoogle("event", id_="e1", status="cancelled")
+    assert any(e["text"].startswith("Cancelled: Standup") for e in look(first)["events"])
+    fakegoogle("state", old=10 ** 6)  # Google forgot that far back
+    assert {"Please\ne2e task from-google"} <= {e["text"] for e in look(f"100_{time.time() - 600:.0f}_{time.time():.0f}")["events"]}
+    fakegoogle("state", old=0, busy=time.time() + 3)
+    assert look(first) == "503"
+    time.sleep(4)
+    assert look(first) != "503"
+
+
+def google_sign_in_ends():
+    fakegoogle("state", refresh="r2", access=99)
+    said("Google no longer takes the sign-in")
+    tap(menu("Google"), "^Connect$")
+    google_sign()
+    said("Google is connected as olga@example.com")
+    tap(menu("Google"), "^Disconnect$")
+    tap(said("Sure"), "^Yes")
+    said("Google is disconnected")
+    kept = docker("exec", f"{P}-google-google-1", "cat", "/data/google.json")
+    assert SECRET not in kept and "r2" not in kept
+
+
 def bot_reads_whatsapp_as_allowed():
     send("e2e: chats", token=AT)
     t = ai_result("RESULT: ")["params"]["text"]
@@ -1275,6 +1417,14 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("each change in GitHub asks first, all of it shown; No does nothing", github_writes_ask),
         ("GitHub events: only the ticked kinds, with what is new; busy; one becomes a task", github_events_picked),
         ("GitHub's token ends: the owner is told, with Connect; Disconnect deletes it", github_token_ends),
+    ],
+    "google": [
+        ("Claude turned on: the real bot built and started", claude_on),
+        ("Google turned on and connected: a wrong client, a wrong code, a good one; the secrets deleted from the chat", google_connected),
+        ("Google read: mail, threads, meetings, free time, other paths; nothing changed", google_read),
+        ("each change in Google asks first, all of it shown; No does nothing", google_writes_ask),
+        ("Google events: new mail and changed meetings of the ticked places only; one becomes a task", google_events_picked),
+        ("Google's sign-in ends: the owner is told, with Connect; Disconnect deletes it", google_sign_in_ends),
     ],
     "slow": [
         ("Claude turned on: the real bot built and started", claude_on),
