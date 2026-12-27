@@ -767,6 +767,47 @@ def a_task_says_it_is_done():
     ai_result("RESULT: .*main/fin")
 
 
+def tool(tool_, **args):
+    send(f"e2e: tool {tool_} {json.dumps(args)}", token=AT)
+
+
+def soon():
+    """The next minute at least 20 s away, as the owner's clock (UTC here) writes it."""
+    return time.strftime("%Y-%m-%d %H:%M", time.gmtime(time.time() + 80))
+
+
+def recipes_and_reminders():
+    """A recipe: saved by the owner's tap only, then every session has it as a skill it can't change; its timer runs it. A
+    reminder comes from the keeper, and the assistant knows of it. All of it outlives a restart."""
+    tool("timers")
+    ai_result("RESULT: .*morning-summary.*daily 07:00")
+    tool("recipe", name="tidy", description="Tidies", text="Say mark-one.")
+    m = said("A new recipe, tidy: Tidies.*mark-one")
+    assert not in_bot("ls", "/etc/claude-code/.claude/skills/tidy"), "saved before the tap"
+    tap(m, "^Save$")
+    said("→ Save")
+    send("e2e: skill tidy", token=AT)
+    ai_result("RESULT: mark-one")
+    in_bot("sh", "-c", "echo x > /etc/claude-code/.claude/skills/tidy/SKILL.md; rm -r /etc/claude-code/.claude/skills/tidy")
+    assert "mark-one" in in_bot("cat", "/etc/claude-code/.claude/skills/tidy/SKILL.md"), "the bot changed a recipe"
+    start_over()
+    when = soon()
+    tool("recipe", name="tidy", description="Tidies", text="Say mark-two.", when=when)
+    tap(said("Change the recipe, tidy: Tidies\nRuns: " + when), "^Save$")
+    tool("timer", name="tea", when=when, text="Tea is ready")
+    ai_result("RESULT: .*tea")
+    docker("restart", f"{P}-keeper-1")
+    said("Reminder: Tea is ready", timeout=120)
+    ai_said("RESULT: mark-two")
+    send("e2e thanks", token=AT)
+    ai_said(r"e2e echo: \[keeper\] The owner got a reminder, .*: Tea is ready e2e thanks")
+    start_over()
+    tool("recipe", name="tidy")
+    tap(said("Remove the recipe tidy"), "^Remove$")
+    said("→ Remove")
+    assert not in_bot("ls", "/etc/claude-code/.claude/skills/tidy"), "still there"
+
+
 def a_failing_task_is_told():
     """A task whose AI fails: tried once more, then main is told; it isn't started for ever."""
     send("e2e: open task bad broken job", token=AT)
@@ -892,6 +933,7 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
     ],
     "slow": [
         ("Claude turned on: the real bot built and started", claude_on),
+        ("recipes and reminders: saved by a tap, read-only skills, run by their timers, also after a restart; removed", recipes_and_reminders),
         ("a task that fails: tried once more, then the main chat is told", a_failing_task_is_told),
         ("more tasks than places: each gets its turn", more_tasks_than_places),
     ],

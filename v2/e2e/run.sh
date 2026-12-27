@@ -34,6 +34,7 @@ docker run --rm -i -v "${PROJECT}_bot-data:/d" alpine:3 sh -c 'cat > /d/.e2e-ca.
 # The bot under its image's own settings: auto mode on (AUTO= : an organization's, which switch it off, or POLICY=<json>)
 put() { docker run --rm -i -v "${PROJECT}_bot-policy:/d" alpine:3 sh -c "cat > /d/$1"; }
 put CLAUDE.md < bot/CLAUDE.md
+docker run --rm -v "${PROJECT}_bot-policy:/d" alpine:3 mkdir -p /d/.claude/skills   # the recipes are mounted there
 off='{"disableAutoMode": "disable", "permissions": {"disableBypassPermissionsMode": "disable"}}'
 if [ -n "${AUTO:-}" ]; then cat bot/claude-settings.json; else echo "${POLICY:-$off}"; fi | put managed-settings.json
 docker volume create "${PROJECT}_src" >/dev/null

@@ -1,5 +1,6 @@
 FROM python:3.12-slim
-RUN useradd -m keeper
+RUN useradd -m keeper && mkdir /recipes && chown keeper /recipes
 USER keeper
-COPY keeper.py mail.py /app/
+COPY keeper.py mail.py timers.py /app/
+COPY recipes /app/recipes
 CMD ["python", "-u", "/app/keeper.py"]

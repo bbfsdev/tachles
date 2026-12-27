@@ -27,6 +27,8 @@ const params = mcpServers => ({ cwd, mcpServers: [...mcpServers, mailbox], _meta
 // The services the owner turned on that have tools (catalog "mcp"), reached through the keeper, which adds the token
 const services = () => fetch(`${keeper}/catalog`).then(r => r.json()).catch(() => null).then(c => c && Object.entries(c)
   .filter(([, e]) => e.on && e.mcp).map(([name]) => ({ type: 'http', name, url: `${keeper}/mcp/${name}`, headers: [] })));
+// The owner's recipes as they are now: the AI reads them only when it starts or loads a conversation
+const recipes = () => fs.readdirSync(ai.recipes).map(n => n + fs.statSync(`${ai.recipes}/${n}/SKILL.md`, { throwIfNoEntry: false })?.mtimeMs).join();
 const pending = new Map();
 const send = msg => agent.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
 const call = (method, params) => new Promise((ok, fail) => {
@@ -68,8 +70,9 @@ async function ask(m) {  // Allow/Deny on the phone via the keeper bot; no answe
   const options = (m.params?.options || []).filter(o => o.kind !== 'allow_always');  // each OK is for once: no tap widens the limits
   const t = ai.tool(toolCall || {});
   // No OK needed: web search, the catalog (turning an entry on still asks), files for a message, a service's tools (the
-  // keeper limits them), the mailbox, its own note
+  // keeper limits them), the mailbox, the owner's recipes, its own note
   const free = t.search || /^(catalog( [\w-]+)?|mailfile (put [\w./-]+|get \d+))$/.test(t.command)
+    || /^[a-z0-9-]+$/.test(t.skill) && fs.existsSync(`${ai.recipes}/${t.skill}`)
     || t.service && [mailbox, ...tools].some(s => s.name === t.service) || t.writes && path.resolve(cwd, t.writes) === `${cwd}/note.md` && !fs.lstatSync(`${cwd}/note.md`, { throwIfNoEntry: false })?.isSymbolicLink();
   const once = free && options.find(o => o.kind === 'allow_once');
   if (once) return send({ id: m.id, result: { outcome: { outcome: 'selected', optionId: once.optionId } } });
@@ -107,6 +110,7 @@ async function session(caps, mcpServers) {
   const slow = setTimeout(() => process.exit(1), 5 * 60e3);  // its AI hangs while starting
   const init = await call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
   tools = await services() || [];
+  let known = recipes();
   const sessionId = await session(init.agentCapabilities || {}, tools);
   const auto = () => setMode(sessionId, ai.modes.unasked).catch(e => {  // the settings default alone doesn't apply over ACP; refused: e.g. turned off by the owner's organization
     console.log(`auto mode: ${e.message}; other tools ask the owner`);
@@ -116,11 +120,11 @@ async function session(caps, mcpServers) {
   clearTimeout(slow);
   console.log(`session ${address} ${sessionId}`);
   let first = '?fresh';
-  const refresh = async (exitOnFail = true) => {  // a service turned on or off: its tools, in the same conversation
-    const now = await services();  // null: the keeper didn't answer, keep the tools
-    if (!now || JSON.stringify(now) === JSON.stringify(tools)) return;
+  const refresh = async (exitOnFail = true) => {  // a service turned on or off, a recipe changed: in the same conversation
+    const now = await services(), found = recipes();  // null: the keeper didn't answer, keep the tools
+    if (!now || JSON.stringify(now) === JSON.stringify(tools) && found === known) return;
     const late = new Promise((_, fail) => setTimeout(() => fail(new Error('no answer in 2 minutes')), 120e3).unref());
-    try { await Promise.race([call('session/load', { sessionId, ...params(now) }), late]); await auto(); tools = now; }
+    try { await Promise.race([call('session/load', { sessionId, ...params(now) }), late]); await auto(); tools = now; known = found; }
     catch (e) { console.log(`reload: ${e.message}`); if (exitOnFail) process.exit(0); restart = true; }  // a fresh start loads them; never with a message in hand
   };
   for (;;) {
@@ -147,7 +151,7 @@ async function session(caps, mcpServers) {
     watch(sessionId);
     await refresh(false);  // a service turned on a moment ago is already usable for this message
     reply = '';
-    const mail = text.startsWith('[mailbox]');
+    const mail = /^\[(mailbox|timer)\]/.test(text);
     if (lost && !text.startsWith('/')) {
       text = `(Your earlier conversation is gone: read note.md in your work folder first.)\n\n${text}`;
       lost = false;

@@ -6,6 +6,7 @@ proxy, as it reaches the real one), scripted answers so the real bot (bridge.js 
   "e2e: open <type> <name> <text>" -> the mailbox's open; "e2e: who else" -> its who; "e2e: closed" -> who's closed ones
   a [mailbox] line   -> read; then by what the message says: "job: <x>" is answered "did <x>", "file: <n>" fetches it,
                         "ping" is answered "ping" (for ever), "broken job" makes every later answer an error, else "RESULT: ..."
+  "e2e: tool <name> <json>" -> a call to that mailbox tool; "e2e: skill <name>" or a [timer] line -> the Skill tool, then "RESULT: <mark-... in its text>"
   "e2e: who"         -> whether the bot's own instructions (bot/CLAUDE.md) came along
   anything else      -> "e2e echo: <the message>"."""
 import itertools
@@ -37,6 +38,9 @@ def answer(req):
     answered.update(b.get("tool_use_id") for b in results)
     if results and used.get(results[-1].get("tool_use_id")) != "ToolSearch":
         c = results[-1].get("content")
+        if used.get(results[-1].get("tool_use_id")) == "Skill":
+            loaded = [t for m in msgs for b in blocks_(m) if b.get("type") == "text" and "Base directory for this skill" in (t := b["text"])]
+            return "text", "RESULT: " + (text_of(c)[:200] if results[-1].get("is_error") or not loaded else " ".join(re.findall(r"mark-\w+", loaded[-1])))
         if used.get(results[-1].get("tool_use_id")) == "mcp__mailbox__read" and (got := re.search(r"\[\{.*\}\]", text_of(c), re.S)):
             m = json.loads(got[0])[-1]
             if j := re.match(r"job: (.*)", m["text"]):
@@ -51,6 +55,9 @@ def answer(req):
     said = pieces[-1] if pieces else ""  # the owner's last words (Claude Code merges them with tool replies)
     tools = {t.get("name", "") for t in req.get("tools") or []}
     want = (("mcp__mailbox__read", {}) if said.startswith("[mailbox]") else
+            ("mcp__mailbox__" + m[1], json.loads(m[2])) if (m := re.search(r"e2e: tool (\w+) (\{.*\})", said)) else
+            ("Skill", {"skill": m[1]}) if (m := re.search(r"^\[timer\].*recipe ([\w-]+)|e2e: skill ([\w-]+)", said)) and m[1] else
+            ("Skill", {"skill": m[2]}) if m else
             ("mcp__mailbox__open", {"type": m[1], "name": m[2], "title": m[2], "text": m[3]}) if (m := re.search(r"e2e: open (\S+) (\S+) (.+)", said)) else
             ("mcp__mailbox__send", {"to": m[1], "kind": "note", "text": m[3], "file": int(m[2])}) if (m := re.search(r"e2e: send (\S+) (\d+) (.+)", said)) else
             ("mcp__mailbox__show", {"file": int(m[1])}) if (m := re.search(r"e2e: show (\d+)", said)) else

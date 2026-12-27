@@ -15,10 +15,11 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from mail import Mailbox, Refused
+from mail import Refused
+from timers import Assistant
 
 os.umask(0o077)  # the owner and token files: keeper only
-MAIL = Mailbox(os.environ.get("MAILBOX", "/home/keeper/mailbox.db"))  # the assistant's sessions and their messages
+MAIL = Assistant(os.environ.get("MAILBOX", "/home/keeper/mailbox.db"))  # the assistant's sessions and their messages, recipes and timers
 
 KEEPER = os.environ["TG_KEEPER_TOKEN"]  # the only token at install; the keeper guides creating the AI bot
 AI_FILE = "/home/keeper/ai_token"  # written when the owner pastes the AI bot's token here
@@ -345,6 +346,7 @@ def tap_action(name, i, args=None):
 
 
 WATCH, watched = int(os.environ.get("WATCH_SECONDS", "600")), {}
+TICK = 15  # seconds between looks at the timers
 
 
 def watch_once():
@@ -518,6 +520,37 @@ def done_tapped(q, token):
         show_choice(q, MAIL.answer_done(int(i), yes == "1"), token)
     except Refused as e:  # the buttons stay
         say(str(e)) if token == KEEPER else keeper_says(str(e), **topic_of(q["message"]))
+
+
+def ask_recipe(i, r):
+    """A recipe is saved or removed only by the owner's tap, with all of it in view."""
+    if not r["text"]:
+        text, yes = f"Remove the recipe {r['name']}? It won't run any more; its versions stay.", "Remove"
+    else:
+        text, yes = f"{'Change the' if r['old'] else 'A new'} recipe, {r['name']}: {r['description']}\n{'Runs: ' + r['when'] if r['when'] else 'No new time to run.'}\n\n{r['text']}\n", "Save"
+    post(text, [button(yes, f"r:1:{i}"), button("No", f"r:0:{i}")], ai=True)
+
+
+MAIL.on_recipe = ask_recipe
+MAIL.on_remind = lambda text: keeper_says(text, **thread("main"))
+
+
+def recipe_tapped(q, token):
+    if str(q["from"]["id"]) != OWNER:
+        return
+    _, yes, i = q["data"].split(":")
+    try:
+        show_choice(q, MAIL.answer_recipe(int(i), yes == "1"), token)
+    except Refused as e:  # its one time has passed: the buttons stay
+        say(str(e)) if token == KEEPER else keeper_says(str(e), **topic_of(q["message"]))
+
+
+def clock():
+    while not time.sleep(TICK):
+        try:
+            OWNER and TOKEN and MAIL.due()
+        except Exception as ex:
+            print(f"timers: {ex}")
 
 
 def go_on(q, token):
@@ -752,6 +785,8 @@ def on_ai(u, token):
             return go_on(q, token)
         if q["data"].startswith("d:"):
             return bg(done_tapped, q, token)
+        if q["data"].startswith("r:"):
+            return bg(recipe_tapped, q, token)
         if not q["data"].startswith("m:"):
             return picked(q, token)  # the bot whose chat it is, even right after a new token
         if str(q["from"]["id"]) == OWNER:  # a service's offer: its action runs in the keeper chat, files and secrets never come here
@@ -796,6 +831,8 @@ def on_keeper(u, _=None):
             go_on(q, KEEPER)
         elif q["data"].startswith("d:"):
             bg(done_tapped, q, KEEPER)
+        elif q["data"].startswith("r:"):
+            bg(recipe_tapped, q, KEEPER)
         else:  # Allow/Deny: <ask id>:<option>
             picked(q, KEEPER)
         return
@@ -916,7 +953,7 @@ class Api(Base):
             with taking:
                 if last_next[me] is not mine:  # it asked again: this call's client is gone, it must not take anything
                     break
-                text = (MAIL.said(me) if me != "main" else "" if inbox.empty() else inbox.get()) or MAIL.news(me)
+                text = (MAIL.with_reminders(inbox.get()) if me == "main" and not inbox.empty() else MAIL.said(me)) or MAIL.news(me)
             if not text:
                 time.sleep(0.3)
         if text:
@@ -1112,6 +1149,7 @@ else:  # after a restart, ask only for what is missing
     bg(setup)
     bg(main_topic)
 threading.Thread(target=watch, daemon=True).start()
+threading.Thread(target=clock, daemon=True).start()
 BOT_SIDE = socket.gethostbyname("keeper-bot-side")  # the api and proxy listen on the AI bot's network only, not the services'
 threading.Thread(target=ThreadingHTTPServer((BOT_SIDE, 3128), Proxy).serve_forever, daemon=True).start()
 threading.Thread(target=ThreadingHTTPServer((socket.gethostbyname("tachles_keeper"), 8082), Svc).serve_forever, daemon=True).start()  # the services' side

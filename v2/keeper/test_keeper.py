@@ -5,7 +5,7 @@ import json, os, socket, sys, tempfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keeper.py")
-os.environ.update(TG_KEEPER_TOKEN="k", TG_OWNER_ID="1", TG_AI_TOKEN="", MAILBOX=":memory:")
+os.environ.update(TG_KEEPER_TOKEN="k", TG_OWNER_ID="1", TG_AI_TOKEN="", MAILBOX=":memory:", RECIPES=tempfile.mkdtemp())
 src = open(SRC).read().split("\nif TOKEN:\n    threading.Thread(target=poll")[0]
 K = {"__name__": "keeper"}
 exec(compile(src, "keeper.py", "exec"), K)
@@ -392,6 +392,12 @@ try: K["setup"]()
 except OSError: pass
 K["setup"](); check("an update: a running assistant that lacks a key is started again with it, and again if that failed", tries == [("/start/claude", ["BOT_KEY"])] * 2)
 K["setup"](); check("... one that has it isn't", len(tries) == 2); (K["catalog"], K["inst"], K["tg"]), K["TOKEN"] = o, ""
+sent.clear(); K["MAIL"].owner_spoke(); K["TOKEN"] = "ai"; r = K["MAIL"].recipe("main", "tidy", "Tidies up", "Tidy.", "daily 09:00"); q = sent[-1]
+check("a recipe: the owner sees all of it, with Save / No, in the assistant's chat", all(x in q[1] for x in ("🔒 Keeper: A new recipe, tidy: Tidies up", "Runs: daily 09:00", "\n\nTidy.")) and [b[0]["text"] for b in q[2]["inline_keyboard"]] == ["Save", "No"])
+data = q[2]["inline_keyboard"][0][0]["callback_data"]; tapq = lambda who: K["on_ai"]({"callback_query": {"id": "q", "from": {"id": who}, "data": data, "message": {"message_id": q[3], "text": q[1], "reply_markup": q[2]}}}, "ai")
+tapq(2); time.sleep(0.3); check("a stranger's tap saves nothing", not K["MAIL"].current("tidy"))
+tapq(1); check("the owner's does", wait(lambda: K["MAIL"].current("tidy")) and wait(lambda: any(e[0] == "editMessageText" and "→ Save" in e[1] for e in sent)))
+K["MAIL"].timer("main", "tea", "every 5m", "Tea"); K["MAIL"].run("UPDATE timers SET next = 1"); sent.clear(); K["MAIL"].due(); check("due: the reminder is the keeper's word; recipes wait for main", says("🔒 Keeper: Reminder: Tea") and "recipe tidy" in K["MAIL"].said("main") + K["MAIL"].said("main") and K["MAIL"].timer("main", "tea", "") == "removed"); K["TOKEN"] = ""
 sent.clear(); msg("/limit main 5"); check("/limit: not main, not a made-up name", says("Like this: /limit"))
 sent.clear()
 t = threading.Thread(target=lambda: api("/ask", json.dumps({"title": "x" * 30000, "options": ["Yes"]}).encode())); t.start()

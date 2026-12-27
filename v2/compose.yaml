@@ -16,8 +16,8 @@ services:
     <<: *hardened
     build: ./keeper
     env_file: ["${V2_SECRETS:-./secrets.env}"]
-    environment: { TRANSCRIPT: "${TRANSCRIPT:-}" }   # dev only: TRANSCRIPT=1 writes both chats to the keeper's volume
-    volumes: [keeper-data:/home/keeper]
+    environment: { TZ: "${TZ:-UTC}", TRANSCRIPT: "${TRANSCRIPT:-}" }   # TZ: the owner's time zone, for timers (.env). Dev only: TRANSCRIPT=1 writes both chats to the keeper's volume
+    volumes: [keeper-data:/home/keeper, recipes:/recipes]
     networks: { inner: { aliases: [keeper-bot-side] }, ctl: {}, svc: { aliases: [tachles_keeper] }, default: {} }   # the bot's api on inner, the services' /ask on svc
     depends_on: [installer]
   installer:
@@ -34,3 +34,4 @@ networks:
 volumes:
   src: { name: "${PROJECT:-tachles-v2}_src" }   # the fetcher's downloads (installer.py fetch)
   keeper-data:
+  recipes: { name: "${PROJECT:-tachles-v2}_recipes" }   # the owner's skills: the keeper writes them, the AI bots only read them

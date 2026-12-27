@@ -6,11 +6,13 @@ module.exports = {
   // No plan mode: leaving it would end auto mode.
   _meta: { claudeCode: { options: { disallowedTools: ['WebFetch', 'EnterPlanMode', 'ExitPlanMode'], settingSources: [], allowDangerouslySkipPermissions: false } } },
   modes: { unasked: 'auto', ask: 'default' },
+  recipes: '/etc/claude-code/.claude/skills',  // the owner's, read-only
   tooLoose: 'acceptEdits',  // the adapter's stand-in on a model without auto mode: it would edit files unasked
-  // A tool call -> what it is, for the bridge's rules: { search }, { command }, { service }, { writes }
+  // A tool call -> what it is, for the bridge's rules: { search }, { command }, { skill }, { service }, { writes }
   tool: ({ name = '', rawInput: i = {} }) => ({
     search: name === 'WebSearch',
     command: name === 'Bash' ? i.command : undefined,
+    skill: name === 'Skill' ? i.skill : undefined,
     service: name.match(/^mcp__(.+?)__/)?.[1],
     writes: ['Write', 'Edit'].includes(name) ? i.file_path : undefined,
   }),
