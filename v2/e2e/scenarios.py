@@ -748,6 +748,28 @@ def topic_of_a_task():
     in_topic(m, "main/chat is hidden")
 
 
+def a_task_says_it_is_done():
+    """The owner decides, in its topic: Not yet, it hears so and asks again; Done, it is closed."""
+    send("e2e: open task fin job: fin", token=AT)
+    ai_result("RESULT: .*main/fin")
+    for _ in range(60):
+        if "did fin" in all_mail():
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError("the task didn't do its job")
+    send("e2e: topic main/fin", token=AT)
+    t = wait(lambda c: c["method"] == "createForumTopic" and c["params"]["name"] == "main/fin", "topic", since=start)["message_id"]
+    in_topic(t, "What you write here")
+    send("e2e: done tests pass", token=AT, thread=t)
+    tap(said("main/fin says it is done: «tests pass»"), "^Not yet$")
+    in_topic(t, "e2e echo: .*Not yet")
+    send("e2e: done now really", token=AT, thread=t)
+    tap(said("main/fin says it is done: «now really»"), "^Done$")
+    wait(lambda c: c["method"] == "deleteForumTopic" and c["params"]["message_thread_id"] == t, "the topic gone", since=start)
+    said("main/fin is closed")
+
+
 def a_failing_task_is_told():
     """A task whose AI fails: tried once more, then main is told; it isn't started for ever."""
     send("e2e: open task bad broken job", token=AT)
@@ -869,6 +891,7 @@ STEPS = [
     ("sessions and mail kept after a restart; nothing without a key", sessions_shown_and_kept),
     ("more tasks than places: each gets its turn", more_tasks_than_places),
     ("a task's own topic: the owner talks to it there; a file; after a restart; closed there; opened again, /hide", topic_of_a_task),
+    ("a task says it is done: the owner taps Not yet, then Done", a_task_says_it_is_done),
     ("no secret in any log, record, transcript or chat message", no_secrets_leaked),
 ]
 

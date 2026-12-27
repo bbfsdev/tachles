@@ -319,6 +319,12 @@ MAIL.close("main", "main/a"); topics.clear()
 try: K["open_topic"]("main/a"); no = False
 except Exception: no = True
 check("closed just now: no topic made for it", no and not topics); REOPEN()
+MAIL.set_topic("main/a", 501); topics.clear(); MAIL.owner_spoke(); MAIL.done("main/a", "it works"); q = next(p for m, p in topics if "says it is done" in p.get("text", "")); b = [r[0] if isinstance(r, list) else r for r in q["reply_markup"]["inline_keyboard"]]
+check("done: the owner is asked in its topic", q["message_thread_id"] == 501 and "«it works»" in q["text"] and [x["text"] for x in b] == ["Done", "Not yet"])
+def dtap(i, who=1): K["on_ai"]({"callback_query": {"id": "q", "from": {"id": who}, "data": b[i]["callback_data"], "message": {"message_id": 5, "text": q["text"], "message_thread_id": 501, "is_topic_message": True, "reply_markup": q["reply_markup"]}}}, "t")
+dtap(0, who=2); time.sleep(0.3); check("someone else's Done: nothing", not MAIL.at("main/a")["closed"])
+K["tg"] = lambda m, *a, **p: gone(403, b"")() if m == "deleteForumTopic" else tg2(m, *a, **p); topics.clear(); dtap(0); check("Done, but its topic couldn't be deleted: said there, the question stays", intopic("try again") and not MAIL.at("main/a")["closed"] and not any(m == "editMessageText" for m, _ in topics))
+K["tg"] = tg2; dtap(0); check("Done: closed, its topic goes, the main chat is told", inmain("main/a is closed") and MAIL.at("main/a")["ended"] == "done: it works" and MAIL.at("main/a")["topic"] is None); REOPEN()
 MAIL.set_topic("main", 900); owner("/close", 900); check("... not the main chat", inmain("in a task's topic") and not MAIL.at("main")["closed"] and MAIL.at("main")["topic"] == 900 and K["inbox"].empty())
 MAIL.set_topic("main/a", 501); K["tg"], o = real_tg, urllib.request.urlopen; urllib.request.urlopen = gone(400, b"Bad Request: message thread not found")
 try: K["write"]("x", message_thread_id=501)

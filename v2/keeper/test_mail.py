@@ -1,6 +1,7 @@
 """Offline test of mail.py. Run: python3 keeper/test_mail.py"""
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -189,6 +190,29 @@ M.owner_spoke(); M.open("main", "task", "many", "Many", "go")
 for i in range(10): M.topic("main", "main/many")
 check("... nor for ever", "enough" in refused(M.topic, "main", "main/many") and (M.owner_spoke(), M.topic("main", "main/many"))[1])
 
+# what a task is: its fields, its log, done
+M.on_leave = lambda a, t: M.set_topic(a, None); M.owner_spoke()
+M.open("main", "project", "shop", "Shop", "x"); M.open("main", "task", "a", "A", "x", parent="shop", pri="P1", asker="Dana", done_when="merged"); M.open("shop", "task", "b", "B", "x"); M.open("shop", "task", "c", "C", "x", pri="P0", since="2026-01-02")
+row = lambda a: M.who("main", a)[0]
+check("opened with its goal; the rest as in v1", row("shop/a")["pri"] == "P1" and row("shop/a")["asker"] == "Dana" and row("shop/a")["status"] == "new" and row("shop/b")["pri"] == "P2" and re.fullmatch(r"\d{4}-\d\d-\d\d", row("shop/b")["since"]) and row("shop/c")["since"] == "2026-01-02")
+order = lambda which: [w["address"] for w in M.who("main", which)]
+check("the most urgent first; by project, priority, status", order("shop") == ["shop", "shop/c", "shop/a", "shop/b"] and order("P0") == ["shop/c"] and "shop/a" in order("new") and order("open")[0] == "main" and "which" in refused(M.who, "main", "nonsense"))
+M.change("shop", "shop/b", pri="P1", order="1", since="2026-12-01"); check("the project changes its task's goal, the order counts", order("shop") == ["shop", "shop/c", "shop/b", "shop/a"])
+check("a task changes its own course, not its goal, nor another", M.change("shop/a", status="preparing", size="S look", update="found it") == "ok" and "goal" in refused(M.change, "shop/a", pri="P0") and "goal" in refused(M.change, "shop/a", done_when="x") and refused(M.change, "shop/a", "shop/b", size="S") and refused(M.change, "shop", "main/two", size="S"))
+check("... and it's logged", row("shop/a")["updates"][-1].endswith("shop/a: found it") and row("shop/a")["status"] == "preparing")
+check("only what fits", all(refused(M.change, "main", "shop/a", **{k: v}) for k, v in (("pri", "P9"), ("pri", ""), ("status", "done"), ("since", "soon"), ("order", "x"), ("title", ""), ("title", "a\nb"))) and refused(M.change, "main", "shop/a") and refused(M.change, "main", "shop/a", update=" ") and M.change("main", "shop/a", asker="") == "ok" and "asker" not in row("shop/a"))
+M.set_topic("shop/a", 95); M.hide("owner", "shop/a"); was = row("shop/a")["status"]; M.topic("main", "shop/a"); check("hidden: waiting; opened again: not", was == "waiting" and row("shop/a")["status"] == "preparing")
+asked_ = []; M.on_done = lambda *a: asked_.append(a)
+M.done("shop/a", "PR merged"); check("done: the owner is asked, nothing is closed", asked_[0][1:] == ("shop/a", "PR merged", "merged") and row("shop/a")["status"] == "ready-for-review" and row("shop/a")["asks_if_done"] and not M.at("shop/a")["closed"] and refused(M.done, "shop/a", "x", "shop/b"))
+M.turn("shop/a", False); M.answer_done(asked_[0][0], False); check("Not yet: it hears so, and works on", "Not yet" in M.said("shop/a") and row("shop/a")["status"] == "preparing" and M.answer_done(asked_[0][0], True) is None and not M.at("shop/a")["closed"])
+M.done("shop/a", "really merged"); M.answer_done(asked_[1][0], True); check("Done: closed, with the evidence; a second tap nothing", M.at("shop/a")["ended"] == "done: really merged" and M.who("main", "closed")[0]["status"] == "done: really merged" and M.answer_done(asked_[1][0], True) is None)
+def fail(*a): raise OSError()
+M.on_done = fail; check("the owner can't be asked: as before", "couldn't be asked" in refused(M.done, "shop/b", "x") and row("shop/b")["status"] == "new" and "asks_if_done" not in row("shop/b"))
+check("canceled and merged: with why", refused(M.close, "main", "shop/b", "canceled") and refused(M.close, "main", "shop/b", "merged-into", "shop/a") and refused(M.close, "main", "shop/b", "gone", "x") and M.close("main", "shop/b", "merged-into", "shop/c") and "merged-into shop/c" in refused(M.send, "shop", "shop/b", "note", "x"))
+M.owner_spoke(); M.open("shop", "task", "a", "A", "more"); check("opened again: new, its priority and log stay", (r := row("shop/a"))["status"] == "new" and r["pri"] == "P1" and "asks_if_done" not in r and r["updates"][-1].endswith("opened again") and len(r["updates"]) > 3)
+old = tempfile.mktemp(); O = mail.sqlite3.connect(old); O.executescript("CREATE TABLE addresses (address TEXT PRIMARY KEY, type TEXT, title TEXT, parent TEXT, ai TEXT, max INTEGER, key TEXT UNIQUE, opened REAL, closed REAL, busy INTEGER DEFAULT 0, cuts INTEGER DEFAULT 0, topic INTEGER); INSERT INTO addresses (address, type, title, parent, key, opened, topic) VALUES ('main', 'main', 'M', NULL, 'k', 1, 5), ('main/x', 'task', 'X', 'main', 'k2', 1766800000, 6)"); O.close()
+O = Mailbox(old); check("a mailbox from before: its tasks get the fields", O.who("main", "main/x")[0]["pri"] == "P2" and O.who("main", "main/x")[0]["since"] == "2025-12-27" and O.at("main")["topic"] == 5 and O.at("main")["pri"] is None); os.remove(old)
+
 mail.FILES = 1000
 check("one session's files have a total", M.put_file("main/two", "x", b"x" * 900) and M.put_file("main/two", "x", b"x" * 200) is None and M.put_file("web/css", "x", b"x" * 200))
 n = M.row("SELECT count(*) AS n FROM messages")["n"]
@@ -200,7 +224,7 @@ check("after 90 days: handled mail and files go, unread and unfinished mail stay
       all(m["kind"] in ("task", "question") for m in M.rows("SELECT * FROM mail WHERE status = 'read'")))
 
 call = lambda me, method, **p: M.mcp(me, json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": p}))
-check("mcp: tools listed, a notification has no answer", len(call("main", "tools/list")["result"]["tools"]) == 9 and M.mcp("main", '{"method": "notifications/initialized"}') is None)
+check("mcp: tools listed, a notification has no answer", len(call("main", "tools/list")["result"]["tools"]) == 11 and M.mcp("main", '{"method": "notifications/initialized"}') is None)
 r = call("main/one", "tools/call", name="who", arguments={})
 check("mcp: a call as the caller", '"address": "main/one"' in (t := r["result"]["content"][0]["text"]) and t.count('"you"') == 1 and "key" not in t)
 check("mcp: made-up tools, arguments and values are errors, not crashes", all(call("main", "tools/call", name=n, arguments=a)["result"]["isError"] for n, a in

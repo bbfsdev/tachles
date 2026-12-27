@@ -501,6 +501,25 @@ def held(m):
 MAIL.on_hold = held
 
 
+def ask_done(i, address, evidence, done_when):
+    """A task says it's done: the owner decides, in its topic or in the main chat. The buttons still work after a restart."""
+    post(f"{address} says it is done: {quoted(evidence)}" + (f" Done when: {quoted(done_when)}" if done_when else "") + " Close it?",
+         [button("Done", f"d:1:{i}"), button("Not yet", f"d:0:{i}")], ai=True, **thread(address))
+
+
+MAIL.on_done = ask_done
+
+
+def done_tapped(q, token):
+    if str(q["from"]["id"]) != OWNER:
+        return
+    _, yes, i = q["data"].split(":")
+    try:
+        show_choice(q, MAIL.answer_done(int(i), yes == "1"), token)
+    except Refused as e:  # the buttons stay
+        keeper_says(str(e), **topic_of(q["message"]))
+
+
 def go_on(q, token):
     """The owner's tap on that question, in either chat."""
     if str(q["from"]["id"]) == OWNER:
@@ -731,6 +750,8 @@ def on_ai(u, token):
     if q := u.get("callback_query"):
         if q["data"].startswith("g:"):
             return go_on(q, token)
+        if q["data"].startswith("d:"):
+            return bg(done_tapped, q, token)
         if not q["data"].startswith("m:"):
             return picked(q, token)  # the bot whose chat it is, even right after a new token
         if str(q["from"]["id"]) == OWNER:  # a service's offer: its action runs in the keeper chat, files and secrets never come here
@@ -773,6 +794,8 @@ def on_keeper(u, _=None):
             show_choice(q, ok, KEEPER)
         elif q["data"].startswith("g:"):
             go_on(q, KEEPER)
+        elif q["data"].startswith("d:"):
+            bg(done_tapped, q, KEEPER)
         else:  # Allow/Deny: <ask id>:<option>
             picked(q, KEEPER)
         return
