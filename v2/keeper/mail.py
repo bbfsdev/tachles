@@ -45,11 +45,12 @@ class Mailbox:
         self.db.executescript(SCHEMA)
         self.lock = threading.RLock()
         self.leaving = threading.Lock()  # one hide or close at a time: Telegram is asked in the middle
-        have = {c["name"] for c in self.rows("SELECT name FROM pragma_table_info('addresses')")}
-        for c in {"topic", *FIELDS, "ended", "proof"} - have:  # topic: the owner's Telegram topic for it; ended: how it was closed; proof: the message that says it's done, not answered yet
-            self.run(f'ALTER TABLE addresses ADD COLUMN "{c}"')
-        if "pri" not in have:
-            self.run("UPDATE addresses SET pri = 'P2', status = 'new', since = date(opened, 'unixepoch') WHERE type = 'task'")
+        with self.together():
+            have = {c["name"] for c in self.rows("SELECT name FROM pragma_table_info('addresses')")}
+            for c in {"topic", *FIELDS, "ended", "proof"} - have:  # topic: the owner's Telegram topic for it; ended: how it was closed; proof: the message that says it's done, not answered yet
+                self.run(f'ALTER TABLE addresses ADD COLUMN "{c}"')
+            if "pri" not in have:
+                self.run("UPDATE addresses SET pri = 'P2', status = 'new', since = date(opened, 'unixepoch') WHERE type = 'task'")
         self.tell = lambda address, text: None  # the keeper's word in that topic
         self.on_show = lambda text, file, topic: None  # a session shows the owner something
         self.on_topic = lambda address: None  # the owner wants to talk to it directly
@@ -225,6 +226,8 @@ class Mailbox:
             old = [m["id"] for m in self.rows("SELECT id, kind, status, (SELECT max(time) FROM statuses WHERE message = mail.id) AS last FROM mail")
                    if m["last"] < now - 90 * day and (m["status"] in ("done", "declined", "stopped") or m["status"] == "read" and m["kind"] not in ("question", "task"))]
             for i in old:
+                if self.row("SELECT 1 FROM addresses WHERE proof = ?", i):  # the owner didn't answer it yet
+                    continue
                 self.run("DELETE FROM messages WHERE id = ?", i)
                 self.run("DELETE FROM statuses WHERE message = ?", i)
             self.run("DELETE FROM files WHERE (fetched < ? OR fetched IS NULL AND time < ?) AND id NOT IN (SELECT file FROM mail WHERE file IS NOT NULL AND status IN ('new', 'unread', 'held'))", now - 30 * day, now - 90 * day)
@@ -326,7 +329,7 @@ class Mailbox:
                  "updates": [f"{time.strftime('%m-%d %H:%M', time.gmtime(u['time']))} {u['who']}: {u['text']}" for u in news]}, *(brief(a) for a in found if a["address"] != which)]
 
     def log(self, address, who, text):
-        self.run("INSERT INTO updates (address, time, who, text) VALUES (?, ?, ?, ?)", address, time.time(), who, text)
+        self.run("INSERT INTO updates (address, time, who, text) VALUES (?, ?, ?, ?)", address, time.time(), who, " ".join(str(text).split()))  # one line: it can't imitate another's
 
     def change(self, me, address=None, update=None, **fields):
         """A task's fields ("": none), and a line of news."""
@@ -336,6 +339,7 @@ class Mailbox:
             raise Refused("an open project or task: main's, its project's, or your own")
         if not boss and set(fields) - OWN:
             raise Refused(f"you may change {', '.join(sorted(OWN))} and add an update; the goal is main's or your project's: ask them")
+        fields = {k: "" if v is None else v for k, v in fields.items()}
         for k, v in fields.items():
             if not (v == "" and k not in ("title", "pri", "status", "since") or re.fullmatch(FIELDS[k], str(v))):
                 raise Refused(f"{k}: must look like {FIELDS[k]}" + (". When it's done: the done tool" if k == "status" else ""))
@@ -345,7 +349,7 @@ class Mailbox:
             for k, v in fields.items():
                 self.run(f'UPDATE addresses SET "{k}" = ? WHERE address = ?', str(v) or None, address)
             if update:
-                self.log(address, me, str(update).strip())
+                self.log(address, me, update)
         return "ok"
 
     def done(self, me, evidence, address=None):
@@ -353,15 +357,16 @@ class Mailbox:
         a = self.at(address := address or me)
         if a["type"] == "main" or a["closed"] or me not in (address, "main", a["parent"]):
             raise Refused("an open project or task: main's, its project's, or your own")
-        if not 0 < len(str(evidence).strip()) <= 1000:
+        if not 0 < len(evidence := str(evidence).strip()) <= 1000:
             raise Refused("evidence: what shows that it is done, up to 1000 characters")
+        self.none_under(address)
         with self.together():
             i = self.shown(me, f"{address} is done: {evidence}")
             self.run("UPDATE addresses SET proof = ?, status = 'ready-for-review' WHERE address = ?", i, address)
         try:
-            self.on_done(i, address, str(evidence), a["done_when"])
+            self.on_done(i, address, evidence, a["done_when"])
         except Exception as e:  # Telegram's answer
-            self.run("UPDATE addresses SET proof = NULL, status = ? WHERE address = ? AND proof = ?", a["status"], address, i)
+            self.run("UPDATE addresses SET proof = ?, status = ? WHERE address = ? AND proof = ?", a["proof"], a["status"], address, i)
             raise Refused(f"the owner couldn't be asked: {type(e).__name__}")
         return "The owner is asked. If they say Done it is closed; if not, it is told. Don't wait."
 
@@ -374,7 +379,7 @@ class Mailbox:
             with self.together():
                 self.run("UPDATE addresses SET proof = NULL, status = 'preparing' WHERE address = ?", a["address"])
                 self.log(a["address"], "owner", "not done yet")
-                self.hear(a["address"], f"[keeper] You said this is done; the owner tapped: Not yet. If you don't know what is missing, ask them: {'here' if a['topic'] else 'through ' + a['parent']}.", "keeper")
+                self.hear(a["address"], f"[keeper] The owner was asked whether this is done and tapped: Not yet. If you don't know what is missing, ask them: {'here' if a['topic'] else 'through ' + a['parent']}.", "keeper")
         return a
 
     def open(self, me, type, name, title, text, parent=None, **fields):
@@ -382,12 +387,14 @@ class Mailbox:
         with self.together():
             mine, parent = self.at(me), parent or me
             address = name if type == "project" else f"{parent}/{name}"  # as in v1: two projects may each have a task of the same name
-            if type not in ("project", "task") or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", str(name)) or name in ("owner", "keeper"):
+            if type not in ("project", "task") or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", str(name)) or name in ("owner", "keeper", "open", "closed", *STATUSES):  # who's filters too
                 raise Refused("type: project or task; name: small letters, digits and -, up to 64")
             if mine["type"] == "task" or mine["type"] == "project" and (type, parent) != ("task", me):
                 raise Refused("a project may open tasks of its own; a task opens none: ask main")
             if self.at(parent)["type"] == "task" or type == "project" and parent != "main" or self.at(parent)["closed"]:
                 raise Refused("a task's parent is main or an open project, a project's is main")
+            if type == "project" and fields:
+                raise Refused("a project has no pri, since, asker, source, done_when: its tasks do")
             old = self.row("SELECT * FROM addresses WHERE address = ?", address)
             if old and not old["closed"]:
                 raise Refused(f"{address} exists: write to it")
@@ -429,9 +436,13 @@ class Mailbox:
             if (a := self.may_leave(me, address))["closed"]:
                 raise Refused("it is closed already; closing it again removes its topic")
             self.leave(me, a, "is hidden, not closed. Ask here to open it.")
-            self.run("UPDATE addresses SET status = 'waiting' WHERE address = ?", address)
+            self.run("UPDATE addresses SET status = 'waiting', proof = NULL WHERE address = ?", address)
             self.log(address, me, "hidden")
         return "hidden"
+
+    def none_under(self, address):
+        if still := self.rows("SELECT address FROM addresses WHERE parent = ? AND closed IS NULL", address):
+            raise Refused("still open under it: " + ", ".join(a["address"] for a in still))
 
     def close(self, me, address, how="done", why=""):
         if how not in ("done", "canceled", "merged-into") or how != "done" and not str(why).strip() or len(str(why)) > 1000:
@@ -441,8 +452,7 @@ class Mailbox:
         with self.leaving:
             with self.together():
                 a = self.may_leave(me, address)
-                if still := self.rows("SELECT address FROM addresses WHERE parent = ? AND closed IS NULL", address):
-                    raise Refused("still open under it: " + ", ".join(a["address"] for a in still))
+                self.none_under(address)
                 ended = f"{how} {why}" if how == "merged-into" else f"{how}: {why}" if why else f"{how} (said by {me})"
                 self.run("UPDATE addresses SET closed = ?, ended = ? WHERE address = ? AND closed IS NULL", time.time(), ended, address)
             self.leave(me, a, "is closed. Ask here to open it again.")
@@ -481,11 +491,13 @@ class Mailbox:
         if me != "main" or address == "main" or self.at(address)["closed"]:
             raise Refused("only main opens a topic, for an open project or task")
         self.shown(me, f"topic {address}")
+        had = self.at(address)["topic"]
         try:
             self.on_topic(address)
         except Exception as e:  # Telegram's answer
             raise Refused(f"it couldn't be opened: {type(e).__name__}")
-        self.run("UPDATE addresses SET status = 'preparing' WHERE address = ? AND status = 'waiting'", address)  # no longer hidden
+        if not had:  # no longer hidden
+            self.run("UPDATE addresses SET status = 'preparing' WHERE address = ? AND status = 'waiting'", address)
         return f'Its topic is "{address}", in the list of topics of this chat (the panel icon).'
 
     def set_max(self, address, n):

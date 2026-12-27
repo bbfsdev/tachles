@@ -517,7 +517,7 @@ def done_tapped(q, token):
     try:
         show_choice(q, MAIL.answer_done(int(i), yes == "1"), token)
     except Refused as e:  # the buttons stay
-        keeper_says(str(e), **topic_of(q["message"]))
+        say(str(e)) if token == KEEPER else keeper_says(str(e), **topic_of(q["message"]))
 
 
 def go_on(q, token):
