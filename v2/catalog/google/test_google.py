@@ -68,4 +68,12 @@ except g.Refused: ok('b6',True)
 ok('odd address',g.people('Kai <a..b@docomo.ne.jp>')==['a..b@docomo.ne.jp']); g.mail_send('t',to='a..b@docomo.ne.jp',subject='=?utf-8?b?15LXnA==?='); a=asked.pop(); ok('decoded','Subject: גל' in a[1] and 'a..b@docomo.ne.jp' in a[1],a)
 raw='Subject: x\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=windows-1255\r\nContent-Disposition: attachment; filename=a.txt\r\nContent-Transfer-Encoding: base64\r\n\r\n4uw=\r\n'
 g.mail_send('see',to='q@x.io',forward='m1'); asked.pop(); m=email.message_from_bytes(base64.urlsafe_b64decode(sent[-1][2]['raw']),policy=email.policy.default); x=next(m.iter_attachments()); ok('charset',x.get_content_charset()=='windows-1255' and x.get_payload(decode=True)==b'\xe2\xec',x.as_string())
+qs=[]; g.get=lambda u,**q:{'timeZone':'Asia/Jerusalem'}; g.call=lambda m,u,b=None,**k:(qs.append(b),{'calendars':{}})[1]; g.calendars=lambda:[]
+g.free('2030-01-04','2030-01-04'); ok('c1 whole day',qs[0]['timeMin'][:10]=='2030-01-04' and qs[0]['timeMax'][:16]=='2030-01-05T00:00',qs)
+g.pages=lambda u,w,*a,**q:(qs.append(q),[])[1]; g.cal_events('2030-01-04','2030-01-04'); ok('c1 events',qs[-1]['timeMax'][:10]=='2030-01-05',qs[-1])
+g.cfg['places']={'*':now-1200}; c=g.events('')['cursor']; ok('c2 from the tick',c==f'0_{now-1200:.0f}_{now-1200:.0f}',c)
+g.get,g.call=get_,call
+g.mail_send('t',to='q@x.io',subject='=?utf-8?q?Hi=0ABcc:_x@y.z?='); a=asked.pop(); ok('c one line','Subject: Hi Bcc: x@y.z' in a[1] and sent[-1][2]['raw'] and '\nBcc' not in base64.urlsafe_b64decode(sent[-1][2]['raw']).decode(),a)
+try: g.people('x@d..jp'); ok('c dots',False)
+except g.Refused: ok('c dots',True)
 sys.exit(bool(bad))

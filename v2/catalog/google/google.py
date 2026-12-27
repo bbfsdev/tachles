@@ -287,7 +287,7 @@ def mail_read(thread, start=0):
     return NOTE + cut("\n".join(out), start)
 
 
-ADDRESS = re.compile(r"[^@\s<>,;:\"]+@[\w.-]+")
+ADDRESS = re.compile(r"[^@\s<>,;:\"]+@[\w-]+(\.[\w-]+)+")
 
 
 def people(v):
@@ -344,10 +344,12 @@ def mail_send(text, to=None, subject=None, cc=None, bcc=None, reply_to=None, rep
         raise Refused("To whom?")
     subject = " ".join(str(subject or "").split())
     m["From"], m["Subject"] = cfg["me"], subject
+    plain_ = " ".join(str(m["Subject"]).split())  # as it will be read, on one line
+    m.replace_header("Subject", plain_)
     for name, who in (("To", to), ("Cc", cc), ("Bcc", bcc)):
         if who:
             m[name] = ", ".join(who)
-            shown.append(f"{name}: {m[name]}")  # as the recipient's program reads it
+            shown.append(f"{name}: {' '.join(str(m[name]).split())}")  # as the recipient's program reads it
     m.set_content(text)
     if forward:
         for a in attached(raw):
@@ -418,7 +420,10 @@ def moment(s, zone, change=False):
     return {"dateTime": t.isoformat(), "timeZone": zone, **({"date": None} if change else {})}
 
 
-def absolute(s, zone):
+def absolute(s, zone, end=False):
+    """A moment for a question; the end of a day, when it is only a date"""
+    if end and re.fullmatch(r"\d{4}-\d\d-\d\d", str(s)):
+        s = day(s, 1)
     t = datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
     return (t if t.tzinfo else t.replace(tzinfo=zoneinfo.ZoneInfo(zone))).isoformat()
 
@@ -434,7 +439,7 @@ def zone_of(calendar):
 def cal_events(start=None, end=None, query=None, calendar="primary"):
     zone = zone_of(calendar)
     a = absolute(start, zone) if start else stamp(time.time())
-    b = absolute(end, zone) if end else stamp(unix(a) + 7 * 86400)
+    b = absolute(end, zone, end=True) if end else stamp(unix(a) + 7 * 86400)
     es = pages(f"{CAL}/calendars/{quote(calendar)}/events", "items", 4, timeMin=a, timeMax=b, singleEvents="true", orderBy="startTime", maxResults=250, **({"q": query} if query else {}))
     rows = ["\n  ".join([f"event {e['id']}" + f" (one of the series {e.get('recurringEventId')})" * bool(e.get("recurringEventId"))] + [f"{k}: {v[:1500]}" for k, v in meeting(e).items() if k != "state"]) for e in es]
     names = "\n".join(f"calendar {c['id']}: {c.get('summaryOverride') or c.get('summary')}" for c in calendars()) if calendar == "primary" else ""
@@ -444,7 +449,7 @@ def cal_events(start=None, end=None, query=None, calendar="primary"):
 def free(start, end, people=()):
     zone = zone_of("primary")
     who = list(people) or ["primary"]
-    r = call("POST", f"{CAL}/freeBusy", {"timeMin": absolute(start, zone), "timeMax": absolute(end, zone), "timeZone": zone, "items": [{"id": p} for p in who]})
+    r = call("POST", f"{CAL}/freeBusy", {"timeMin": absolute(start, zone), "timeMax": absolute(end, zone, end=True), "timeZone": zone, "items": [{"id": p} for p in who]})
     return f"Busy times, in {zone}:\n" + "\n".join(f"{p}: " + (", ".join(f"{b['start']} to {b['end']}" for b in c.get("busy", [])) or ("can't be seen" if c.get("errors") else "free all along")) for p, c in r["calendars"].items())
 
 
@@ -630,6 +635,8 @@ def new_mail(history, since, until):
     """What came after a point of Gmail's history -> (events, the point reached, the time reached)"""
     names = {i: n for i, n in labels().items() if i.startswith("Label_")}
     try:
+        if history == "0":
+            raise Gone("no point in the history yet")
         todo, q = [], {"startHistoryId": history, "historyTypes": "messageAdded", "maxResults": 500}
         while len(todo) < 60:
             r = get(f"{MAIL}/history", **q)
@@ -703,7 +710,8 @@ def calendar_news(c, since, seen):
                 if off:
                     said_, now = f"Cancelled: {(was or now).get('title')}, {(was or now).get('when')}" if (was or {}).get("state") != "cancelled" and (was or e.get("summary")) else None, {**(was or now), "state": "cancelled"}
                 elif not was:  # e.g. one long over isn't kept
-                    said_ = "New meeting" if unix(e.get("created") or e["updated"]) > floor else "Changed"
+                    asked = any(a.get("self") and a.get("responseStatus") == "needsAction" for a in e.get("attendees", []))
+                    said_ = "New meeting" if unix(e.get("created") or e["updated"]) > floor else "Invitation" if asked else "Changed"
                 elif was.get("state") == "cancelled":
                     said_ = "On again"
                 else:
@@ -721,7 +729,8 @@ def calendar_news(c, since, seen):
 def events(after):
     now, picked = time.time(), cfg.get("places", {})
     if not after or not picked:
-        return {"cursor": f"{get(f'{MAIL}/profile')['historyId']}_{now:.0f}_{now:.0f}", "events": []}
+        t = min(picked.values(), default=now)  # ticked before the first look: from then on, by date ("0")
+        return {"cursor": f"{'0' if picked else get(f'{MAIL}/profile')['historyId']}_{t:.0f}_{t:.0f}", "events": []}
     history, mail_at, cal_at = after.split("_")
     seen = json.loads(json.dumps(cfg.get("meetings", {})))
     out, cal_now, trouble, who = [], f"{now:.0f}", "", cfg.get("refresh")

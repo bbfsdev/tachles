@@ -1295,6 +1295,7 @@ def google_events_picked():
     time.sleep(2)
     got = look(first)
     assert got["events"] == [], got
+    assert look("")["cursor"].startswith("0_"), "from the tick on"
     fakegoogle("mail", text="e2e task from-google", subject="Please")
     fakegoogle("mail", text="50% off", labels=["INBOX", "CATEGORY_PROMOTIONS"])
     fakegoogle("mail", text="spam", labels=["SPAM"])
