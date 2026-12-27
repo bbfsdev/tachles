@@ -27,7 +27,7 @@ class Refused(Exception):
 
 
 class Gone(Refused):
-    """Not there, or not for this token."""
+    """Not there (any more), or not for this token."""
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -71,7 +71,7 @@ def call(method, path, body=None, token=None, accept="application/vnd.github+jso
     except urllib.error.HTTPError as e:
         if 300 <= e.code < 400:
             to = e.headers.get("Location") or ""
-            raise Refused(f"It moved: ask for {to.removeprefix(API)}" if to.startswith(API + "/") else "GitHub keeps this (a log, an archive) on another host, which this service can't reach") from None
+            raise Gone(f"It moved: ask for {to.removeprefix(API)}" if to.startswith(API + "/") else "GitHub keeps this (a log, an archive) on another host, which this service can't reach") from None
         try:
             why = json.loads(e.read(100_000))
             why = str(why.get("message")) + (f" {json.dumps(why['errors'], ensure_ascii=False)[:500]}" if why.get("errors") else "")
@@ -159,9 +159,9 @@ def approve(title, text, yes):
 
 
 def about(repo, n):
-    """What a PR or issue is, in a line, as it is now."""
-    i = get(f"/repos/{repo}/issues/{n}")
-    return f"{'PR' if i.get('pull_request') else 'issue'} {repo}#{n} {said(i['title'])} by {login(i.get('user'))}, {i['state']}"
+    """What a PR or issue is, in a line, as it is now. repo: a/b, or its path: /repositories/5 (a moved one)"""
+    i = get(f"{repo if repo[0] == '/' else '/repos/' + repo}/issues/{n}")
+    return f"{'PR' if i.get('pull_request') else 'issue'} {'/'.join(i['html_url'].split('/')[3:5])}#{n} {said(i['title'])} by {login(i.get('user'))}, {i['state']}"
 
 
 # --- the assistant's tools
@@ -287,16 +287,20 @@ def github_api(method, path, body=None, start=0):
         raise Refused("body: an object")
     if method != "GET":
         bare = path.partition("?")[0]
-        n = re.match(r"/repos/([\w.-]+/[\w.-]+)/(?:issues|pulls)/(\d+)(/merge$)?", bare)
+        if bare[-1] == "/" or re.search(r"%(3\d|4[1-9a-f]|5[0-9a]|6[1-9a-f]|7[0-9a])", path, re.I):  # another spelling of an address would pass the checks below
+            raise Refused("path: no / at the end, letters and digits not %-encoded")
+        n = re.match(r"(/repos/[\w.-]+/[\w.-]+|/repositories/\d+)/(?:issues|pulls)/(\d+)(/merge$)?", bare, re.I)
         merge = None
         if n and n[3] and method == "PUT":  # what is merged is what the owner was shown
-            merge = get(f"/repos/{n[1]}/pulls/{n[2]}")
+            merge = get(f"{n[1]}/pulls/{n[2]}")
             body = {**(body or {}), "sha": merge["head"]["sha"]}
         out = [f"{method} {path}"]
         out += [f"{said(k)}: {said(v)}" for k, v in body.items()] if isinstance(body, dict) else [] if body is None else [json.dumps(body, ensure_ascii=False)]
         if isinstance(body, dict) and "content" in body and (method == "PUT" and "/contents/" in bare or body.get("encoding") == "base64"):
             try:
-                out = [x for x in out if not x.startswith("content: ")] + ["ALL OF THE FILE:", base64.b64decode(body["content"], validate=False).decode()]
+                raw = base64.b64decode(body["content"])
+                out = [x for x in out if not x.startswith("content: ")] + ["ALL OF THE FILE:", raw.decode()]
+                body = {**body, "content": base64.b64encode(raw).decode()}  # what was shown, nothing hidden after its end
             except (ValueError, TypeError):
                 raise Refused("The file isn't text in base64, so the owner can't be shown it. Not done.") from None
         try:  # what it touches, as it is now
@@ -305,11 +309,12 @@ def github_api(method, path, body=None, start=0):
             if merge:
                 out.insert(2, f"NOW {merge['head']['label']} goes into {merge['base']['label']}, +{merge['additions']}/-{merge['deletions']} in {merge['changed_files']} files")
             elif method != "POST":
-                now = get(bare)
+                branch = body.get("branch") if isinstance(body, dict) and "/contents/" in bare else None
+                now = get(bare, **({"ref": branch} if branch else {}))
                 known = {k: now[k] for k in ("title", "name", "full_name", "body", "state", "message", "description", "path", "ref", "tag_name") if now.get(k)} if isinstance(now, dict) else {}
                 out[1:1] = [f"NOW {k}: {said(v)}"[:5000] for k, v in known.items()] or ["NOW: something there, not shown here"]
-        except Gone:
-            out.insert(1, "NOW: there is nothing at this address to show" if method == "PUT" else "NOW: what it touches couldn't be read, so you can't check it here")
+        except Gone as e:
+            out.insert(1, "NOW: there is nothing at this address yet" if method == "PUT" and "answered 404" in str(e) else "NOW: what it touches couldn't be read, so you can't check it here")
         except (Refused, ValueError, KeyError):
             out.insert(1, "NOW: what it touches couldn't be read, so you can't check it here")
         approve(f"{method} {bare}", "\n".join(out), "Do it")
@@ -405,7 +410,7 @@ def event(n, since):
     kinds = {"mine" if mine else kind} if live or new else set()  # all that fit: the reason alone hides the later ones
     if not live:
         kinds -= {"review", "assign"}  # nothing left to do there
-    kinds |= {"closed"} if done or not live and not new else set()
+    kinds |= {"closed"} if done or not live and not new else set() if kinds else {"talk", kind}  # a late word on a closed one
     kinds |= {"review"} if asked else set()
     kinds |= {"assign"} if live and me in map(login, i["assignees"]) else set()
     kinds |= {"mention"} if any(re.search(rf"@{re.escape(me)}(?![\w-])", body or "", re.I) for *_, body in new) else set()
@@ -422,7 +427,7 @@ def events(after):
     now, picked = time.time(), cfg.get("places", {})  # kind -> since when it is ticked
     if not after or not picked:
         return {"cursor": stamp(min(picked.values(), default=now)), "events": []}
-    ns = sorted(pages("/notifications", per=50, all="true", since=after), key=lambda n: n["updated_at"])
+    ns = sorted(pages("/notifications", 40, 50, all="true", since=after), key=lambda n: n["updated_at"])
     for key in set(looked) - {(n["id"], n["updated_at"]) for n in ns if unix(n["updated_at"]) < now - 3}:  # one of this second can still change
         looked.pop(key, None)
     out, upto, fresh = [], stamp(now - 600), 0  # a late one is still seen; the keeper drops the keys it has

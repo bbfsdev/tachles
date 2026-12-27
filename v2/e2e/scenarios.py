@@ -1110,7 +1110,9 @@ def github_writes_ask():
     for tool, args, shows in (("comment", {"ref": "a/b#5", "text": "x", "reply_to": 77}, 'Reply on PR a/b#5 .*to bob on x.py: "inline words"'),
                               ("resolve", {"thread": "T1"}, "Resolve a review thread on PR a/b#5.*│ inline words"),
                               ("api", {"method": "PUT", "path": "/repos/a/b/pulls/5/merge", "body": {"merge_method": "squash", "a: 1\nNOW": "x"}}, r'│ PUT /repos/a/b/pulls/5/merge\n│ NOW PR a/b#5 "Fix login" by bob, open\n│ NOW a:fix goes into a:main, \+2/-0 in 2 files\n.*│ "a: 1\\nNOW": x\n│ sha: f{40}'),
-                              ("api", {"method": "PUT", "path": "/repos/a/b/contents/x.yml", "body": {"message": "Fix typo", "content": "cnVuOiBldmls"}}, "│ ALL OF THE FILE:\n│ run: evil"),
+                              ("api", {"method": "PUT", "path": "/repos/a/b/contents/x.yml", "body": {"message": "Fix typo", "content": "cnVuOiBldmls"}}, "NOW: there is nothing at this address yet.*│ ALL OF THE FILE:\n│ run: evil"),
+                              ("api", {"method": "PUT", "path": "/repos/a/b/contents/x.yml", "body": {"branch": "dev", "content": "cnVu"}}, "│ NOW path: x.yml"),
+                              ("api", {"method": "PUT", "path": "/repositories/9/pulls/5/merge"}, '│ NOW PR a/b#5 "Fix login" by bob, open\n│ NOW a:fix goes into a:main.*│ sha: f{40}'),
                               ("api", {"method": "DELETE", "path": "/repos/a/b/labels/bug"}, '│ NOW name: bug\n│ NOW description: "Something broken"')):
         done = ask(tool, **args)
         tap(said(shows), "^No$")
@@ -1121,6 +1123,8 @@ def github_writes_ask():
     assert "Done" in done()
     assert fakegithub("writes")[-1] == {"method": "POST", "path": "/repos/a/b/pulls/5/reviews", "body": {"event": "APPROVE", "commit_id": "f" * 40, "body": "fine", "comments": [{"path": "x.py", "line": 3, "body": "a nit"}]}}
     assert "can't be shown it" in mcp_text("github", "api", {"method": "POST", "path": "/repos/a/b/git/blobs", "body": {"encoding": "base64", "content": "/////w=="}})
+    for path in ("/repos/a/b/pulls/5/%6derge", "/repos/a/b/pulls/5/merge/"):
+        assert "no / at the end" in mcp_text("github", "api", {"method": "PUT", "path": path})
     assert "verdict:" in mcp_text("github", "review", {"ref": "a/b#5", "verdict": "MERGE"})
 
 
@@ -1158,6 +1162,9 @@ def github_events_picked():
     fakegithub("notify", n=7, reason="comment")  # its first reason; the review was asked later
     got = "\n".join(e["text"] for e in look(start_at)["events"])
     assert "revert" in got and "one more thing" in got and "Asked later" in got, got
+    time.sleep(1.1)
+    fakegithub("comment", n=5, reason="review_requested", text="late: this broke it")  # merged before
+    assert "late: this broke it" in str(look(start_at)["events"])
     fakegithub("many", n=70)
     keys, after = set(), start_at
     for _ in range(8):

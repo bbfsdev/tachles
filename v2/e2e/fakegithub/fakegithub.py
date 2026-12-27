@@ -25,6 +25,9 @@ def answer(path, q, accept):
         return n[p * size:p * size + size]
     if path == "/search/issues":
         return {"total_count": 1, "items": [prs[5]]}
+    path = path.replace("/repositories/9/", "/repos/a/b/")
+    if path == "/repos/a/b/contents/x.yml":
+        return {"path": "x.yml"} if q.get("ref") == "dev" else None
     if path == "/repos/a/b/issues/99":
         return None
     if m := re.fullmatch(r"/repos/a/b/(issues|pulls)/(\d+)(/\w+)?", path):
@@ -68,7 +71,7 @@ class H(BaseHTTPRequestHandler):
             if what == "comment":
                 comments.append({"id": len(comments) + 1, "n": body["n"], "user": {"login": body.get("user", "bob")}, "body": body["text"], "created_at": now()})
             if what == "many":  # old ones, on something that is no longer there
-                notes.extend({"id": f"x{k}", "reason": "review_requested", "updated_at": now(), "repository": REPO, "subject": {"type": "Issue", "title": f"gone {k}", "url": "https://api.github.com/repos/a/b/issues/99"}} for k in range(body["n"]))
+                notes.extend({"id": f"x{k}", "reason": "review_requested", "updated_at": now(), "repository": REPO, "subject": {"type": "Issue", "title": f"gone {k}", "url": f"https://api.github.com/repos/a/b/issues/{98 + k % 2}"}} for k in range(body["n"]))
             if what in ("comment", "notify"):
                 notes[:] = [x for x in notes if x["id"] != str(body["n"])] + [{"id": str(body["n"]), "reason": body["reason"], "updated_at": now(), "repository": REPO,
                     "subject": {"type": "PullRequest", "title": prs[body["n"]]["title"], "url": f"https://api.github.com/repos/a/b/pulls/{body['n']}"}}]
@@ -92,6 +95,8 @@ class H(BaseHTTPRequestHandler):
         if self.command != "GET":
             writes.append({"method": self.command, "path": path, "body": body})
             return self.reply(200, {"html_url": "https://github.com/a/b/pull/5#new", "data": {}}, **scopes)
+        if path == "/repos/a/b/issues/98":
+            return self.reply(301, {}, Location="http://fakegithub:8000/repositories/9/issues/5")
         if path.endswith("/logs"):
             return self.reply(302, {}, Location="https://elsewhere.example/log")
         out = answer(path, dict(urllib.parse.parse_qsl(q)), self.headers["Accept"])
