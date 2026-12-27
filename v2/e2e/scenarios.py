@@ -980,17 +980,20 @@ def slack_writes_ask():
     assert [w["method"] for w in fakeslack("writes")] == ["chat.postMessage", "chat.update", "chat.postMessage", "files.getUploadURLExternal", "upload", "files.completeUploadExternal"]
     n = len(fakeslack("writes"))
     for method, args, shows in (("files.delete", {"file": "F00IMAGE"}, 'F00IMAGE is i.png, by Bob'), ("chat.deleteScheduledMessage", {"channel": "C00DEV", "scheduled_message_id": "Q1"}, 'the scheduled message: "see you at 5"'),
-                                ("bookmarks.remove", {"channel_id": "C00DEV", "bookmark_id": "B9"}, "what it touches couldn't be read")):
+                                ("slackLists.items.delete", {"list_id": "F00TEXT", "id": "Rec1"}, "words of Rec1"), ("slackLists.items.update", {"list_id": "F00TEXT", "cells": [{"row_id": "Rec2", "column_id": "Col1"}]}, "words of Rec2"),
+                                ("canvases.edit", {"canvas_id": "F00CANVAS", "changes": [{"operation": "replace"}]}, 'ALL of the canvas is replaced, 10 characters: "the canvas"'),
+                                ("canvases.edit", {"canvas_id": "F00CANVAS", "changes": [{"operation": "delete", "section_id": "x"}]}, "CAREFUL: it replaces or deletes a section"),
+                                ("chat.postMessage", {"channel": "C00DEV", "thread_ts": ts, "text": "x"}, 'NOW it goes to #dev, C00DEV, in the thread .*"new words"'), ("bookmarks.remove", {"channel_id": "C00DEV", "bookmark_id": "B9"}, "what it touches couldn't be read")):
         done = in_background("api", method=method, args=args)
         tap(said(shows), "^No$")
         assert "said no" in done()
     for args in ({"timestamp": "1.1", "ts": ts}, {"timestamp": ts, "a: 1\nNOW the message": "x"}, {"timestamp": ts, "channel_id": "C00OPS"}):  # a second target, a forged line
         assert "only the method's own" in mcp_text("slack", "api", {"method": "pins.remove", "args": {"channel": "C00DEV", **args}})
-    done = in_background("send", to="#dev", text="Hi\ufe01\u200b  ok\u3164 ❤️")
-    tap(said(r"Hi\\ufe01\\u200b \\u0020ok\\u3164 ❤️"), "^No$")
+    done = in_background("send", to="#dev", text="<@U00BOB> Hi\ufe01\u200b  ok\u3164 ❤️")
+    tap(said(r"Hi\\ufe01\\u200b ␣ok\\u3164 ❤️.*Mentions: Bob \(U00BOB\)"), "^No$")
     done()
     assert len(fakeslack("writes")) == n
-    assert "at most 5000" in mcp_text("slack", "send", {"to": "#dev", "text": "x" * 9000})
+    assert "at most 1700" in mcp_text("slack", "send", {"to": "#dev", "text": "x" * 9000})
 
 
 def slack_events_picked():

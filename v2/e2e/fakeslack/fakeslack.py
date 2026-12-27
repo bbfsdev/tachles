@@ -52,6 +52,8 @@ def answer(method, a, host):
         return {"content": "the canvas"}
     if method == "chat.scheduledMessages.list":
         return {"scheduled_messages": [{"id": "Q1", "text": "see you at 5"}]}
+    if method == "slackLists.items.info":
+        return {"list": {"schema": ["column"] * 500}, "record": {"id": a["id"], "text": f"words of {a['id']}"}}
     if method == "bookmarks.list":
         return {"bookmarks": []}
     if method == "emoji.list":

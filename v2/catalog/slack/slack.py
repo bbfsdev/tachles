@@ -208,14 +208,13 @@ def hidden(s, i):
         return around[0] != "So"
     if c == "\u200d":
         return not (around[0] in ("So", "Sk") or s[i - 1:i] == "\ufe0f") or around[1] != "So"
-    return not c.isprintable() or c == " " == s[i - 1:i] \
-        or c in "\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0" or "\ufe00" <= c <= "\ufe0e" or "\u180b" <= c <= "\u180f" or "\U000e0100" <= c <= "\U000e01ef"
+    return not c.isprintable() or c in "\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0" or "\ufe00" <= c <= "\ufe0e" or "\u180b" <= c <= "\u180f" or "\U000e0100" <= c <= "\U000e01ef"
 
 
 def seen_exactly(s):
     """What the keeper's question would drop or what can't be seen, made visible: line ends, its quotes, hidden characters."""
     s = str(s).replace("«", "‹").replace("»", "›")
-    return "".join(" ⏎ " if c == "\n" else f"\\u{ord(c):04x}" if hidden(s, i) else c for i, c in enumerate(s))
+    return "".join(" ⏎ " if c == "\n" else "⇥" if c == "\t" else "␣" if c == " " == s[i - 1:i] else f"\\u{ord(c):04x}" if hidden(s, i) else c for i, c in enumerate(s))
 
 
 def said(v):
@@ -225,6 +224,13 @@ def said(v):
 
 def listed(v):
     return v if isinstance(v, list) else [x.strip() for x in str(v).split(",")]
+
+
+def items(args, k):
+    v = args.get(k) or []
+    if not isinstance(v, list) or not all(isinstance(x, dict) for x in v):
+        raise Refused(f"{k}: a list of objects")
+    return v
 
 
 def shown(method, args):
@@ -252,8 +258,16 @@ def shown(method, args):
         now.append(lambda: next(f"the bookmark: {said(b.get('title'))} {said(b.get('link'))}" for b in api("bookmarks.list", channel_id=ch)["bookmarks"] if b["id"] == i))
     if q := args.get("scheduled_message_id"):
         now.append(lambda: next(f"the scheduled message: {said(m.get('text'))}" for m in api("chat.scheduledMessages.list", channel=ch, limit=100)["scheduled_messages"] if m["id"] == q))
-    if method == "slackLists.items.delete":
-        now.append(lambda: f"the item: {json.dumps(api('slackLists.items.info', list_id=args.get('list_id'), id=args.get('id')), ensure_ascii=False)[:1500]}")
+    if method in ("slackLists.items.delete", "slackLists.items.update"):
+        for i in sorted({args.get("id"), *(c.get("row_id") for c in items(args, "cells"))} - {None}):
+            now.append(lambda i=i: f"the item {said(i)}: {said(api('slackLists.items.info', list_id=args.get('list_id'), id=i)['record'])}")
+    if method == "canvases.edit" and any(c.get("operation") in ("replace", "delete") for c in items(args, "changes")):
+        if any(c.get("section_id") for c in items(args, "changes")):
+            out.append("CAREFUL: it replaces or deletes a section of the canvas, and Slack doesn't say which words are in it")
+        else:
+            now.append(lambda: (lambda t: f"ALL of the canvas is replaced, {len(t)} characters: {said(t[:600])}" + " (cut)" * (len(t) > 600))(api("canvases.getContent", canvas_id=args["canvas_id"])["content"]))
+    if args.get("thread_ts"):
+        now.append(lambda: "it goes to " + target(ch, args["thread_ts"]))
     for look in now:
         try:
             out.append("NOW " + look())
@@ -275,10 +289,12 @@ def where(ch):
 def approve(what, yes):
     """The owner sees all of it (a question holds 500 characters: a long one comes in parts) and taps, or it isn't done."""
     latest = began.at + 120  # a question stays open for 120 s and the keeper gives up on the assistant's call at 300 s: the rest is for doing it
+    if people_ := sorted(set(re.findall(r"<@([UW]\w+)", what))):
+        what += "\nMentions: " + ", ".join(f"{who(u)} ({u})" for u in people_)
     what = seen_exactly(what)
     parts = [what[i:i + 440] for i in range(0, len(what), 440)]
-    if len(parts) > 12:
-        raise Refused("Too long to show the owner: at most 5000 characters in one go")
+    if len(parts) > 4:  # more taps than the time allows
+        raise Refused("Too long to show the owner: at most 1700 characters in one go, all told")
     if not asking.acquire(timeout=max(0, latest - time.time())):
         raise Refused("The owner is still busy with another Slack question: try again later")
     try:
@@ -418,7 +434,7 @@ def slack_api(method, args=None):
 
 
 S, N = {"type": "string"}, {"type": "integer"}
-ASKS = " The owner is shown all of it and taps; you get the outcome, so don't ask them yourself first. At most 5000 characters."
+ASKS = " The owner is shown all of it and taps; you get the outcome, so don't ask them yourself first. At most 1700 characters."
 
 
 def tool(name, description, f, required, /, **props):
