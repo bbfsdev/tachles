@@ -34,6 +34,13 @@ CREATE VIEW IF NOT EXISTS mail AS SELECT *, (SELECT status FROM statuses WHERE m
 """
 
 
+def is_day(s):
+    try:
+        return bool(time.strptime(s, "%Y-%m-%d"))
+    except ValueError:
+        return False
+
+
 class Refused(Exception):
     """Told to the calling session as the tool's answer."""
 
@@ -223,11 +230,9 @@ class Mailbox:
         """Handled mail goes 90 days after it was handled, a file 30 days after it was fetched (90 if never). Unhandled mail stays."""
         now, day = now or time.time(), 86400
         with self.together():
-            old = [m["id"] for m in self.rows("SELECT id, kind, status, (SELECT max(time) FROM statuses WHERE message = mail.id) AS last FROM mail")
+            old = [m["id"] for m in self.rows("SELECT id, kind, status, (SELECT max(time) FROM statuses WHERE message = mail.id) AS last FROM mail WHERE id NOT IN (SELECT proof FROM addresses WHERE proof IS NOT NULL)")  # a question the owner didn't answer yet stays
                    if m["last"] < now - 90 * day and (m["status"] in ("done", "declined", "stopped") or m["status"] == "read" and m["kind"] not in ("question", "task"))]
             for i in old:
-                if self.row("SELECT 1 FROM addresses WHERE proof = ?", i):  # the owner didn't answer it yet
-                    continue
                 self.run("DELETE FROM messages WHERE id = ?", i)
                 self.run("DELETE FROM statuses WHERE message = ?", i)
             self.run("DELETE FROM files WHERE (fetched < ? OR fetched IS NULL AND time < ?) AND id NOT IN (SELECT file FROM mail WHERE file IS NOT NULL AND status IN ('new', 'unread', 'held'))", now - 30 * day, now - 90 * day)
@@ -339,15 +344,19 @@ class Mailbox:
             raise Refused("an open project or task: main's, its project's, or your own")
         if not boss and set(fields) - OWN:
             raise Refused(f"you may change {', '.join(sorted(OWN))} and add an update; the goal is main's or your project's: ask them")
-        fields = {k: "" if v is None else v for k, v in fields.items()}
+        if a["type"] == "project" and set(fields) & {*GOAL, "order"}:
+            raise Refused("a project has no " + ", ".join(GOAL) + " or order: its tasks do")
+        fields, update = {k: "" if v is None else v for k, v in fields.items()}, str(update or "").strip()
         for k, v in fields.items():
-            if not (v == "" and k not in ("title", "pri", "status", "since") or re.fullmatch(FIELDS[k], str(v))):
+            if not (v == "" and k not in ("title", "pri", "status", "since") or re.fullmatch(FIELDS[k], str(v))) or k == "since" and not is_day(v):
                 raise Refused(f"{k}: must look like {FIELDS[k]}" + (". When it's done: the done tool" if k == "status" else ""))
-        if update is not None and not 0 < len(str(update).strip()) <= 500 or update is None and not fields:
+        if len(update) > 500 or not (update or fields):
             raise Refused("a field, or an update of up to 500 characters")
         with self.together():
             for k, v in fields.items():
                 self.run(f'UPDATE addresses SET "{k}" = ? WHERE address = ?', str(v) or None, address)
+            if fields.get("status", "ready-for-review") != "ready-for-review":  # back to work: the question whether it's done is over
+                self.run("UPDATE addresses SET proof = NULL WHERE address = ?", address)
             if update:
                 self.log(address, me, update)
         return "ok"
@@ -395,6 +404,8 @@ class Mailbox:
                 raise Refused("a task's parent is main or an open project, a project's is main")
             if type == "project" and fields:
                 raise Refused("a project has no pri, since, asker, source, done_when: its tasks do")
+            if not str(title).strip():
+                raise Refused("title: a few words, what it is about")
             old = self.row("SELECT * FROM addresses WHERE address = ?", address)
             if old and not old["closed"]:
                 raise Refused(f"{address} exists: write to it")
