@@ -596,9 +596,10 @@ def open_topic(address):
             except urllib.error.HTTPError:
                 if thread(address):  # it isn't that the topic was deleted (tg)
                     raise
-        topic = new_topic(address)
-        MAIL.hear(address, "[keeper] The owner opened a topic for you and reads it. In two or three lines: where this stands, and what you need from them, if anything.", "keeper")
-        keeper_says(f"{quoted(MAIL.at(address)['title'])} What you write here goes to this task. /away puts it away: the topic and its messages go, the task goes on.", message_thread_id=topic)
+        new_topic(address)
+        if not MAIL.row("SELECT 1 FROM mail WHERE recipient = ? AND status = 'new'", address):  # e.g. just opened: its task comes first
+            MAIL.hear(address, "[keeper] The owner opened a topic for you and reads it. In two or three lines: where this stands, and what you need from them, if anything.", "keeper")
+        tell(address, f"{quoted(MAIL.at(address)['title'])} What you write here goes to this task. /away puts it away: the topic and its messages go, the task goes on.")
 
 
 MAIL.on_topic = open_topic

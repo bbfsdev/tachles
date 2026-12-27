@@ -351,6 +351,9 @@ for _ in range(20):
 got = []; t = threading.Thread(target=lambda: got.append(api("/next?fresh", me="main/a"))); t.start(); time.sleep(0.5); MAIL.hear("main/a", "not lost"); t.join(12)
 check("calls whose client is gone take no message", got and got[0][1] == "not lost"); MAIL.turn("main/a", False)
 MAIL.owner_spoke()
+MAIL.topic_gone(501); K["tg"] = tg2; MAIL.send("main", "main/a", "task", "the job"); ask("main/a"); r = api("/next", me="main/a")[1]
+check("opened with its job still waiting: the job, not a question first", "task from main" in r and not MAIL.row("SELECT 1 FROM mail WHERE recipient = 'main/a' AND kind = 'said' AND status = 'new'"))
+MAIL.read("main/a"); MAIL.turn("main/a", False); MAIL.owner_spoke()
 MAIL.topic_gone(501); topics.clear(); K["tg"] = lambda m, *a, **p: gone(500, b"")() if m == "createForumTopic" else tg2(m, *a, **p)
 check("a topic that couldn't be opened: main is told", not ask("main/a") and MAIL.at("main/a")["topic"] is None)
 K["tg"] = tg

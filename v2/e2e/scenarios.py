@@ -710,6 +710,10 @@ def topic_of_a_task():
     """The owner opens a topic for a task and talks to it there, not through main; a file, a question, a restart; then /away."""
     send("e2e: open task chat job: wait", token=AT)
     ai_result("RESULT: .*main/chat")
+    for _ in range(60):  # before it did its job, a topic asks it nothing
+        if "did wait" in all_mail():
+            break
+        time.sleep(1)
     send("e2e: topic main/chat", token=AT)
     t = wait(lambda c: c["method"] == "createForumTopic" and c["params"]["name"] == "main/chat", "topic", since=start)["message_id"]
     in_topic(t, "e2e echo: .*where this stands")

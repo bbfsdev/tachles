@@ -166,6 +166,9 @@ check("topic: only main, only for others", asked_ == ["main/top"] and refused(M.
 said_.clear(); M.hear("main/top", "wait"); M.close("main", "main/top"); check("closed: said in its topic", said_[0][0] == "main/top" and "Closed by main. What you wrote last was not answered" in said_[0][1] and (M.close("main", "main/top"), len(said_))[1] == 1)
 
 check("... not for a closed one", refused(M.topic, "main", "main/top") and len(asked_) == 1)
+M.owner_spoke(); M.open("main", "task", "many", "Many", "go")
+for i in range(10): M.topic("main", "main/many")
+check("... nor for ever", "enough" in refused(M.topic, "main", "main/many") and (M.owner_spoke(), M.topic("main", "main/many"))[1])
 
 mail.FILES = 1000
 check("one session's files have a total", M.put_file("main/two", "x", b"x" * 900) and M.put_file("main/two", "x", b"x" * 200) is None and M.put_file("web/css", "x", b"x" * 200))

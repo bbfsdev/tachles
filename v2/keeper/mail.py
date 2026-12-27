@@ -12,7 +12,7 @@ import time
 
 KINDS = ("question", "answer", "task", "update", "note", "done")
 OPENS = 5  # new sessions without a word from the owner
-SHOWS = 10  # texts and files a session shows the owner without a word from them
+SHOWS = 10  # texts, files and topics a session shows the owner without a word from them
 FILES = 100_000_000  # bytes one session's files may take
 THEIRS = "(sender = ? OR recipient = ? AND status NOT IN ('held', 'stopped'))"  # what a session may see: not what the owner hasn't let through
 SCHEMA = """
@@ -338,20 +338,24 @@ class Mailbox:
             self.tell(address, f"Closed by {me}. {'What you wrote last was not answered. ' if lost else ''}The main chat can open it again; /away removes this topic.")
         return "closed"
 
+    def shown(self, me, text, file=None):
+        with self.together():
+            if self.row("SELECT count(*) AS n FROM messages WHERE sender = ? AND kind = 'shown' AND time > ?", me, self.since(me))["n"] >= SHOWS:
+                raise Refused(f"{SHOWS} shown since the owner last wrote: that's enough")
+            self.put(me, "owner", "owner", "shown", text, "done", me, file=file)
+
     def show(self, me, text="", file=None):
         """To the owner, in its topic (main: in the main chat)."""
         with self.together():
             topic = self.at(me)["topic"]
             if me != "main" and not topic:
                 raise Refused("the owner has no topic open for you: send it to your parent")
-            if self.row("SELECT count(*) AS n FROM messages WHERE sender = ? AND kind = 'shown' AND time > ?", me, self.since(me))["n"] >= SHOWS:
-                raise Refused(f"{SHOWS} shown since the owner last wrote: that's enough")
             f = file is not None and self.take_file(me, file)
             if not f and (file is not None or not str(text).strip()):
                 raise Refused("a text, or a file's number from: mailfile put <path>")
             if f and len(str(text)) > 500:  # Telegram's captions end at 1024, an emoji counts 2
                 raise Refused("with a file: a text of up to 500 characters")
-            self.put(me, "owner", "owner", "shown", str(text)[:4000], "done", me, file=file)
+            self.shown(me, str(text)[:4000], file)
         try:
             self.on_show(str(text), f, topic)
         except Exception as e:  # Telegram's answer
@@ -362,11 +366,12 @@ class Mailbox:
         """The owner asked main for it: their own topic with a project or a task."""
         if me != "main" or address == "main" or self.at(address)["closed"]:
             raise Refused("only main opens a topic, for an open project or task")
+        self.shown(me, f"topic {address}")
         try:
             self.on_topic(address)
         except Exception as e:  # Telegram's answer
             raise Refused(f"it couldn't be opened: {type(e).__name__}")
-        return "It's in the owner's list of topics in this chat (the panel icon), at the top."
+        return f'Its topic is "{address}", in the list of topics of this chat (the panel icon).'
 
     def set_max(self, address, n):
         """The owner's setting: messages in one conversation without them."""
@@ -414,7 +419,7 @@ TOOLS = [
          ("type", "name", "title", "text"), type={"type": "string", "enum": ["project", "task"]}, name={**TEXT, "description": "short-name-like-this"}, title=TEXT, text=TEXT,
          parent={**TEXT, "description": "a task's project, e.g. website"}),
     tool("close", "Close a project or a task that is over. Its files and messages stay; it can be opened again.", ("address",), address=TEXT),
-    tool("topic", "Main only, when the owner asks to open a task or a project, or to talk to it: gives it its own topic in their chat, or brings the one it has to the top.", ("address",), address=TEXT),
+    tool("topic", "Main only, when the owner asks to open a task or a project, or to talk to it: gives it its own topic in their chat, or a word in the one it has.", ("address",), address=TEXT),
     tool("show", "Show the owner a file or a line of progress now, in your topic (the main chat: there). Your answer to what they wrote reaches them by itself: don't show it. After a [mailbox] line only a short line does: show a result they wait for.",
          text=TEXT, file={**NUMBER, "description": "a file's number from: mailfile put <path>"}),
 ]
