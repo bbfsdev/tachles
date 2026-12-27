@@ -601,10 +601,12 @@ def ai_result(pattern):
 
 
 def bot_answers():
-    send("let me in", token=AT, **{"from": 999})
+    for _ in range(2):
+        send("let me in", token=AT, **{"from": 999})
     send("hello from the owner", token=AT)
     ai_said("e2e echo: hello from the owner")
-    assert not [c for c in calls(start) if str(c["params"].get("chat_id")) == "999" or "let me in" in c["params"].get("text", "")], "a stranger got through"
+    got = [c["params"].get("text", "") for c in calls(start) if str(c["params"].get("chat_id")) == "999" or "let me in" in c["params"].get("text", "")]
+    assert got == ["Your Telegram ID is 999. Not allowed yet."], f"a stranger: {got}"
 
 
 def bot_browses():
@@ -870,7 +872,7 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("an oversized file: deleted, refused, nothing saved", oversized_file),
         ("stray taps: a stranger's does nothing, a used list's second tap does nothing", stray_taps),
         ("Claude turned on: the real bot built and started", claude_on),
-        ("the owner writes to the bot; it answers through the keeper; a stranger gets nothing", bot_answers),
+        ("the owner writes to the bot; it answers through the keeper; a stranger only hears, once, that they aren't allowed", bot_answers),
         ("the bot is boxed in: nothing but the keeper and, through it, the AI's API", bot_boxed_in),
         ("the bot reads a website with the browse tool, through the keeper", bot_browses),
         ("the bot reads WhatsApp: only the chosen chat", bot_reads_whatsapp_as_allowed),
