@@ -67,7 +67,7 @@ FEATURES = [
 ]
 svcfile = tempfile.mktemp()
 json.dump({"fake": {"keys": {"ADMIN_TOKEN": "ADM"}, "title": "x"}}, open(svcfile, "w"))
-K["SERVICES"] = svcfile
+K["SERVICES"] = svcfile; K["OFFERS"] = svcfile + ".offers"
 K["bot_catalog"] = K["catalog"] = lambda *a: {"fake": {"url": f"http://127.0.0.1:{S.server_port}", "title": "Fake", "on": True, "kind": "service", "features": "/features"}}
 
 def wait(pred, t=8):
@@ -215,7 +215,8 @@ check("a second offer within a minute: 429", offer() == 429 and len(sent) == 1)
 sent.clear(); toks.clear(); n0 = len(calls); ai_tap(e, who=2); time.sleep(0.5); check("someone else's tap on an offer: ignored", not sent and len(calls) == n0)
 ai_tap(e); check("the owner's tap: its action runs, its input given, in the keeper chat only", says("path: /how?site=a.com") and [t for m, t in toks if m == "sendMessage"] == ["k"] and K["inbox"].empty())
 check("... and the offer's buttons go, saying where it goes on", any(x[0] == "editMessageText" and x[1].endswith("→ Sign in (go on in the keeper chat)") for x in sent))
-K["menus"].clear(); sent.clear(); toks.clear(); n0 = len(calls); ai_tap(e); time.sleep(0.5); check("an offer from before a restart: too late, and the keeper chat says what to do", len(calls) == n0 and sent[0][:2] == ("answerCallbackQuery", "too late") and says("/extensions to try again"))
+K["menus"].clear(); K["menus"].update(json.load(open(K["OFFERS"]))); sent.clear(); ai_tap(e); check("an offer from before a restart still works", says("path: /how?site=a.com"))
+K["menus"].clear(); sent.clear(); toks.clear(); n0 = len(calls); ai_tap(e); time.sleep(0.5); check("one of the oldest, no longer kept: too late, and the keeper chat says what to do", len(calls) == n0 and sent[0][:2] == ("answerCallbackQuery", "too late") and says("/extensions to try again"))
 K["svc_quiet"].clear(); K["TOKEN"] = "down"; sent.clear(); check("the assistant's chat unreachable: offered in the keeper chat", offer() == 200 and sent[-1][1] == "Fake: «a.com has a sign-in»")
 K["svc_quiet"].clear(); K["TOKEN"], K["KEEPER"] = "", "down"; check("an offer that couldn't be sent: 502, and not counted", offer() == 502 and not K["svc_quiet"]); K["KEEPER"] = "k"
 o = K["actions"]; K["actions"] = lambda *a: (time.sleep(0.5), o(*a))[1]; sent.clear(); codes = []; ts = [threading.Thread(target=lambda: codes.append(offer())) for _ in range(5)]

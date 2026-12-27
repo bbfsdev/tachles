@@ -41,6 +41,9 @@ want = {}  # what the keeper waits for from the owner: token, signin, copy, or a
 offered = {}  # catalog name -> when the bot last offered it
 handlers = {}  # service -> {button name: action}, as its last menu showed them (its features path, with the admin key)
 menus = {}  # short id -> (service, button name, preset inputs): the buttons a service's answer offered (next.actions)
+OFFERS = "/home/keeper/offers.json"  # the last 100 of them from /offer: a question may be answered days later, after a restart
+if os.path.exists(OFFERS):
+    menus.update(json.load(open(OFFERS)))
 tapped = set()  # catalog messages already answered
 SERVICES = "/home/keeper/services.json"  # per catalog entry: its generated keys (the assistant's token among them)
 services_lock = threading.Lock()
@@ -399,7 +402,7 @@ def turn_on(name, code=None):
     e = catalog(name)[name]
     if code is not None:  # the owner pasted the sign-in code here, never in the AI chat
         inst(f"/signin/{name}/code", code.encode())
-    say(f"Starting {e['title']}…" + (" The first time takes a few minutes." if name not in services() else ""))
+    say(f"Starting {e['title']}…" + (" The first time takes a few minutes." if "started" not in services().get(name, {}) else ""))
     keys = service(name, e.get("keys", [])).get("keys", {})
     lent = {k: service(n, ["USER_TOKEN"])["keys"]["USER_TOKEN"] for k, n in e.get("uses", {}).items()}  # of the services it uses, on or not
     if link := inst(f"/start/{name}", json.dumps({**{k: keys[k] for k in e.get("keys", [])}, **lent}).encode()):  # it needs a sign-in first
@@ -1135,9 +1138,17 @@ class Svc(Base):
         try:
             req = json.loads(body)
             actions(name, bot_catalog()[name]["features"])  # its list as it is now
+            if name not in handlers:
+                raise OSError("it didn't give its actions")
             if cut(req["action"]["name"]) not in handlers[name]:
                 raise ValueError("not one of its actions")
-            post(f'{title}: {quoted(req["title"])}', [menu_button(name, req["action"])], ai=True)
+            b = menu_button(name, req["action"])
+            old = json.load(open(OFFERS)) if os.path.exists(OFFERS) else {}
+            k = b[0]["callback_data"][2:]
+            with open(OFFERS + ".tmp", "w") as f:
+                json.dump(dict([*((x, v) for x, v in old.items() if x != k), (k, menus[k])][-100:]), f)
+            os.replace(OFFERS + ".tmp", OFFERS)
+            post(f'{title}: {quoted(req["title"])}', [b], ai=True)
         except Exception as e:
             svc_quiet.pop(("/offer", name), None)  # nothing was offered
             print(f"{name} offer: {e}")
@@ -1175,6 +1186,7 @@ class Proxy(Base):
 
 class SvcProxy(Proxy):
     """The services' side: each reaches only the "hosts" of its own entry, with its ADMIN_TOKEN as the proxy's password."""
+    timeout = 30  # as in Svc; an open tunnel waits by itself
     def hosts(self):
         try:
             key = base64.b64decode(self.headers.get("Proxy-Authorization", "").removeprefix("Basic ")).partition(b":")[2]

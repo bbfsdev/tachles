@@ -352,10 +352,10 @@ def whatsapp_on_and_linked():
     send("/extensions")
     tap(said("Tap to turn on"), "^WhatsApp$")
     said("Starting WhatsApp")
-    said("Voice to text is on", timeout=600)  # by itself, with its key
+    link_whatsapp("whatsapp", "WhatsApp", "+972 50 000 0001")
+    wait(lambda c: to_owner(c) and c["params"].get("text") == "Voice to text is on.", "Voice to text, on by itself", 600, since=start)
     py = "import app, asyncio; print((asyncio.run(app.katzran('POST', '/jobs', content=b'x')))['segments'][0]['text'])"
     assert "hello" in docker("exec", "-e", "DB_PATH=/tmp/x.db", "-w", "/app", f"{P}-whatsapp-gateway-1", "python", "-c", py), "WhatsApp doesn't reach Voice to text"
-    link_whatsapp("whatsapp", "WhatsApp", "+972 50 000 0001")
 
 
 def whatsapp_messages_read():
