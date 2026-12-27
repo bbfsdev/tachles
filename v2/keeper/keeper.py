@@ -616,7 +616,7 @@ def drop_topic(address, text):
                     raise
             MAIL.topic_gone(topic)
     if text:
-        tell("main", text)
+        bg(keeper_says, text, **thread("main"))
 
 
 MAIL.on_leave = drop_topic
@@ -640,7 +640,7 @@ def on_words(text, **where):
     a = MAIL.at_topic(topic) if topic else MAIL.at("main")
     main = a and a["address"] == "main"
     if text in ("/hide", "/close"):
-        bg(leave, text[1:], a["address"], **where) if a and not main else bg(keeper_says, f"Write {text} in a task's topic, or tell your assistant which task.", **where)
+        bg(tg, "deleteForumTopic", chat_id=OWNER, message_thread_id=topic) if not a else bg(leave, text[1:], a["address"], **where) if not main else bg(keeper_says, f"Write {text} in a task's topic, or tell your assistant which task.", **where)
     elif main:  # its topic, or outside topics
         if not a["topic"]:
             bg(main_topic)
@@ -649,7 +649,7 @@ def on_words(text, **where):
     elif a and not a["closed"]:
         MAIL.hear(a["address"], text)
     else:
-        bg(keeper_says, "This task is closed: the main chat can open it again." if a else "This topic belongs to no task.", **where)
+        bg(keeper_says, "This task is closed: the main chat can open it again." if a else "This topic belongs to no task. /close removes it.", **where)
 
 
 def file_text(doc):

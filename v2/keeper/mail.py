@@ -326,30 +326,40 @@ class Mailbox:
                 self.run("INSERT INTO addresses (address, type, title, parent, ai, max, key, opened) VALUES (?, ?, ?, ?, 'claude', 4, ?, ?)", address, type, str(title)[:100], parent, secrets.token_urlsafe(32), time.time())
             return {"address": address, **self.send(me, address, "task", text)}
 
-    def leave(self, me, address, text):
-        """Its topic goes: hidden or closed."""
-        a, itself = self.at(address), me == address and self.answering(me)  # the owner is talking to it
-        if address == "main" or not itself and me not in ("owner", "main", a["parent"]):
-            raise Refused("only main or its project does that, or the task itself when the owner asks it to in its topic")
-        lost = self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND (status IN ('new', 'unread') OR status = 'taken' AND ?)", address, not itself)
-        if a["topic"]:
-            try:  # main tells the owner itself
-                self.on_leave(address, f"{address} {text}{' What you wrote there last was not answered.' if lost else ''}" if lost or me != "main" else "")
-            except Exception as e:  # Telegram's answer
-                raise Refused(f"its topic couldn't be deleted ({type(e).__name__}), so nothing changed: try again")
+    def may_leave(self, me, address):
+        """Who may hide or close it: the owner, main, its project; when the owner has its topic open, or for the session
+        itself, only while it answers the owner's words."""
+        a = self.at(address)
+        asked = self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND kind = 'said' AND status = 'taken'", me)
+        if address == "main" or not (me in ("owner", "main") or me == address and asked or me == a["parent"] and (asked or not a["topic"])):
+            raise Refused("only main or its project does that; you yourself, or with a topic open, only when the owner asks you to")
+        return a
+
+    def leave(self, me, a, text):
+        """Its topic goes; main tells the owner itself."""
+        lost = self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND (status IN ('new', 'unread') OR status = 'taken' AND ?)", a["address"], me != a["address"])
+        try:
+            if a["topic"]:
+                self.on_leave(a["address"], f"{a['address']} {text}{' What you wrote there last was not answered.' if lost else ''}" if lost or me != "main" else "")
+        except Exception as e:  # Telegram's answer
+            self.run("UPDATE addresses SET closed = ? WHERE address = ?", a["closed"], a["address"])
+            raise Refused(f"its topic couldn't be deleted ({type(e).__name__}), so nothing changed: try again")
 
     def hide(self, me, address):
         """Not now: no topic, still open."""
-        self.leave(me, address, "is hidden, not closed. Ask here to open it.")
+        if (a := self.may_leave(me, address))["closed"]:
+            raise Refused("it is closed already; closing it again removes its topic")
+        self.leave(me, a, "is hidden, not closed. Ask here to open it.")
         return "hidden"
 
     def close(self, me, address):
-        if still := self.rows("SELECT address FROM addresses WHERE parent = ? AND closed IS NULL", address):
-            raise Refused("still open under it: " + ", ".join(a["address"] for a in still))
-        self.leave(me, address, "is closed. Ask here to open it again.")
         with self.together():
-            self.turn(address, False)
+            a = self.may_leave(me, address)
+            if still := self.rows("SELECT address FROM addresses WHERE parent = ? AND closed IS NULL", address):
+                raise Refused("still open under it: " + ", ".join(a["address"] for a in still))
             self.run("UPDATE addresses SET closed = ? WHERE address = ? AND closed IS NULL", time.time(), address)
+        self.leave(me, a, "is closed. Ask here to open it again.")
+        self.turn(address, False)
         return "closed"
 
     def shown(self, me, text, file=None):
