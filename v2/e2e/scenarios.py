@@ -672,7 +672,7 @@ def a_task_works():
     """The real bot: main opens a task, its own process works on it and answers, main tells the owner."""
     send("e2e: open task one job: tidy", token=AT)
     ai_result("RESULT: .*main/one")
-    ai_result("RESULT: .*did tidy")
+    ai_said("RESULT: .*did tidy")  # it may be there already: ai_result looks only at what comes from now on
     send("e2e: who else", token=AT)
     ai_result("RESULT: .*main/one")
     for _ in range(60):  # idle: its process ends
