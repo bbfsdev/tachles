@@ -1,4 +1,5 @@
 """Keeper: no AI, holds the keys. Runs both Telegram bots (AI chat; keeper: pairing, catalog, Allow/Deny), the bot's inbox and its egress proxy."""
+import base64
 import functools
 import hashlib
 import json
@@ -152,6 +153,11 @@ def service(name, keys=(), **change):
             e.setdefault("keys", {}).setdefault(k, secrets.token_urlsafe(32))
         save(s)
         return e
+
+
+def service_of(key):
+    """Which service has this ADMIN_TOKEN?"""
+    return next((n for n, s in services().items() if key and secrets.compare_digest(key, s.get("keys", {}).get("ADMIN_TOKEN", "").encode())), None)
 
 
 def save(s):
@@ -1103,8 +1109,7 @@ class Svc(Base):
     timeout = 30  # a service can't hold a thread by sending slowly
 
     def do_POST(self):
-        key = self.key()
-        name = next((n for n, s in services().items() if key and secrets.compare_digest(key.encode(), s.get("keys", {}).get("ADMIN_TOKEN", "").encode())), None)
+        name = service_of(self.key().encode())
         if self.path not in ("/ask", "/offer") or not name or not OWNER:
             return self.reply(404)
         if svc_quiet.get((self.path, name), 0) > time.time():  # the owner didn't answer its last question, or just got an offer: not again for a while
@@ -1140,9 +1145,12 @@ class Svc(Base):
 
 class Proxy(Base):
     """HTTPS tunnel (CONNECT) to the allowed hosts only."""
+    def hosts(self):
+        return ALLOW
+
     def do_CONNECT(self):
         host, _, port = self.path.rpartition(":")
-        if host not in ALLOW or port != "443":
+        if host not in self.hosts() or port != "443":
             print(f"proxy: blocked {self.path}")
             return self.reply(403)
         try:
@@ -1163,6 +1171,16 @@ class Proxy(Base):
                 pass
 
 
+class SvcProxy(Proxy):
+    """The services' side: each reaches only the "hosts" of its own entry, with its ADMIN_TOKEN as the proxy's password."""
+    def hosts(self):
+        try:
+            key = base64.b64decode(self.headers.get("Proxy-Authorization", "").removeprefix("Basic ")).partition(b":")[2]
+            return bot_catalog()[service_of(key)].get("hosts", [])
+        except (KeyError, ValueError, OSError):  # no key or a wrong one; the installer is down
+            return []
+
+
 drop_web_data()
 if TOKEN:
     threading.Thread(target=poll, args=(TOKEN, on_ai), daemon=True).start()
@@ -1181,6 +1199,7 @@ threading.Thread(target=clock, daemon=True).start()
 threading.Thread(target=collect, daemon=True).start()
 BOT_SIDE = socket.gethostbyname("keeper-bot-side")  # the api and proxy listen on the AI bot's network only, not the services'
 threading.Thread(target=ThreadingHTTPServer((BOT_SIDE, 3128), Proxy).serve_forever, daemon=True).start()
-threading.Thread(target=ThreadingHTTPServer((socket.gethostbyname("tachles_keeper"), 8082), Svc).serve_forever, daemon=True).start()  # the services' side
+for port, side in ((8082, Svc), (3128, SvcProxy)):  # the services' side
+    threading.Thread(target=ThreadingHTTPServer((socket.gethostbyname("tachles_keeper"), port), side).serve_forever, daemon=True).start()
 print("keeper up: api :8080, proxy :3128, services :8082")
 ThreadingHTTPServer((BOT_SIDE, 8080), Api).serve_forever()

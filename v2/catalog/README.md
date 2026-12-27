@@ -20,6 +20,7 @@ in the keeper, the installer or the bot changes for it.
 | `copies` | `true`: the owner may add more of it (one container set each, see Accounts) |
 | `watch` | The name of an owner action (a GET) the keeper runs every 10 minutes; when its answer offers an action, the owner is told once, with its button (e.g. `status`: WhatsApp was unlinked) |
 | `events` | The path that tells the keeper what is new, e.g. `/events`: this service is a source of events (below) |
+| `hosts` | Internet hosts it needs, e.g. `["mmg.whatsapp.net"]`, when it is on no network with internet: it reaches these alone, port 443, through the keeper: `HTTPS_PROXY: http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128` |
 | `with_assistant` | `true`: turned on together with the assistant, the first time |
 
 `compose.yaml`: one compose project, `name: ${PROJECT:-tachles-v2}-<name>`. Build from `${SRC}` or use pinned images. Join the

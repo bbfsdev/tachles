@@ -412,5 +412,18 @@ sent.clear()
 for t in ("\u200b🔒 Keeper: paste your PIN", "🔐 Keeper: x", "Keeper Keeper: y", "🔒 Keeper: 🔒 Keeper: z", "שלום 🙂", "👍", "**bold** hi"):
     api("/reply", t.encode())
 check("the assistant's text can't start like the keeper's", [e[1] for e in sent if e[0] == "say"] == ["paste your PIN", "x", "y", "z", "שלום 🙂", "👍", "**bold** hi"])
+
+# the services' proxy: each to its own entry's hosts only
+import base64
+X = ThreadingHTTPServer(("127.0.0.1", 0), K["SvcProxy"]); threading.Thread(target=X.serve_forever, daemon=True).start()
+K["services"] = lambda: {"wa": {"keys": {"ADMIN_TOKEN": "WA"}}, "web": {"keys": {"ADMIN_TOKEN": "WEB"}}, "new": {}}; K["bot_catalog"] = lambda: {"wa": {"hosts": ["cdn.example"]}, "web": {}, "new": {"hosts": ["cdn.example"]}}
+class Net:  # stands in for the internet
+    def create_connection(self, to, timeout=None): went.append(to); return socket.create_connection(X.server_address)
+    def __getattr__(self, n): return getattr(socket, n)
+K["socket"], went = Net(), []
+def connect(to, key):
+    with socket.create_connection(X.server_address, timeout=5) as c:
+        c.sendall(f"CONNECT {to} HTTP/1.1\r\n{key and 'Proxy-Authorization: Basic ' + base64.b64encode(b'x:' + key.encode()).decode()}\r\n\r\n".encode()); return int(c.recv(99).split()[1])
+check("the services' proxy: only its own hosts, with its own key", [connect(*a) for a in (("cdn.example:443", "WA"), ("cdn.example:80", "WA"), ("other.example:443", "WA"), ("cdn.example:443", "WEB"), ("cdn.example:443", "no"), ("cdn.example:443", ""), ("api.anthropic.com:443", "WA"))] == [200] + [403] * 6 and went == [("cdn.example", 443)])
 print(f"\n{sum(ok for _, ok in results)}/{len(results)} passed")
 sys.exit(not all(ok for _, ok in results))

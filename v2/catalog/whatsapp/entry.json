@@ -1,2 +1,3 @@
-{"title": "WhatsApp", "kind": "service", "source": "https://github.com/kolmanv/wa-gateway@34a8f9a403837c1f6000011e48f8bf599f47782a",
- "keys": ["WAHA_API_KEY", "WEBHOOK_HMAC_KEY", "ADMIN_TOKEN", "ASSISTANT"], "url": "http://{name}:8000", "mcp": true, "copies": true, "features": "/admin/features", "first": "status", "watch": "status", "events": "/admin/events"}
+{"title": "WhatsApp", "kind": "service", "source": "https://github.com/kolmanv/wa-gateway@2086069073b239f7e169866c0180f49d2a45a287",
+ "keys": ["WAHA_API_KEY", "WEBHOOK_HMAC_KEY", "ADMIN_TOKEN", "ASSISTANT"], "url": "http://{name}:8000", "mcp": true, "copies": true, "features": "/admin/features", "first": "status", "watch": "status", "events": "/admin/events",
+  "hosts": ["mmg.whatsapp.net"]}
