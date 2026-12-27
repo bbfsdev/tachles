@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ME, BOB = {"login": "olga"}, {"login": "bob"}
 now = lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 prs = {n: {"number": n, "title": t, "user": u, "state": "open", "html_url": f"https://github.com/a/b/pull/{n}", "body": "why", "labels": [], "assignees": [], "created_at": now(), "updated_at": now(), "pull_request": {"url": "x"}}
-       for n, t, u in ((5, "Fix login", BOB), (6, "My change", ME), (7, "Asked later", BOB))}
+       for n, t, u in ((5, "Fix login", BOB), (6, "My change", ME), (7, "Asked later", BOB), (8, "Quiet one", BOB))}
 comments, notes, writes, calls, state = [], [], [], Counter(), {"busy": 0, "dead": False}
 REPO = {"full_name": "a/b", "html_url": "https://github.com/a/b"}
 DIFF = "diff --git a/x.py b/x.py\n+one\ndiff --git a/y.py b/y.py\n+two\n"

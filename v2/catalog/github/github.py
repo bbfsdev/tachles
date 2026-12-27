@@ -287,8 +287,8 @@ def github_api(method, path, body=None, start=0):
         raise Refused("body: an object")
     if method != "GET":
         bare = path.partition("?")[0]
-        if bare[-1] == "/" or re.search(r"%(3\d|4[1-9a-f]|5[0-9a]|6[1-9a-f]|7[0-9a])", path, re.I):  # another spelling of an address would pass the checks below
-            raise Refused("path: no / at the end, letters and digits not %-encoded")
+        if bare[-1] == "/" or re.search(r"%(2d|3\d|4[1-9a-f]|5[0-9af]|6[1-9a-f]|7[0-9ae])", path, re.I):  # another spelling of an address would pass the checks below
+            raise Refused("path: no / at the end, letters, digits, - and _ not %-encoded")
         n = re.match(r"(/repos/[\w.-]+/[\w.-]+|/repositories/\d+)/(?:issues|pulls)/(\d+)(/merge$)?", bare, re.I)
         merge = None
         if n and n[3] and method == "PUT":  # what is merged is what the owner was shown
@@ -410,7 +410,8 @@ def event(n, since):
     kinds = {"mine" if mine else kind} if live or new else set()  # all that fit: the reason alone hides the later ones
     if not live:
         kinds -= {"review", "assign"}  # nothing left to do there
-    kinds |= {"closed"} if done or not live and not new else set() if kinds else {"talk", kind}  # a late word on a closed one
+    kinds |= {"talk", kind} if not live and new and not kinds else set()  # a word on a closed one
+    kinds |= {"closed"} if done or not live and not new else set()
     kinds |= {"review"} if asked else set()
     kinds |= {"assign"} if live and me in map(login, i["assignees"]) else set()
     kinds |= {"mention"} if any(re.search(rf"@{re.escape(me)}(?![\w-])", body or "", re.I) for *_, body in new) else set()

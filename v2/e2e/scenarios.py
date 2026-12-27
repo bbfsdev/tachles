@@ -1123,7 +1123,7 @@ def github_writes_ask():
     assert "Done" in done()
     assert fakegithub("writes")[-1] == {"method": "POST", "path": "/repos/a/b/pulls/5/reviews", "body": {"event": "APPROVE", "commit_id": "f" * 40, "body": "fine", "comments": [{"path": "x.py", "line": 3, "body": "a nit"}]}}
     assert "can't be shown it" in mcp_text("github", "api", {"method": "POST", "path": "/repos/a/b/git/blobs", "body": {"encoding": "base64", "content": "/////w=="}})
-    for path in ("/repos/a/b/pulls/5/%6derge", "/repos/a/b/pulls/5/merge/"):
+    for path in ("/repos/a/b/pulls/5/%6derge", "/repos/a/b/pulls/5/merge/", "/repos/a/my%2Db/pulls/5/merge", "/repos/a/my%5Fb/pulls/5/merge"):
         assert "no / at the end" in mcp_text("github", "api", {"method": "PUT", "path": path})
     assert "verdict:" in mcp_text("github", "review", {"ref": "a/b#5", "verdict": "MERGE"})
 
@@ -1153,9 +1153,11 @@ def github_events_picked():
     time.sleep(6)
     said("A new task, main/from-github.*from github")
     time.sleep(1)
-    fakegithub("merge", n=5)
-    fakegithub("notify", n=5, reason="review_requested")
-    assert all("#5" not in e["text"] for e in look(start_at)["events"]), "merged isn't ticked"
+    for n in (5, 8):  # one with a new comment, one without
+        fakegithub("merge", n=n)
+        fakegithub("notify", n=n, reason="review_requested")
+    got = "\n".join(e["text"] for e in look(start_at)["events"])
+    assert "#5" in got and "#8" not in got, "merged isn't ticked, a comment is"
     fakegithub("comment", n=6, reason="author", text="this breaks it, revert")
     fakegithub("merge", n=6)
     fakegithub("comment", n=5, reason="comment", text="hey @olga, one more thing")
