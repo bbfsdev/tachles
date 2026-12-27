@@ -1,0 +1,9 @@
+# End-to-end runs only: a fake GitHub in place of api.github.com. The service itself is the real one.
+services:
+  github:
+    environment: { GITHUB_API: "http://fakegithub:8000" }
+    networks: { default: {} }
+  fakegithub:
+    build: { context: /v2/e2e/fakegithub }
+    init: true
+    ports: ["127.0.0.1::8000"]

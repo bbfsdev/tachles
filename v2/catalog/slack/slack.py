@@ -9,7 +9,6 @@ import re
 import secrets
 import threading
 import time
-import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -201,22 +200,6 @@ def when(ts):
 
 # --- asking the owner
 
-def hidden(s, i):
-    """A character the owner wouldn't see (words could hide in them); an emoji's own joiners are fine."""
-    c, around = s[i], [unicodedata.category(x) for x in (s[i - 1:i] or " ") + (s[i + 1:i + 2] or " ")]
-    if c == "\ufe0f":
-        return around[0] != "So"
-    if c == "\u200d":
-        return not (around[0] in ("So", "Sk") or s[i - 1:i] == "\ufe0f") or around[1] != "So"
-    return not c.isprintable() or c in "\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0" or "\ufe00" <= c <= "\ufe0e" or "\u180b" <= c <= "\u180f" or "\U000e0100" <= c <= "\U000e01ef"
-
-
-def seen_exactly(s):
-    """What the keeper's question would drop or what can't be seen, made visible: line ends, its quotes, hidden characters."""
-    s = str(s).replace("«", "‹").replace("»", "›")
-    return "".join(" ⏎ " if c == "\n" else "⇥" if c == "\t" else "␣" if c == " " == s[i - 1:i] else f"\\u{ord(c):04x}" if hidden(s, i) else c for i, c in enumerate(s))
-
-
 def said(v):
     """A value as it is, in quotes unless it is a plain id: it can't pass for another field."""
     return v if isinstance(v, str) and re.fullmatch(r"[\w.:-]+", v, re.A) else json.dumps(v, ensure_ascii=False)
@@ -265,7 +248,7 @@ def shown(method, args):
         if any(c.get("section_id") for c in items(args, "changes")):
             out.append("CAREFUL: it replaces or deletes a section of the canvas, and Slack doesn't say which words are in it")
         else:
-            now.append(lambda: (lambda t: f"ALL of the canvas is replaced, {len(t)} characters: {said(t[:600])}" + " (cut)" * (len(t) > 600))(api("canvases.getContent", canvas_id=args["canvas_id"])["content"]))
+            now.append(lambda: (lambda t: f"ALL of the canvas is replaced, {len(t)} characters: {said(t[:20000])}" + " (cut)" * (len(t) > 20000))(api("canvases.getContent", canvas_id=args["canvas_id"])["content"]))
     if args.get("thread_ts"):
         now.append(lambda: "it goes to " + target(ch, args["thread_ts"]))
     for look in now:
@@ -273,7 +256,7 @@ def shown(method, args):
             out.append("NOW " + look())
         except (Refused, StopIteration, LookupError, TypeError, AttributeError):
             out.append("NOW: what it touches couldn't be read, so you can't check it here")
-    return f"{method} — " + "\n".join(out)
+    return "\n".join(out)
 
 
 def where(ch):
@@ -286,35 +269,27 @@ def where(ch):
         return "a channel whose name couldn't be read"
 
 
-def approve(what, yes):
-    """The owner sees all of it (a question holds 500 characters: a long one comes in parts) and taps, or it isn't done."""
-    latest = began.at + 120  # a question stays open for 120 s and the keeper gives up on the assistant's call at 300 s: the rest is for doing it
-    if people_ := sorted(set(re.findall(r"<@([UW]\w+)", what))):
-        what += "\nMentions: " + ", ".join(f"{who(u)} ({u})" for u in people_)
-    what = seen_exactly(what)
-    parts = [what[i:i + 440] for i in range(0, len(what), 440)]
-    if len(parts) > 4:  # more taps than the time allows
-        raise Refused("Too long to show the owner: at most 1700 characters in one go, all told")
-    if not asking.acquire(timeout=max(0, latest - time.time())):
+def approve(title, text, yes):
+    """The owner sees all of it, exactly (the keeper's part), and taps, or it isn't done."""
+    if people_ := sorted(set(re.findall(r"<@([UW]\w+)", text))):
+        text += "\n\nMentions: " + ", ".join(f"{who(u)} ({u})" for u in people_)
+    if not asking.acquire(timeout=100):
         raise Refused("The owner is still busy with another Slack question: try again later")
     try:
-        for i, part in enumerate(parts):
-            if time.time() > latest:
-                raise Refused("There was no time left to ask the owner. Not done.")
-            last = i == len(parts) - 1
-            body = {"title": (f"({i + 1} of {len(parts)}) " if len(parts) > 1 else "") + part, "options": [yes if last else "Next part", "No"]}
-            req = urllib.request.Request(f"{KEEPER}/ask", json.dumps(body).encode(), {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}"})
-            try:
-                with web.open(req, timeout=130) as r:
-                    choice = json.load(r)["choice"]
-            except urllib.error.HTTPError as e:
-                raise Refused("The owner didn't answer the last question: not asked again for 10 minutes. Not done." if e.code == 429 else "The owner couldn't be asked. Not done.") from None
-            except (OSError, ValueError, http.client.HTTPException):
-                raise Refused("The owner couldn't be asked in time. Not done.") from None
-            if choice != 0:
-                raise Refused("The owner said no. Not done; don't ask again unless they bring it up." if choice == 1 else "The owner didn't answer. Not done.")
+        wait = int(min(120, began.at + 230 - time.time()))  # the keeper gives up on the assistant's call at 300 s: the rest is for doing it
+        body = {"title": title, "text": text, "options": [yes, "No"], "wait": wait}
+        req = urllib.request.Request(f"{KEEPER}/ask", json.dumps(body).encode(), {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}"})
+        with web.open(req, timeout=wait + 15) as r:
+            choice = json.load(r)["choice"]
+    except urllib.error.HTTPError as e:
+        raise Refused({400: "Too long to show the owner (50,000 characters at most). Not done.",
+                       429: "The owner has another question open, or didn't answer the last one: try again in 10 minutes. Not done."}.get(e.code, "The owner couldn't be asked. Not done.")) from None
+    except (OSError, ValueError, http.client.HTTPException):
+        raise Refused("The owner couldn't be asked in time. Not done.") from None
     finally:
         asking.release()
+    if choice != 0:
+        raise Refused("The owner said no. Not done; don't ask again unless they bring it up." if choice == 1 else "The owner didn't answer. Not done.")
 
 
 # --- the assistant's tools
@@ -387,7 +362,7 @@ def show_file(ref, start=0):
 def send(to, text, thread=None):
     ch, ts, th = channel(to)
     args = {"channel": ch, "text": text, "thread_ts": thread or th or ts}
-    approve(f"Send to {target(ch, args['thread_ts'])}:\n{text}", "Send")
+    approve(f"Send to {target(ch, args['thread_ts'])}", text, "Send")
     if ch[0] in "UW":
         args["channel"] = api("conversations.open", users=ch)["channel"]["id"]
     r = call("chat.postMessage", patient=False, **args)[0]
@@ -409,7 +384,7 @@ def upload(name, content, to=None, thread=None, comment=None):
     data, thread = content.encode(), thread or th or ts
     if not data:
         raise Refused("The file is empty")
-    approve(f"Upload to {target(ch, thread) if ch else 'my files, private'}, a file named {json.dumps(name, ensure_ascii=False)}" + f", with the comment {json.dumps(comment, ensure_ascii=False)}" * bool(comment) + f". The file:\n{content}", "Upload")
+    approve(f"Upload to {target(ch, thread) if ch else 'my files, private'}", f"File name: {said(name)}\n" + f"Comment: {said(comment)}\n" * bool(comment) + f"\n{content}", "Upload")
     if ch and ch[0] in "UW":
         ch = api("conversations.open", users=ch)["channel"]["id"]
     r = api("files.getUploadURLExternal", filename=name, length=len(data))
@@ -428,13 +403,13 @@ def slack_api(method, args=None):
     if not isinstance(args, dict) or {"token", "patient", "method"} & set(args):
         raise Refused("args: the method's own arguments as an object, without a token")
     if method in WRITE:
-        approve(shown(method, args), "Do it")
+        approve(method, shown(method, args), "Do it")
     out = json.dumps(call(method, patient=method in READ, **args)[0], ensure_ascii=False)
     return NOTE + out[:60000] + f"\n(cut: {len(out)} characters in all; ask for less with limit and cursor)" * (len(out) > 60000)
 
 
 S, N = {"type": "string"}, {"type": "integer"}
-ASKS = " The owner is shown all of it and taps; you get the outcome, so don't ask them yourself first. At most 1700 characters."
+ASKS = " The owner is shown all of it and taps; you get the outcome, so don't ask them yourself first."
 
 
 def tool(name, description, f, required, /, **props):

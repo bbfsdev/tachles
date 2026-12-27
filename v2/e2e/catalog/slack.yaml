@@ -2,6 +2,7 @@
 services:
   slack:
     environment: { SLACK_API: "http://fakeslack:8000/api" }
+    networks: { default: {} }
   fakeslack:
     build: { context: /v2/e2e/fakeslack }
     init: true

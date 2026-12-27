@@ -1,0 +1,21 @@
+# GitHub over its API, with the owner's own classic token (kept on this service's volume): the assistant reads what the
+# owner can see; each change waits for the owner's tap. GitHub's notifications of the kinds they tick are events.
+# Another account is a copy. Cloning and pushing code with git isn't here.
+name: ${PROJECT:-tachles-v2}-github
+services:
+  github:
+    build: .
+    restart: unless-stopped
+    init: true
+    logging: { options: { max-size: 1m, max-file: "3" } }
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    environment: { ADMIN_TOKEN: "${ADMIN_TOKEN}", ASSISTANT: "${ASSISTANT}", HTTPS_PROXY: "http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128" }   # the internet: only its entry's hosts
+    volumes: [data:/data]
+    networks: { svc: { aliases: ["${NAME:?}"] } }
+networks:
+  svc: { external: true, name: "${PROJECT:-tachles-v2}_svc" }
+volumes:
+  data: { name: "${PROJECT:-tachles-v2}_${NAME:?}-data" }

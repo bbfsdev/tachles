@@ -12,9 +12,9 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     mem_limit: 256m
-    environment: { ADMIN_TOKEN: "${ADMIN_TOKEN}", ASSISTANT: "${ASSISTANT}" }
+    environment: { ADMIN_TOKEN: "${ADMIN_TOKEN}", ASSISTANT: "${ASSISTANT}", HTTPS_PROXY: "http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128" }   # the internet: only its entry's hosts
     volumes: [data:/data]
-    networks: { svc: { aliases: ["${NAME:?}"] }, default: {} }
+    networks: { svc: { aliases: ["${NAME:?}"] } }
 networks:
   svc: { external: true, name: "${PROJECT:-tachles-v2}_svc" }
 volumes:

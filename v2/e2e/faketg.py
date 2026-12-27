@@ -65,7 +65,7 @@ class H(BaseHTTPRequestHandler):
             return self.reply(400, {"ok": False, "description": "Bad Request: " + ("TOPIC_ID_INVALID" if method.endswith("ForumTopic") else "message thread not found")})
         if method == "deleteForumTopic":
             gone.add(a["message_thread_id"])
-        mid = next(ids) if method in ("sendMessage", "createForumTopic") else a.get("message_id")
+        mid = next(ids) if method in ("sendMessage", "sendDocument", "createForumTopic") else a.get("message_id")
         with lock:
             sent.append({"n": len(sent), "token": token, "method": method, "params": a, "message_id": mid})
             if method in ("sendMessage", "editMessageText", "editMessageReplyMarkup"):  # what a tap on it carries, as in Telegram
@@ -73,7 +73,7 @@ class H(BaseHTTPRequestHandler):
                 if method == "editMessageText" and "reply_markup" not in a:
                     shown[mid].pop("reply_markup", None)
         self.reply(200, {"ok": True, "result": {"message_id": mid, "chat": {"id": a.get("chat_id")}, "text": a.get("text", "")}
-                         if method in ("sendMessage", "editMessageText") else {"message_thread_id": mid} if method == "createForumTopic" else True})
+                         if method in ("sendMessage", "sendDocument", "editMessageText") else {"message_thread_id": mid} if method == "createForumTopic" else True})
 
     def updates(self, token, a):
         off, end = a.get("offset", 0), time.time() + min(a.get("timeout", 0), 5)

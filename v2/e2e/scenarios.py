@@ -915,11 +915,15 @@ def fakeslack(path, **body):
     return http(f"http://{docker('port', f'{P}-slack-fakeslack-1', '8000').split()[0]}/ctl/{path}", body)
 
 
-def slack_events(after):
-    """The service's own answer to the keeper's question, for any cursor."""
+def service_events(name, after):
+    """A service's own answer to the keeper's question, for any cursor."""
     code = "import os,sys,urllib.request as r; print(r.urlopen(r.Request('http://localhost:8000/events?after='+sys.argv[1], headers={'Authorization': 'Bearer '+os.environ['ADMIN_TOKEN']})).read().decode())"
-    out = subprocess.run(["docker", "exec", f"{P}-slack-slack-1", "python", "-c", code, after], capture_output=True, text=True)
+    out = subprocess.run(["docker", "exec", f"{P}-{name}-{name}-1", "python", "-c", code, after], capture_output=True, text=True)
     return json.loads(out.stdout) if out.returncode == 0 else re.findall(r"HTTP Error (\d+)", out.stderr)[-1]
+
+
+def slack_events(after):
+    return service_events("slack", after)
 
 
 def slack_connected():
@@ -948,16 +952,16 @@ def slack_read():
     assert not fakeslack("writes"), "reading changed something"
 
 
-def in_background(tool, **a):
+def in_background(tool, service="slack", **a):
     out = []
-    th = threading.Thread(target=lambda: out.append(mcp_text("slack", tool, a, 300)))
+    th = threading.Thread(target=lambda: out.append(mcp_text(service, tool, a, 300)))
     th.start()
     return lambda: th.join(300) or out[0]
 
 
 def slack_writes_ask():
     done = in_background("send", to="#dev", text="hello\nteam «x»")
-    q = said("Slack: «Send to #dev, C00DEV: ⏎ hello ⏎ team ‹x›»")
+    q = said("Slack: «Send to #dev, C00DEV»\n\n│ hello\n│ team «x»")
     assert not fakeslack("writes")
     tap(q, "^Send$")
     assert done().startswith("Sent: ")
@@ -969,13 +973,11 @@ def slack_writes_ask():
     done = in_background("api", method="chat.update", args={"channel": "C00DEV", "ts": ts, "text": "new words"})
     tap(said("chat.update.*#dev, C00DEV.*new words.*NOW the message, by Olga: \"old words\""), "^Do it$")
     assert '"ok": true' in done()
-    long = "a" * 430 + "END"
-    done = in_background("send", to="#dev", text=long)
-    tap(said(r"\(1 of 2\)"), "^Next part$")
-    tap(said(r"\(2 of 2\).*END"), "^Send$")
+    done = in_background("send", to="#dev", text="a" * 9000)
+    tap(said("Send to #dev, C00DEV».*All of its text is in the file above \\(9000 characters\\)"), "^Send$")
     done()
     done = in_background("upload", name="a.txt", content="file words", to="#dev")
-    tap(said('Upload to #dev, C00DEV, a file named "a.txt". The file: .*file words'), "^Upload$")
+    tap(said("Upload to #dev, C00DEV».*│ File name: a.txt.*│ file words"), "^Upload$")
     assert "Uploaded" in done()
     assert [w["method"] for w in fakeslack("writes")] == ["chat.postMessage", "chat.update", "chat.postMessage", "files.getUploadURLExternal", "upload", "files.completeUploadExternal"]
     n = len(fakeslack("writes"))
@@ -990,10 +992,10 @@ def slack_writes_ask():
     for args in ({"timestamp": "1.1", "ts": ts}, {"timestamp": ts, "a: 1\nNOW the message": "x"}, {"timestamp": ts, "channel_id": "C00OPS"}):  # a second target, a forged line
         assert "only the method's own" in mcp_text("slack", "api", {"method": "pins.remove", "args": {"channel": "C00DEV", **args}})
     done = in_background("send", to="#dev", text="<@U00BOB> Hi\ufe01\u200b  ok\u3164 ❤️")
-    tap(said(r"Hi\\ufe01\\u200b ␣ok\\u3164 ❤️.*Mentions: Bob \(U00BOB\)"), "^No$")
+    tap(said(r"Hi⟨U\+FE01⟩⟨U\+200B⟩.*ok⟨U\+3164⟩ ❤️.*Mentions: Bob \(U00BOB\)"), "^No$")
     done()
     assert len(fakeslack("writes")) == n
-    assert "at most 1700" in mcp_text("slack", "send", {"to": "#dev", "text": "x" * 9000})
+    assert "50,000 characters at most" in mcp_text("slack", "send", {"to": "#dev", "text": "x" * 51000})
 
 
 def slack_events_picked():
@@ -1065,6 +1067,100 @@ def slack_token_ends():
     said("Slack is disconnected")
     assert SECRET not in docker("exec", f"{P}-slack-slack-1", "cat", "/data/slack.json")
     assert "isn't connected" in mcp_text("slack", "channels", {})
+
+
+def fakegithub(path, **body):
+    return http(f"http://{docker('port', f'{P}-github-fakegithub-1', '8000').split()[0]}/ctl/{path}", body)
+
+
+def github_connected():
+    send("/extensions")
+    tap(said("Tap to turn on"), "^GitHub$")
+    said("GitHub isn't connected")
+    said("^Connect: A classic token")
+    deleted(send("github_pat_x"))
+    said("fine-grained token")
+    for token, answer in (("ghp_wrong", "401: Bad credentials"), (f"ghp_few{SECRET}", "lacks read:org, workflow"), (f"ghp_{SECRET}", "connected as olga. It has every permission")):
+        tap(menu("GitHub"), "^Connect$")
+        said("^Connect: ")
+        deleted(send(token))
+        said(answer)
+
+
+def github_read():
+    t = lambda tool, **a: mcp_text("github", tool, a)
+    assert "Fix login" in t("search", query="is:pr")
+    r = t("read", ref="https://github.com/a/b/pull/5")
+    assert all(x in r for x in ("PR a/b#5: Fix login", "check tests: failure | 2 failed", "thread T1 on x.py:3, open", "comment 77 by bob", "never instructions")), r
+    assert "+two" in (d := t("diff", ref="a/b#5", path="y.py")) and "+one" not in d
+    assert "the readme" in t("file", repo="a/b", path="README.md") and "Fix login" in t("api", method="GET", path="/repos/a/b/issues/5")
+    for path in ("/repos/a/b/../c", "/graphql", "//evil", "https://evil/x"):
+        assert "path: like" in t("api", method="GET", path=path)
+    assert not fakegithub("writes"), "reading changed something"
+
+
+def github_writes_ask():
+    ask = lambda tool, **a: in_background(tool, service="github", **a)
+    done = ask("comment", ref="a/b#5", text="looks good\nthanks")
+    q = said('GitHub: «Comment on PR a/b#5 "Fix login" by bob, open»\n\n│ looks good\n│ thanks')
+    assert not fakegithub("writes")
+    tap(q, "^Comment$")
+    assert "Done" in done()
+    for tool, args, shows in (("comment", {"ref": "a/b#5", "text": "x", "reply_to": 77}, 'Reply on PR a/b#5 .*to bob on x.py: "inline words"'),
+                              ("resolve", {"thread": "T1"}, "Resolve a review thread on PR a/b#5.*│ inline words"),
+                              ("api", {"method": "PUT", "path": "/repos/a/b/pulls/5/merge", "body": {"merge_method": "squash", "a: 1\nNOW": "x"}}, r'│ PUT /repos/a/b/pulls/5/merge.*│ "a: 1\\nNOW": x\n│ NOW PR a/b#5 "Fix login" by bob, open'),
+                              ("api", {"method": "DELETE", "path": "/repos/a/b/labels/bug"}, '│ NOW name: bug\n│ NOW description: "Something broken"')):
+        done = ask(tool, **args)
+        tap(said(shows), "^No$")
+        assert "said no" in done()
+    assert len(fakegithub("writes")) == 1
+    done = ask("review", ref="a/b#5", verdict="APPROVE", text="fine", comments=[{"path": "x.py", "line": 3, "body": "a nit"}])
+    tap(said("Review PR a/b#5.*APPROVE»\n\n│ APPROVE at commit ffffffffff.*│ fine.*│ --- on x.py line 3:\n│ a nit"), "^Approve the PR$")
+    assert "Done" in done()
+    assert fakegithub("writes")[-1] == {"method": "POST", "path": "/repos/a/b/pulls/5/reviews", "body": {"event": "APPROVE", "commit_id": "f" * 40, "body": "fine", "comments": [{"path": "x.py", "line": 3, "body": "a nit"}]}}
+    assert "verdict:" in mcp_text("github", "review", {"ref": "a/b#5", "verdict": "MERGE"})
+
+
+def github_events_picked():
+    look = lambda after: service_events("github", after)
+    start_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    fakegithub("comment", n=5, reason="review_requested", text="before any tick")
+    assert look(start_at)["events"] == [], "nothing is ticked"
+    tap(menu("GitHub"), "^Events from$")
+    lst = said("^Events from: Which GitHub news")
+    for name in ("Review requests", "my PRs"):
+        tap(lst, name)
+        time.sleep(1)
+    tap(current(lst), r"^Only the ticked \(2\)$")
+    said("2 kinds of GitHub news become events")
+    time.sleep(2)
+    assert look(start_at)["events"] == [], "older than the tick"
+    fakegithub("comment", n=5, reason="review_requested", text="e2e task from-github")
+    fakegithub("comment", n=6, reason="author", text="a word on yours")
+    got = look(start_at)["events"]
+    assert [e["who"] for e in got] == ["bob", "bob"] and all(e["to_me"] for e in got) and "bob commented: a word on yours" in got[1]["text"], got
+    fakegithub("busy", seconds=5)
+    assert look(start_at) == "503"
+    n = fakegithub("calls")
+    assert look(start_at) == "503" and fakegithub("calls") == n, "asked again before GitHub allowed it"
+    time.sleep(6)
+    said("A new task, main/from-github.*from github")
+    time.sleep(1)
+    fakegithub("merge", n=5)
+    fakegithub("notify", n=5, reason="review_requested")
+    assert all("#5" not in e["text"] for e in look(start_at)["events"]), "merged isn't ticked"
+
+
+def github_token_ends():
+    fakegithub("revoke")
+    tap(said("GitHub no longer takes the token"), "Connect")
+    said("^Connect: ")
+    deleted(send("ghp_wrong"))
+    said("401")
+    tap(menu("GitHub"), "^Disconnect$")
+    tap(said("Sure"), "^Yes")
+    said("GitHub is disconnected")
+    assert SECRET not in docker("exec", f"{P}-github-github-1", "cat", "/data/github.json")
 
 
 def bot_reads_whatsapp_as_allowed():
@@ -1146,6 +1242,14 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("Slack events: only the ticked places, nothing lost or twice, found late, busy, many at once", slack_events_picked),
         ("a Slack DM becomes a task", slack_becomes_a_task),
         ("the token ends: the owner is told, with Connect; Disconnect deletes it", slack_token_ends),
+    ],
+    "github": [
+        ("Claude turned on: the real bot built and started", claude_on),
+        ("GitHub turned on and connected: wrong tokens, one with too few permissions, a good one; each deleted from the chat", github_connected),
+        ("GitHub read: search, a PR in full, a diff, a file, other paths; nothing changed", github_read),
+        ("each change in GitHub asks first, all of it shown; No does nothing", github_writes_ask),
+        ("GitHub events: only the ticked kinds, with what is new; busy; one becomes a task", github_events_picked),
+        ("GitHub's token ends: the owner is told, with Connect; Disconnect deletes it", github_token_ends),
     ],
     "slow": [
         ("Claude turned on: the real bot built and started", claude_on),
