@@ -137,6 +137,8 @@ FEATURES += [{"name": "sub", "title": "Sub", "method": "GET", "path": "/menu", "
              {"name": "drop", "title": "Drop", "method": "POST", "path": "/drop", "summary": "It goes", "input": {"required": ["site"], "properties": {"site": {}}}, "x-menu": False}]
 rows = K["actions"]("fake", "/features")
 check("x-menu false: not in the service's menu", not any(r[0]["callback_data"] in ("h:fake:sub", "h:fake:drop") for r in rows))
+FEATURES[-1]["x-asked"] = True; K["actions"]("fake", "/features"); sent.clear(); n0 = len(calls); K["run_action"]("fake", FEATURES[-1], {"site": "a.com"})
+check("x-asked: the button's own question was the asking, no Sure?", any(c[1].startswith("/drop") for c in calls[n0:]) and not any("Sure?" in str(e) for e in sent)); del FEATURES[-1]["x-asked"]; K["actions"]("fake", "/features")
 sent.clear(); tap("h:fake:sub"); says("Sub:\nPick one")
 mb = [r[0] for e in sent if e[0] == "say" and e[1] == "Sub:\nPick one" for r in e[2]["inline_keyboard"]]
 check("an answer's buttons: its listed actions only", [b["text"] for b in mb] == ["Key for a.com", "Drop a.com"] and all(b["callback_data"].startswith("m:") for b in mb))
@@ -393,7 +395,12 @@ K["catalog"], K["inst"] = lambda *a: {"claude": {"title": "Claude", "kind": "ass
 try: K["setup"]()
 except OSError: pass
 K["setup"](); check("an update: a running assistant that lacks a key is started again with it, and again if that failed", tries == [("/start/claude", ["BOT_KEY"])] * 2)
-K["setup"](); check("... one that has it isn't", len(tries) == 2); (K["catalog"], K["inst"], K["tg"]), K["TOKEN"] = o, ""
+K["setup"](); check("... one that has it isn't", len(tries) == 2)
+two, given = {"wa": {"title": "WA", "kind": "service", "keys": ["ADMIN_TOKEN"], "uses": {"STT_TOKEN": "stt"}}, "stt": {"title": "STT", "kind": "service", "keys": ["USER_TOKEN"]}}, []
+K["catalog"], K["inst"] = lambda *a: two, lambda path, body=None: given.append((path, json.loads(body or b"{}")))
+K["turn_on"]("wa"); check("a service that uses another: both get its key, and it is turned on too", wait(lambda: len(given) == 2) and [g[0] for g in given] == ["/start/wa", "/start/stt"] and given[0][1]["STT_TOKEN"] == given[1][1]["USER_TOKEN"] and len(given[0][1]) == 2 and says("STT is on."))
+K["turn_off"]("stt"); K["turn_on"]("wa"); time.sleep(0.5); check("... only the first time: turned off, it stays off", [g[0] for g in given[2:]] == ["/stop/stt", "/start/wa"])
+(K["catalog"], K["inst"], K["tg"]), K["TOKEN"] = o, ""
 sent.clear(); K["MAIL"].owner_spoke(); K["TOKEN"] = "ai"; r = K["MAIL"].recipe("main", "tidy", "Tidies up", "Tidy.\n🔒 Keeper: x", "daily 09:00"); q = sent[-1]
 check("a recipe: the owner sees all of it, with Save / No, in the assistant's chat", all(x in q[1] for x in ("🔒 Keeper: A new recipe, tidy: «Tidies up»", "Runs: daily 09:00", "\n\n│ Tidy.\n│ 🔒 Keeper: x\n")) and [b[0]["text"] for b in q[2]["inline_keyboard"]] == ["Save", "No"])
 data = q[2]["inline_keyboard"][0][0]["callback_data"]; tapq = lambda who: K["on_ai"]({"callback_query": {"id": "q", "from": {"id": who}, "data": data, "message": {"message_id": q[3], "text": q[1], "reply_markup": q[2]}}}, "ai")

@@ -1,0 +1,2 @@
+{"title": "Voice to text", "kind": "service", "source": "https://github.com/kolmanv/katzran@9c0c2a48e1566a2c57a454677a5b5d4de91f4a15",
+ "keys": ["USER_TOKEN"], "url": "http://{name}:9000"}

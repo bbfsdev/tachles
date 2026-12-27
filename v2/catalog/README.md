@@ -21,6 +21,7 @@ in the keeper, the installer or the bot changes for it.
 | `watch` | The name of an owner action (a GET) the keeper runs every 10 minutes; when its answer offers an action, the owner is told once, with its button (e.g. `status`: WhatsApp was unlinked) |
 | `events` | The path that tells the keeper what is new, e.g. `/events`: this service is a source of events (below) |
 | `hosts` | Internet hosts it needs, e.g. `["mmg.whatsapp.net"]`, when it is on no network with internet: it reaches these alone, port 443, through the keeper: `HTTPS_PROXY: http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128` |
+| `uses` | Other services it calls, e.g. `{"KATZRAN_TOKEN": "katzran"}`: the environment variable that gets that service's `USER_TOKEN`. The keeper makes the key and turns that service on with this one, the first time; they talk directly, at its `url`. Must work while the other is off. A service made to be used lists `USER_TOKEN` in its `keys` |
 | `with_assistant` | `true`: turned on together with the assistant, the first time |
 
 `compose.yaml`: one compose project, `name: ${PROJECT:-tachles-v2}-<name>`. Build from `${SRC}` or use pinned images. Join the
@@ -44,6 +45,7 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   (so secret and file inputs only on those; an empty tick list sends no value in a GET).
   The answer is JSON; the keeper shows it as text (a list one line each, an object `key: value · ...`). An action that
   changes something and takes no input asks the owner "Sure?" first.
+  `"x-asked": true`: no "Sure?", for an action whose button comes with the question itself (an offer).
   An action with `"x-menu": false` isn't in the menu; it is reached through an answer's buttons: `{"next": {"text": "...",
   "actions": [{"name": "website", "title": "a.com ✓", "args": {"site": "a.com"}}]}}` gives a button per listed action,
   its `args` already given (not asked again). That's how a service nests menus (Websites → a website → an account). A change still asks "Sure?"
@@ -106,6 +108,7 @@ session. The keeper never stores them and never forwards them.
 
 ## Examples
 
+- `katzran/`: Voice to text, for other services only (`uses`): no tools, no owner actions, one for the whole system.
 - `galshan/`: Web Browsing. Tools `browse` (with `account`) and `accounts`; it keeps the owner's websites and accounts
   on its volume and asks through `/ask` before a new site. Owner actions at `/features`: websites, sign in with a
   password (secret) or cookies (file), add cookies, rename and remove (the current accounts as choices), status, stop.

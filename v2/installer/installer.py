@@ -113,7 +113,7 @@ class Api(BaseHTTPRequestHandler):
         up = set(subprocess.run(["docker", "ps", "--format", '{{.Label "com.docker.compose.project"}}'], capture_output=True, text=True).stdout.split())
         cat = catalog()
         entries = {n: e for n in [*cat, *copies.split(",")] if (e := entry(n, cat))}
-        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": f"{P}-{n}" in up, **{k: e[k] for k in ("keys", "url", "mcp", "copies", "features", "first", "watch", "with_assistant", "events", "hosts") if k in e}}
+        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": f"{P}-{n}" in up, **{k: e[k] for k in ("keys", "url", "mcp", "copies", "features", "first", "watch", "with_assistant", "events", "hosts", "uses") if k in e}}
                                     for n, e in entries.items()}))
 
     def do_POST(self):
@@ -143,7 +143,7 @@ class Api(BaseHTTPRequestHandler):
             return (404,)
         try:  # the entry's keys: the keeper generates and keeps them, and sends them with every start
             keys = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 5000)) or b"{}")
-            if set(keys) != set(e.get("keys", [])) or not all(re.fullmatch(r"[\w-]{32,128}", v) for v in keys.values()):
+            if set(keys) != {*e.get("keys", []), *e.get("uses", {})} or not all(re.fullmatch(r"[\w-]{32,128}", v) for v in keys.values()):
                 return (400,)
         except (ValueError, TypeError, AttributeError):
             return (400,)

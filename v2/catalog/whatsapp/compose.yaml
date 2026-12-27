@@ -45,6 +45,9 @@ services:
       ADMIN_TOKEN: ${ADMIN_TOKEN}
       ASSISTANT: ${ASSISTANT}   # the assistant's token: it reads the chats the owner picks in Choose chats
       HTTPS_PROXY: http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128   # for pictures, files and voice notes; the keeper lets through only entry.json's "hosts"
+      KEEPER_URL: http://tachles_keeper:8082   # asks the owner before a long recording is made text
+      KATZRAN_URL: http://katzran:9000   # voice notes to text; while it is off they stay without
+      KATZRAN_TOKEN: ${KATZRAN_TOKEN}
       PUBLIC_HOST: ${NAME:?}:8000   # its address on the keeper's network
     volumes: [gateway-data:/data]
     networks: { wa: {}, svc: { aliases: ["${NAME:?}"] } }

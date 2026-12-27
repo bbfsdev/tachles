@@ -1,0 +1,4 @@
+# End-to-end runs only: a stand-in with the same API, instead of 2 GB of models.
+services:
+  katzran:
+    build: !override { context: /v2/e2e/fakekatzran }

@@ -316,7 +316,7 @@ def run_action(name, f, args=None, asked=False):
         want["action"] = {"name": name, "f": f, "args": args, "key": k, "hide": hide}
         return say(q + {"file": " Send the file; it is deleted from this chat right away.", "secret": " It is deleted from this chat right away."}.get(hide, ""))
     which = f" ({', '.join(map(str, args.values()))[:200]})" if args else ""  # a menu button's preset inputs, e.g. the website
-    if f["method"] != "GET" and not asked and choose(f"{title}{which}: {f.get('summary', '')}. Sure?", ["Yes", "No"]) != 0:
+    if f["method"] != "GET" and not asked and not f.get("x-asked") and choose(f"{title}{which}: {f.get('summary', '')}. Sure?", ["Yes", "No"]) != 0:
         return say(f"{title}: not done.")
     try:
         get = f["method"] == "GET"  # a GET's inputs go in the address
@@ -401,12 +401,14 @@ def turn_on(name, code=None):
         inst(f"/signin/{name}/code", code.encode())
     say(f"Starting {e['title']}…" + (" The first time takes a few minutes." if name not in services() else ""))
     keys = service(name, e.get("keys", [])).get("keys", {})
-    if link := inst(f"/start/{name}", json.dumps({k: keys[k] for k in e.get("keys", [])}).encode()):  # it needs a sign-in first
+    lent = {k: service(n, ["USER_TOKEN"])["keys"]["USER_TOKEN"] for k, n in e.get("uses", {}).items()}  # of the services it uses, on or not
+    if link := inst(f"/start/{name}", json.dumps({**{k: keys[k] for k in e.get("keys", [])}, **lent}).encode()):  # it needs a sign-in first
         want["signin"] = name
         return say(f"Sign in to {e['title']}: {link}\nThen paste the code you get here.")
     service(name, started=e.get("keys", []))
     cached[0] = 0  # a new copy: the bot's catalog and the service calls see it now
     say(f"{e['title']} is ready. Open @{username(TOKEN)} and say hi." if e["kind"] == "assistant" else f"{e['title']} is on.")
+    bg(lambda: [turn_on(n) for n in e.get("uses", {}).values() if "started" not in services()[n]])  # the first time only: turned off by the owner, it stays off
     if (first := e.get("first")) and e.get("features"):  # what to do right away, e.g. link it: the service's own action, once it answers
         for _ in range(6):  # each try waits up to 30 s for a starting service
             if actions(name, e["features"]) and cut(first) in handlers[name]:

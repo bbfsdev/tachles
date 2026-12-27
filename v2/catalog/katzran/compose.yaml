@@ -1,0 +1,20 @@
+# Voice to text: katzran, one for the whole system, for the services that name it in their "uses" (WhatsApp's voice notes).
+# On the processor, no internet, keeps nothing: audio and text are only in its memory. The first build downloads its models (2 GB).
+name: ${PROJECT:-tachles-v2}-katzran
+services:
+  katzran:
+    build: ${SRC}
+    restart: unless-stopped
+    init: true
+    logging: { options: { max-size: 1m, max-file: "3" } }
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 4g   # measured: 1.6 GB while working, 0.25 idle
+    memswap_limit: 4g   # no swap: what it hears never reaches the disk
+    cpus: 4
+    environment: { TOKEN: "${USER_TOKEN}", LONG_CALLERS: token }   # over 15 minutes only when the caller says the owner approved it
+    networks: { svc: { aliases: [katzran] } }
+networks:
+  svc: { external: true, name: "${PROJECT:-tachles-v2}_svc" }
