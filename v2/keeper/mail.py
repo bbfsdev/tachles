@@ -38,6 +38,7 @@ class Mailbox:
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         self.lock = threading.RLock()
+        self.leaving = threading.Lock()  # one hide or close at a time: Telegram is asked in the middle
         if "topic" not in {c["name"] for c in self.rows("SELECT name FROM pragma_table_info('addresses')")}:
             self.run("ALTER TABLE addresses ADD COLUMN topic INTEGER")  # the owner's Telegram topic for it: they talk to it directly
         self.tell = lambda address, text: None  # the keeper's word in that topic
@@ -327,8 +328,8 @@ class Mailbox:
             return {"address": address, **self.send(me, address, "task", text)}
 
     def may_leave(self, me, address):
-        """Who may hide or close it: the owner, main, its project; when the owner has its topic open, or for the session
-        itself, only while it answers the owner's words."""
+        """Who may hide or close it: the owner and main, always (main is only told to wait for the owner's word); its project,
+        but with a topic open only while it answers the owner's words; the session itself, only then."""
         a = self.at(address)
         asked = self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND kind = 'said' AND status = 'taken'", me)
         if address == "main" or not (me in ("owner", "main") or me == address and asked or me == a["parent"] and (asked or not a["topic"])):
@@ -337,29 +338,33 @@ class Mailbox:
 
     def leave(self, me, a, text):
         """Its topic goes; main tells the owner itself."""
+        if not a["topic"]:
+            return
         lost = self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND (status IN ('new', 'unread') OR status = 'taken' AND ?)", a["address"], me != a["address"])
+        text = f"{a['address']} {text}" + " What you wrote there last was not answered." * bool(lost)
         try:
-            if a["topic"]:
-                self.on_leave(a["address"], f"{a['address']} {text}{' What you wrote there last was not answered.' if lost else ''}" if lost or me != "main" else "")
+            self.on_leave(a["address"], text if lost or me != "main" else "")
         except Exception as e:  # Telegram's answer
             self.run("UPDATE addresses SET closed = ? WHERE address = ?", a["closed"], a["address"])
             raise Refused(f"its topic couldn't be deleted ({type(e).__name__}), so nothing changed: try again")
 
     def hide(self, me, address):
         """Not now: no topic, still open."""
-        if (a := self.may_leave(me, address))["closed"]:
-            raise Refused("it is closed already; closing it again removes its topic")
-        self.leave(me, a, "is hidden, not closed. Ask here to open it.")
+        with self.leaving:
+            if (a := self.may_leave(me, address))["closed"]:
+                raise Refused("it is closed already; closing it again removes its topic")
+            self.leave(me, a, "is hidden, not closed. Ask here to open it.")
         return "hidden"
 
     def close(self, me, address):
-        with self.together():
-            a = self.may_leave(me, address)
-            if still := self.rows("SELECT address FROM addresses WHERE parent = ? AND closed IS NULL", address):
-                raise Refused("still open under it: " + ", ".join(a["address"] for a in still))
-            self.run("UPDATE addresses SET closed = ? WHERE address = ? AND closed IS NULL", time.time(), address)
-        self.leave(me, a, "is closed. Ask here to open it again.")
-        self.turn(address, False)
+        with self.leaving:
+            with self.together():
+                a = self.may_leave(me, address)
+                if still := self.rows("SELECT address FROM addresses WHERE parent = ? AND closed IS NULL", address):
+                    raise Refused("still open under it: " + ", ".join(a["address"] for a in still))
+                self.run("UPDATE addresses SET closed = ? WHERE address = ? AND closed IS NULL", time.time(), address)
+            self.leave(me, a, "is closed. Ask here to open it again.")
+            self.turn(address, False)
         return "closed"
 
     def shown(self, me, text, file=None):

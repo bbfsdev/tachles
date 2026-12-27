@@ -596,6 +596,8 @@ def open_topic(address):
             except urllib.error.HTTPError:
                 if thread(address):  # it isn't that the topic was deleted (tg)
                     raise
+        if MAIL.at(address)["closed"]:  # just now
+            raise Refused("it is closed")
         new_topic(address)
         if not MAIL.row("SELECT 1 FROM mail WHERE recipient = ? AND status = 'new'", address):  # e.g. just opened: its task comes first
             MAIL.hear(address, "[keeper] The owner opened a topic for you and reads it. In two or three lines: where this stands, and what you need from them, if anything.", "keeper")
@@ -623,11 +625,14 @@ MAIL.on_leave = drop_topic
 
 
 def leave(how, address, **where):
-    """/hide or /close in a task's topic."""
+    """/hide or /close in a task's topic, or in one that belongs to no task."""
     try:
-        getattr(MAIL, how)("owner", address)
-    except Refused as e:
-        keeper_says(str(e), **where)
+        if address:
+            getattr(MAIL, how)("owner", address)
+        else:
+            tg("deleteForumTopic", chat_id=OWNER, **where)
+    except (Refused, OSError) as e:
+        keeper_says(str(e) if address else "That didn't work. Try again.", **where)
 
 
 def topic_of(m):
@@ -640,7 +645,10 @@ def on_words(text, **where):
     a = MAIL.at_topic(topic) if topic else MAIL.at("main")
     main = a and a["address"] == "main"
     if text in ("/hide", "/close"):
-        bg(tg, "deleteForumTopic", chat_id=OWNER, message_thread_id=topic) if not a else bg(leave, text[1:], a["address"], **where) if not main else bg(keeper_says, f"Write {text} in a task's topic, or tell your assistant which task.", **where)
+        if main:
+            bg(keeper_says, f"Write {text} in a task's topic, or tell your assistant which task.", **where)
+        else:
+            bg(leave, text[1:], a and a["address"], **where)
     elif main:  # its topic, or outside topics
         if not a["topic"]:
             bg(main_topic)

@@ -3,6 +3,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 
 import mail
 from mail import Mailbox, Refused
@@ -175,6 +177,11 @@ check("hide on a closed one: said so", "closed already" in refused(M.hide, "main
 M.owner_spoke(); M.open("main", "task", "self", "Self", "again"); M.set_topic("main/self", 79); M.close("main", "main/self"); check("closed by main: it says so itself", said_[-1] == ("main/self", ""))
 M.owner_spoke(); M.open("main", "task", "self", "Self", "go"); M.set_topic("main/self", 80); M.hide("owner", "main/self"); check("hidden: still open", said_[-1][1].startswith("main/self is hidden") and not M.at("main/self")["closed"] and refused(M.hide, "main", "main"))
 def boom(*a): raise OSError()
+slow = threading.Event(); order = []
+def first(a, t): order.append(t); slow.wait(5); raise OSError()
+M.set_topic("main/self", 82); M.on_leave = first; t1 = threading.Thread(target=lambda: refused(M.hide, "owner", "main/self")); t1.start(); time.sleep(0.1)
+t2 = threading.Thread(target=lambda: M.close("owner", "main/self")); t2.start(); time.sleep(0.1); M.on_leave = lambda a, t: (order.append(t), M.set_topic(a, None)); slow.set(); t1.join(5); t2.join(5)
+check("/hide fails while /close waits: closed all the same", len(order) == 2 and M.at("main/self")["closed"]); M.run("UPDATE addresses SET closed = NULL WHERE address = 'main/self'")
 M.on_leave = boom; M.set_topic("main/self", 81); check("its topic can't be deleted: nothing changes", "try again" in refused(M.close, "main", "main/self") and not M.at("main/self")["closed"]); M.on_leave = lambda *a: None
 
 check("... not for a closed one", refused(M.topic, "main", "main/top") and len(asked_) == 1)

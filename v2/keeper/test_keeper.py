@@ -314,6 +314,11 @@ MAIL.set_topic("main/a", 501); K["tg"] = lambda m, *a, **p: gone(403, b"")() if 
 K["tg"] = tg2; owner("/hide", 501); check("/hide: the topic goes, the task stays open; the main chat is told", inmain("main/a is hidden") and MAIL.at("main/a")["topic"] is None and not MAIL.at("main/a")["closed"])
 MAIL.set_topic("main/a", 501); owner("/close", 501); check("/close: closed too", inmain("main/a is closed") and wait(lambda: MAIL.at("main/a")["closed"]) and MAIL.at("main/a")["topic"] is None); REOPEN()
 topics.clear(); owner("/close", 999); check("a topic of no task: it goes", wait(lambda: any(m == "deleteForumTopic" and p["message_thread_id"] == 999 for m, p in topics)))
+K["tg"] = lambda m, *a, **p: gone(403, b"")() if m == "deleteForumTopic" else tg2(m, *a, **p); topics.clear(); owner("/close", 999); check("... or it is said there", wait(lambda: any(p.get("message_thread_id") == 999 and "didn't work" in p.get("text", "") for m, p in topics))); K["tg"] = tg2
+MAIL.close("main", "main/a"); topics.clear()
+try: K["open_topic"]("main/a"); no = False
+except Exception: no = True
+check("closed just now: no topic made for it", no and not topics); REOPEN()
 MAIL.set_topic("main", 900); owner("/close", 900); check("... not the main chat", inmain("in a task's topic") and not MAIL.at("main")["closed"] and MAIL.at("main")["topic"] == 900 and K["inbox"].empty())
 MAIL.set_topic("main/a", 501); K["tg"], o = real_tg, urllib.request.urlopen; urllib.request.urlopen = gone(400, b"Bad Request: message thread not found")
 try: K["write"]("x", message_thread_id=501)
