@@ -1,3 +1,3 @@
-{"title": "WhatsApp", "kind": "service", "source": "https://github.com/kolmanv/wa-gateway@25c514752df74bb2332c015a0e3509c4725db4d0",
+{"title": "WhatsApp", "kind": "service", "source": "https://github.com/kolmanv/wa-gateway@44b1cd55cdebebaf92d0538f5750d21677ce1abb",
  "keys": ["WAHA_API_KEY", "WEBHOOK_HMAC_KEY", "ADMIN_TOKEN", "ASSISTANT"], "url": "http://{name}:8000", "mcp": true, "copies": true, "features": "/admin/features", "first": "status", "watch": "status", "events": "/admin/events",
   "hosts": ["mmg.whatsapp.net"], "uses": {"KATZRAN_TOKEN": "katzran"}}

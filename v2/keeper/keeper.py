@@ -42,8 +42,12 @@ offered = {}  # catalog name -> when the bot last offered it
 handlers = {}  # service -> {button name: action}, as its last menu showed them (its features path, with the admin key)
 menus = {}  # short id -> (service, button name, preset inputs): the buttons a service's answer offered (next.actions)
 OFFERS = "/home/keeper/offers.json"  # the last 100 of them from /offer: a question may be answered days later, after a restart
-if os.path.exists(OFFERS):
-    menus.update(json.load(open(OFFERS)))
+
+def offers():
+    return json.load(open(OFFERS)) if os.path.exists(OFFERS) else {}
+
+
+menus.update(offers())
 tapped = set()  # catalog messages already answered
 SERVICES = "/home/keeper/services.json"  # per catalog entry: its generated keys (the assistant's token among them)
 services_lock = threading.Lock()
@@ -337,6 +341,7 @@ def run_action(name, f, args=None, asked=False):
     b = None if ask else handlers.get(name, {}).get(cut(a.get("name", "")))  # else a button, for one of its listed actions
     if len(menus) > 2000:
         menus.clear()  # old buttons then say it didn't work
+        menus.update(offers())
     # a button for the next action, its given inputs kept; and the answer's buttons
     rows = ([menu_button(name, {**b, "args": pre}) if pre else act_button(name, b)] if b else []) + [menu_button(name, x) for x in (nxt.get("actions") or [])[:20]
                                                    if isinstance(x, dict) and cut(str(x.get("name", ""))) in handlers.get(name, {})]
@@ -1143,11 +1148,12 @@ class Svc(Base):
             if cut(req["action"]["name"]) not in handlers[name]:
                 raise ValueError("not one of its actions")
             b = menu_button(name, req["action"])
-            old = json.load(open(OFFERS)) if os.path.exists(OFFERS) else {}
             k = b[0]["callback_data"][2:]
-            with open(OFFERS + ".tmp", "w") as f:
-                json.dump(dict([*((x, v) for x, v in old.items() if x != k), (k, menus[k])][-100:]), f)
-            os.replace(OFFERS + ".tmp", OFFERS)
+            with services_lock:
+                kept = [*((x, v) for x, v in offers().items() if x != k), (k, menus[k])]
+                with open(OFFERS + ".tmp", "w") as f:
+                    json.dump(dict(kept[-100:]), f)
+                os.replace(OFFERS + ".tmp", OFFERS)
             post(f'{title}: {quoted(req["title"])}', [b], ai=True)
         except Exception as e:
             svc_quiet.pop(("/offer", name), None)  # nothing was offered
