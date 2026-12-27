@@ -156,7 +156,7 @@ class Events(Assistant):
                 es = [e for e in self.rows("SELECT * FROM events WHERE given AND result IS NULL ORDER BY id") if e["id"] in ids]
                 if es:
                     {"nothing": self.is_nothing, "news": self.is_news, "update": self.is_update, "task": self.is_task}[item["is"]](es, item)
-            except (Refused, KeyError, TypeError, ValueError, AttributeError) as e:
+            except (Refused, KeyError, TypeError, ValueError, AttributeError, OverflowError) as e:
                 print(f"sorter: {type(e).__name__}")
         self.batch = BATCH
         with self.together():
@@ -209,18 +209,20 @@ class Events(Assistant):
         """A new task, or a closed one again, as main opens one: with main's limit on how many without a word from the owner."""
         e = next((e for e in es if not e["mine"]), es[0])
         fields = {k: v for k, v in {**fields, "asker": self.name(e) if e["who"] or e["mine"] else "", "source": flat(e["link"], 500)}.items() if v} if type == "task" and not again else fields
+        done = "Opened again" if again else "A new task"
         try:
             with self.together():
                 self.open("main", type, name, title, self.words(es, what, address), parent, **fields)
                 self.result(es, "update" if again else "task", what if again else title, address)
-        except Refused as why:
-            if again:
-                raise
+        except Refused as why:  # the limit: news, and an urgent one is said at once all the same
             print(f"sorter: {why}")
-            return self.is_news(es, {"text": f"{title}: {what}", "maybe": True})
-        pri = self.at(address)["pri"] or ""
+            self.is_news(es, {"text": f"{address if again else title}: {what}", "maybe": True})
+            done = "Not opened, many are new since you last wrote here"
+        pri = (self.at(address)["pri"] if again else fields.get("pri")) or ""
+        if done.startswith("Not") and pri not in ("P0", "P1"):
+            return
         try:
-            self.on_event(f"{'Opened again' if again else 'A new task'}, {address}{f' ({pri})' * bool(pri)}, from {', '.join(sorted({e['source'] for e in es}))}: ", f"{title} ({', '.join(dict.fromkeys(e['who'] for e in es if e['who']))})", pri in ("P0", "P1"))
+            self.on_event(f"{done}, {address}{f' ({pri})' * bool(pri)}, from {', '.join(sorted({e['source'] for e in es}))}: ", f"{title} ({', '.join(dict.fromkeys(e['who'] for e in es if e['who']))})", pri in ("P0", "P1"))
         except Exception as err:  # Telegram's answer: the task is there all the same
             print(f"events: {type(err).__name__}")
 

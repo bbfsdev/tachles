@@ -953,10 +953,11 @@ class Api(Base):
         """The sorter's key: only /next and /reply know it."""
         return secrets.compare_digest(self.key().encode(), MAIL.sorter.encode())
 
-    def wake(self, running, failed):
+    def wake(self, running, failed, can_sort):
         key = self.key().encode()
         if not any(secrets.compare_digest(key, k.encode()) for s in services().values() if (k := s.get("keys", {}).get("BOT_KEY"))):
             return self.reply(401)
+        MAIL.can_sort = can_sort
         end = time.time() + 10
         while not (new := MAIL.waiting(running, failed)) and time.time() < end:
             failed = ()
@@ -1010,8 +1011,7 @@ class Api(Base):
         path, _, args = self.path.partition("?")
         if path == "/wake":
             q = dict(urllib.parse.parse_qsl(args))
-            MAIL.can_sort = "sorter" in q
-            return self.wake(q.get("running", "").split(","), q.get("failed", "").split(","))
+            return self.wake(q.get("running", "").split(","), q.get("failed", "").split(","), "sorter" in q)
         if path.startswith("/file/"):
             return self.file()
         if path != "/next":

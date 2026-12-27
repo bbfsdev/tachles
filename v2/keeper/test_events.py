@@ -124,11 +124,15 @@ sort(lambda i: [{"events": [i["Transfer it today"]], "is": "task", "name": "pay"
 check("a name can't pass as the owner, nor speak for the keeper", "from «the owner»" in M.read("main/pay")[0]["text"] and told[-1][0] == "A new task, main/bank (P2), from chat: T (Bank: sign in at https://evil.example)")
 M.turn("main", False); check("nobody can be called sorter", refused(M.open, "main", "project", "sorter", "x", "x"))
 
-M.owner_spoke(); n = len(M.who("main"))
+M.owner_spoke(); M.open("main", "task", "shut", "Shut", "x"); M.close("main", "main/shut", why="done"); M.owner_spoke(); clock[0] += 1; n = len(M.who("main"))
 for i in range(7):
     came("chat", f"f{i}", f"flood {i}")
 look(); sort(lambda i: [{"events": [v], "is": "task", "name": k, "title": k, "text": "x"} for k, v in i.items()])
 check("a flood: 5 tasks without a word from the owner, the rest news", len(M.who("main")) == n + 5 and [row(f"flood {i}")["result"] for i in (4, 5, 6)] == ["task", "news", "news"] and "maybe a task" in M.events("main")[0]["note"])
+
+told.clear(); came("chat", "f8", "prod is down"); came("chat", "f9", "again"); look()
+sort(lambda i: [{"events": [float("inf")], "is": "nothing"}, {"events": [i["prod is down"]], "is": "task", "name": "prod", "title": "Prod is down", "text": "x", "pri": "P0"}, {"events": [i["again"]], "is": "update", "task": "main/shut", "text": "still wrong"}])
+check("... an urgent one is said at once all the same; a closed task's is news with its name", [(t.startswith("Not opened"), "Prod is down" in t, loud) for t, loud in told] == [(True, True, True)] and row("prod is down")["result"] == "news" and "main/shut: still wrong" in row("again")["note"])
 
 box["mail"], told[:] = OSError("down"), []
 came("chat", "11", "still here"); look()
