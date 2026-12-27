@@ -5,6 +5,8 @@ module.exports = {
   // Its own settings files don't count: the bot can write those, and an allow rule or a hook in one would widen its limits.
   // No plan mode: leaving it would end auto mode.
   _meta: { claudeCode: { options: { disallowedTools: ['WebFetch', 'EnterPlanMode', 'ExitPlanMode'], settingSources: [], allowDangerouslySkipPermissions: false } } },
+  // The sorter reads what strangers wrote: no tools at all, nothing kept, a cheaper model
+  sorter: { claudeCode: { options: { tools: [], settingSources: [], allowDangerouslySkipPermissions: false, model: 'sonnet', persistSession: false } } },
   modes: { unasked: 'auto', ask: 'default' },
   recipes: '/etc/claude-code/.claude/skills',  // the owner's, read-only
   tooLoose: 'acceptEdits',  // the adapter's stand-in on a model without auto mode: it would edit files unasked

@@ -19,6 +19,7 @@ in the keeper, the installer or the bot changes for it.
 | `first` | The name of an owner action to run right after it is turned on, e.g. `status` (which can lead on to linking it) |
 | `copies` | `true`: the owner may add more of it (one container set each, see Accounts) |
 | `watch` | The name of an owner action (a GET) the keeper runs every 10 minutes; when its answer offers an action, the owner is told once, with its button (e.g. `status`: WhatsApp was unlinked) |
+| `events` | The path that tells the keeper what is new, e.g. `/events`: this service is a source of events (below) |
 | `with_assistant` | `true`: turned on together with the assistant, the first time |
 
 `compose.yaml`: one compose project, `name: ${PROJECT:-tachles-v2}-<name>`. Build from `${SRC}` or use pinned images. Join the
@@ -65,6 +66,14 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   "title", "args"}}` (one of its listed actions, as in an answer's buttons) → 200 without waiting for the owner (the keeper reads the action list meanwhile, so the service must be able to answer).
   The offer shows in the assistant's chat; a tap runs the action in the keeper chat, so what it asks (a file, a
   password) never goes through the assistant's. 429 within a minute of the last one, 400 not one of its actions, 502 not sent. E.g. "this site has a sign-in".
+
+- **Events: `GET <events>?after=<cursor>`** with the `ADMIN_TOKEN`, every 3 minutes in the owner's day: what is new since that cursor, the
+  oldest first, 100 at most → `{"cursor": "...", "events": [...]}`. An empty `after` (the first time): only the cursor to start from, no events.
+  An event, the same for every source: `key` (its own id, never reused), `text`, `time` (Unix), `who`, `place` (the chat, mailbox, calendar, repo), `thread`
+  (what belongs together), `link`, `to_me` (addressed to the owner), `mine` (the owner wrote it), `before` (up to 5 earlier items of the thread,
+  `[{"who", "text"}]`). Only `key` and `text` are needed. The keeper keeps each once and gives all sources' events together to the sorter, an AI
+  without tools, which makes them tasks, updates of tasks, news or nothing by the owner's `sort-events` recipe. **The owner picks the places**
+  (chats, mailboxes ...) in an owner action of the service, none at first; the service sends nothing else.
 
 ## Accounts and other credentials
 

@@ -779,6 +779,47 @@ def soon():
     return subprocess.run(["date", "-d", "+80 seconds", "+%Y-%m-%d %H:%M"], capture_output=True, text=True, env={**os.environ, "TZ": "Asia/Jerusalem"}).stdout.strip()
 
 
+def events_from_two_sources():
+    """WhatsApp and a made-up mail go the same way: collected, sorted by an AI without tools, then a task, an update, news. Only chats the owner ticked."""
+    send("/extensions")
+    tap(said("Tap to turn on"), "^Fake mail$")
+    said("Fake mail is on")
+    send("/extensions")
+    tap(said("Tap to turn on"), "^WhatsApp$")
+    said("Starting WhatsApp")
+    link_whatsapp("whatsapp", "WhatsApp", "+972 50 000 0001")
+    wrote = lambda chat, name, body: waha("whatsapp", "/ctl/message", {"chat": chat, "name": name, "body": body})["ok"]
+    assert wrote("111@c.us", "Alice", "hi") and wrote("333@c.us", "Bob", "e2e task from-bob")  # before any chat is picked
+    time.sleep(3)
+    tap(menu("WhatsApp"), "^Events from chats$")
+    lst = said("^Events from chats: Which chats' new messages")
+    tap(lst, "Alice|111")
+    time.sleep(1)
+    tap(current(lst), r"^Only the ticked \(1\)$")
+    said("New messages of 1 chat become events")
+    time.sleep(8)  # both sources were asked where to start
+    assert wrote("111@c.us", "Alice", "e2e task fix-login") and wrote("333@c.us", "Bob", "e2e task from-bob")
+    m = said("A new task, main/fix-login \\(P1\\), from whatsapp Alice: «Do fix-login»")
+    assert m["token"] == AT and not m["params"].get("disable_notification")
+    mail = lambda **a: http(f"http://{docker('port', f'{P}-fakemail-fakemail-1', '8000').split()[0]}/ctl/mail", a)
+    mail(who="Ops", text="e2e update main/fix-login")
+    mail(who="Shop", text="e2e news sale")
+    mail(who="Friend", text="just chatting")
+    for _ in range(60):
+        if "│ e2e update main/fix-login" in (box := all_mail().replace("\\u2502", "│")):
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError("the mail didn't reach the task")
+    assert "│ e2e task fix-login" in box and "from-bob" not in box, "a chat that isn't ticked became an event"
+    tool("events", which="all")
+    ai_result("RESULT: .*just chatting.*nothing|RESULT: .*nothing.*just chatting")
+    tool("events")
+    ai_result("RESULT: .*about: e2e news sale")
+    assert "end sorter: 0" in docker("logs", f"{P}-claude-bot-1") and "sorter has tools" not in docker("logs", f"{P}-fakeclaude-1")
+    assert "just chatting" not in in_bot("sh", "-c", "grep -rl 'Answer with only a JSON list' ~/.claude/projects ~/sessions 2>/dev/null | xargs -r cat; true"), "the sorter's conversation was kept"
+
+
 def recipes_and_reminders():
     """A recipe: saved by the owner's tap only, then every session has it as a skill it can't change; its timer runs it. A
     reminder comes from the keeper, and the assistant knows of it. All of it outlives a restart."""
@@ -933,6 +974,10 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("sessions and mail kept after a restart; nothing without a key", sessions_shown_and_kept),
         ("a task's own topic: the owner talks to it there; a file; after a restart; closed there; opened again, /hide, /close", topic_of_a_task),
         ("a task says it is done: the owner taps Not yet, then Done; it is in the closed list", a_task_says_it_is_done),
+    ],
+    "events": [
+        ("Claude turned on: the real bot built and started", claude_on),
+        ("events from two sources: sorted by an AI without tools into a task, an update and news; only from ticked chats", events_from_two_sources),
     ],
     "slow": [
         ("Claude turned on: the real bot built and started", claude_on),

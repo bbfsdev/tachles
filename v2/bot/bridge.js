@@ -111,9 +111,26 @@ async function session(caps, mcpServers) {
   return sessionId;
 }
 
+async function sort() {  // one look at what is new, in a conversation of its own; then it ends (keeper/events.py)
+  const r = await fetch(`${keeper}/next`, { headers: auth });
+  if (r.status !== 200) return;
+  const text = await r.text();
+  const { sessionId } = await call('session/new', { cwd, mcpServers: [], _meta: ai.sorter, systemPrompt: { mode: 'override', content: [{ type: 'text', text: 'You sort what is new for the owner of an assistant. You have no tools. Answer only with the JSON list you are asked for.' }] } });
+  watch(sessionId);
+  const end = await call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
+  if (end?.stopReason !== 'end_turn') throw new Error(`sorter: ${end?.stopReason}`);
+  const done = await fetch(`${keeper}/reply`, { method: 'POST', headers: auth, body: reply });
+  if (!done.ok) throw new Error(`keeper: reply HTTP ${done.status}`);
+}
+
 (async () => {
   const slow = setTimeout(() => process.exit(1), 5 * 60e3);  // its AI hangs while starting
   const init = await call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+  if (type === 'sorter') {
+    clearTimeout(slow);
+    await sort();
+    process.exit(0);
+  }
   tools = await services() || [];
   let known = recipes();
   const sessionId = await session(init.agentCapabilities || {}, tools);

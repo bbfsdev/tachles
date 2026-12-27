@@ -7,6 +7,7 @@ proxy, as it reaches the real one), scripted answers so the real bot (bridge.js 
   a [mailbox] line   -> read; then by what the message says: "job: <x>" is answered "did <x>", "file: <n>" fetches it,
                         "ping" is answered "ping" (for ever), "broken job" makes every later answer an error, else "RESULT: ..."
   "e2e: tool <name> <json>" -> a call to that mailbox tool; "e2e: skill <name>" or a [timer] line -> the Skill tool, then "RESULT: <mark-... in its text>"
+  the sorter's text  -> a JSON list, by what each event says (see answer)
   "e2e: who"         -> whether the bot's own instructions (bot/CLAUDE.md) came along
   anything else      -> "e2e echo: <the message>"."""
 import itertools
@@ -25,6 +26,16 @@ def text_of(content):
 
 def answer(req):
     """-> ("text", str) or ("tool", name, input). MCP tools come deferred: look one up with ToolSearch first."""
+    whole = "\n".join(text_of(m.get("content") or "") for m in req.get("messages") or [])
+    if "Answer with only a JSON list" in whole:  # the sorter (keeper/events.py): each event says what it is, "e2e task <name>", "e2e update <address>", "e2e news"
+        if req.get("tools"):
+            return "text", "the sorter has tools"
+        out = []
+        for e in map(json.loads, re.findall(r'^\{"id": .*\}$', whole, re.M)):
+            m = re.search(r"e2e (task|update|news)(?: (\S+))?", e["text"])
+            kind, arg = m.groups() if m else ("nothing", "")
+            out.append({"events": [e["id"]], "is": kind, "name": arg, "task": arg, "title": f"Do {arg}", "pri": "P1", "text": f"about: {e['text']}"})
+        return "text", json.dumps(out)
     if not req.get("tools"):  # a side request (the chat's title, a summary): plain text
         return "text", "e2e"
     msgs = req.get("messages") or [{}]

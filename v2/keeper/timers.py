@@ -177,7 +177,7 @@ class Assistant(Mailbox):
         self.on_remind("Reminder" + f" from {t['address']}" * (to != t["address"]) + f" (due {local(t['next'])})" * (now - t["next"] > 300) + ": ", t["text"], to)
         self.put("keeper", to, "reminder", "reminder", f"{local(now)}: {t['text']}", "quiet", "keeper")
 
-    WHAT = ("timer", "reminder")
+    WHAT = {"timer": "recipes started by timers", "reminder": "reminders"}  # what is counted
 
     def full(self, what, name):
         """As many in a day as may be? The owner is asked once a day whether it goes on."""
@@ -185,12 +185,12 @@ class Assistant(Mailbox):
         if self.row("SELECT count(*) AS n FROM messages WHERE pair = ? AND time > ?", what, max(now - 86400, self.time(f"go {what}")))["n"] < RUNS:
             return False
         if self.time(f"full {what}") < now - 86400:
-            self.on_full(self.WHAT.index(what), f"{RUNS} {'recipes started by timers' if what == 'timer' else 'reminders'} in a day. Go on? Until you say so they are skipped, first: ", name)
+            self.on_full(list(self.WHAT).index(what), f"{RUNS} {self.WHAT[what]} in a day. Go on? Until you say so they stop, first: ", name)
             self.time(f"full {what}", now)
         return True
 
     def answer_full(self, i, yes):
-        what = self.WHAT[i]
+        what = list(self.WHAT)[i]
         asked = self.time(f"full {what}")
         if asked and yes:
             self.time(f"go {what}", time.time())

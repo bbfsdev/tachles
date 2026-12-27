@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CATALOG = "/v2/catalog"  # one folder per entry: entry.json + compose.yaml
 P = os.environ.get("PROJECT", "tachles-v2")  # the install's name: its catalog projects, networks and volumes start with it
-OVERRIDES = os.environ.get("OVERRIDES", "")  # end-to-end runs only: <dir>/<entry>.yaml is added to that entry's compose file
+OVERRIDES = os.environ.get("OVERRIDES", "")  # end-to-end runs only: <dir>/<entry>.yaml is added to that entry's compose file; it may hold entries of its own
 SRC = "/v2/src"  # sources the fetcher downloaded: the volume <P>_src, read-only here
 FETCHER = "alpine/git@sha256:9715cfe170c5ace9f686bf65e325bca30296b8ad7ba20a910e4db2df17a224d5"
 FETCH = 't="/src/.tmp-$3"; rm -rf "$t" && git init -q "$t" && cd "$t" && timeout 590 git fetch -q --depth 1 "$1" "$2" && git checkout -q FETCH_HEAD && rm -rf .git && rm -rf "/src/$3" && mkdir "/src/$3" && mv "$t" "/src/$3/$2"'  # one tree per entry
@@ -18,7 +18,7 @@ busy = threading.Lock()  # one change at a time: a double tap waits instead of r
 
 
 def catalog():
-    return {n: json.loads(f.read_text()) for n in sorted(os.listdir(CATALOG)) if "-" not in n and (f := pathlib.Path(f"{CATALOG}/{n}/entry.json")).is_file()}  # "-" starts a copy's label
+    return {n: json.loads(f.read_text()) for d in filter(None, (CATALOG, OVERRIDES)) for n in sorted(os.listdir(d)) if "-" not in n and (f := pathlib.Path(f"{d}/{n}/entry.json")).is_file()}  # "-" starts a copy's label
 
 
 def base(name):
@@ -38,7 +38,8 @@ def entry(name, cat=None):
 
 def compose(name, *args):  # each copy is its own project: containers, networks and volumes (NAME in the compose file)
     o = [f"{OVERRIDES}/{base(name)}.yaml"] if OVERRIDES and os.path.isfile(f"{OVERRIDES}/{base(name)}.yaml") else []
-    return ["docker", "compose", "-f", f"{CATALOG}/{base(name)}/compose.yaml", *(["-f", *o] if o else []), "-p", f"{P}-{name}", *args]
+    d = CATALOG if os.path.isdir(f"{CATALOG}/{base(name)}") else OVERRIDES
+    return ["docker", "compose", "-f", f"{d}/{base(name)}/compose.yaml", *(["-f", *o] if o else []), "-p", f"{P}-{name}", *args]
 
 
 def source(name, e):
@@ -112,7 +113,7 @@ class Api(BaseHTTPRequestHandler):
         up = set(subprocess.run(["docker", "ps", "--format", '{{.Label "com.docker.compose.project"}}'], capture_output=True, text=True).stdout.split())
         cat = catalog()
         entries = {n: e for n in [*cat, *copies.split(",")] if (e := entry(n, cat))}
-        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": f"{P}-{n}" in up, **{k: e[k] for k in ("keys", "url", "mcp", "copies", "features", "first", "watch", "with_assistant") if k in e}}
+        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": f"{P}-{n}" in up, **{k: e[k] for k in ("keys", "url", "mcp", "copies", "features", "first", "watch", "with_assistant", "events") if k in e}}
                                     for n, e in entries.items()}))
 
     def do_POST(self):

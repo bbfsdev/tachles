@@ -1,0 +1,11 @@
+# End-to-end runs only: a second source of events, so that nothing in the core works for WhatsApp alone.
+name: ${PROJECT:-tachles-v2}-fakemail
+services:
+  fakemail:
+    build: /v2/e2e/catalog/fakemail
+    init: true
+    environment: { ADMIN_TOKEN: "${ADMIN_TOKEN}" }
+    ports: ["127.0.0.1::8000"]
+    networks: { default: {}, svc: { aliases: ["${NAME:?}"] } }
+networks:
+  svc: { external: true, name: "${PROJECT:-tachles-v2}_svc" }

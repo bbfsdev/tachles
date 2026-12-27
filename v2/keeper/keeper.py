@@ -16,10 +16,10 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from mail import Refused
-from timers import Assistant
+from events import Events
 
 os.umask(0o077)  # the owner and token files: keeper only
-MAIL = Assistant(os.environ.get("MAILBOX", "/home/keeper/mailbox.db"))  # the assistant's sessions and their messages, recipes and timers
+MAIL = Events(os.environ.get("MAILBOX", "/home/keeper/mailbox.db"))  # the assistant's sessions and their messages, recipes, timers and events
 
 KEEPER = os.environ["TG_KEEPER_TOKEN"]  # the only token at install; the keeper guides creating the AI bot
 AI_FILE = "/home/keeper/ai_token"  # written when the owner pastes the AI bot's token here
@@ -540,6 +540,7 @@ def ask_recipe(i, r, address):
 
 MAIL.on_recipe = ask_recipe
 MAIL.on_remind = lambda text, words="", address="main": keeper_says(text + (words and quoted(words)), **(thread(address) or thread("main")))
+MAIL.on_event = lambda text, words, loud: keeper_says(text + (words and quoted(words)), disable_notification=not loud, **thread("main"))
 MAIL.on_full = lambda i, text, name: post(text + quoted(name), [button("Go on", f"k:1:{i}"), button("No", f"k:0:{i}")], ai=True)
 
 
@@ -559,6 +560,17 @@ def clock():
             OWNER and TOKEN and MAIL.due()
         except Exception as ex:
             print(f"timers: {ex}")
+
+
+def collect():
+    """What is new at each source that is on (a service with "events"): its own thread, a slow one holds up no reminder."""
+    while not time.sleep(TICK):
+        try:
+            cat = OWNER and TOKEN and bot_catalog()
+            on = {n: e for n, e in (cat or {}).items() if e["on"] and e.get("events")}
+            MAIL.collect({n: e["title"] for n, e in on.items()}, lambda n, cursor: gw(n, f"{on[n]['events']}?after={urllib.parse.quote(cursor)}", timeout=30))
+        except Exception as ex:
+            print(f"events: {ex}")
 
 
 def go_on(q, token):
@@ -937,6 +949,10 @@ class Api(Base):
         """The calling session's address, from its key."""
         return MAIL.caller(self.key())
 
+    def sorts(self):
+        """The sorter's key: only /next and /reply know it."""
+        return secrets.compare_digest(self.key().encode(), MAIL.sorter.encode())
+
     def wake(self, running, failed):
         key = self.key().encode()
         if not any(secrets.compare_digest(key, k.encode()) for s in services().values() if (k := s.get("keys", {}).get("BOT_KEY"))):
@@ -949,6 +965,8 @@ class Api(Base):
 
     def next(self, fresh):
         """The owner's messages come first."""
+        if self.sorts():
+            return self.reply(200 if (text := MAIL.give()) else 204, text.encode())
         if not (me := self.me()):
             return self.reply(401)
         with taking:
@@ -1014,6 +1032,9 @@ class Api(Base):
         text = self.rfile.read(min(n, 80000)).decode(errors="replace")
         if self.path == "/offer":
             return self.offer(text.strip())
+        if self.path == "/reply" and self.sorts():
+            MAIL.answered(text)
+            return self.reply(200)
         if not (me := self.me()):
             return self.reply(401)
         if self.path == "/ask":
@@ -1156,6 +1177,7 @@ else:  # after a restart, ask only for what is missing
     bg(main_topic)
 threading.Thread(target=watch, daemon=True).start()
 threading.Thread(target=clock, daemon=True).start()
+threading.Thread(target=collect, daemon=True).start()
 BOT_SIDE = socket.gethostbyname("keeper-bot-side")  # the api and proxy listen on the AI bot's network only, not the services'
 threading.Thread(target=ThreadingHTTPServer((BOT_SIDE, 3128), Proxy).serve_forever, daemon=True).start()
 threading.Thread(target=ThreadingHTTPServer((socket.gethostbyname("tachles_keeper"), 8082), Svc).serve_forever, daemon=True).start()  # the services' side
