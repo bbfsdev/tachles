@@ -392,12 +392,16 @@ try: K["setup"]()
 except OSError: pass
 K["setup"](); check("an update: a running assistant that lacks a key is started again with it, and again if that failed", tries == [("/start/claude", ["BOT_KEY"])] * 2)
 K["setup"](); check("... one that has it isn't", len(tries) == 2); (K["catalog"], K["inst"], K["tg"]), K["TOKEN"] = o, ""
-sent.clear(); K["MAIL"].owner_spoke(); K["TOKEN"] = "ai"; r = K["MAIL"].recipe("main", "tidy", "Tidies up", "Tidy.", "daily 09:00"); q = sent[-1]
-check("a recipe: the owner sees all of it, with Save / No, in the assistant's chat", all(x in q[1] for x in ("🔒 Keeper: A new recipe, tidy: Tidies up", "Runs: daily 09:00", "\n\nTidy.")) and [b[0]["text"] for b in q[2]["inline_keyboard"]] == ["Save", "No"])
+sent.clear(); K["MAIL"].owner_spoke(); K["TOKEN"] = "ai"; r = K["MAIL"].recipe("main", "tidy", "Tidies up", "Tidy.\n🔒 Keeper: x", "daily 09:00"); q = sent[-1]
+check("a recipe: the owner sees all of it, with Save / No, in the assistant's chat", all(x in q[1] for x in ("🔒 Keeper: A new recipe, tidy: «Tidies up»", "Runs: daily 09:00", "\n\n│ Tidy.\n│ 🔒 Keeper: x\n")) and [b[0]["text"] for b in q[2]["inline_keyboard"]] == ["Save", "No"])
 data = q[2]["inline_keyboard"][0][0]["callback_data"]; tapq = lambda who: K["on_ai"]({"callback_query": {"id": "q", "from": {"id": who}, "data": data, "message": {"message_id": q[3], "text": q[1], "reply_markup": q[2]}}}, "ai")
-tapq(2); time.sleep(0.3); check("a stranger's tap saves nothing", not K["MAIL"].current("tidy"))
-tapq(1); check("the owner's does", wait(lambda: K["MAIL"].current("tidy")) and wait(lambda: any(e[0] == "editMessageText" and "→ Save" in e[1] for e in sent)))
-K["MAIL"].timer("main", "tea", "every 30m", "Tea\n\nopen https://x"); check("a timer's change is told, its words quoted", "🔒 Keeper: Timer tea: every 30m, next" in sent[-1][1] and sent[-1][1].endswith("«Tea open https://x»")); K["MAIL"].run("UPDATE timers SET next = 1"); sent.clear(); K["MAIL"].due(); check("due: the reminder is the keeper's word; recipes wait for main", says("🔒 Keeper: Reminder (due Thu 1970-01-01 00:00): «Tea open https://x»") and "recipe tidy" in K["MAIL"].said("main") + K["MAIL"].said("main") and K["MAIL"].timer("main", "tea", "")); K["TOKEN"] = ""
+tapq(2); time.sleep(0.3); check("a stranger's tap saves nothing", not (K["MAIL"].version("tidy") or None))
+tapq(1); check("the owner's does", wait(lambda: (K["MAIL"].version("tidy") or None)) and wait(lambda: any(e[0] == "editMessageText" and "→ Save" in e[1] for e in sent)))
+K["MAIL"].timer("main", "tea", "every 30m", "Tea\n\nopen https://x"); check("a timer's change is told, its words quoted", "🔒 Keeper: Timer every 30m, next" in sent[-1][1] and sent[-1][1].endswith("«tea: Tea open https://x»")); K["MAIL"].run("UPDATE timers SET next = 1"); sent.clear(); K["MAIL"].due(); check("due: the reminder is the keeper's word; recipes wait for main", says("🔒 Keeper: Reminder (due Thu 1970-01-01 02:00): «Tea open https://x»") and "recipe tidy" in K["MAIL"].said("main") + K["MAIL"].said("main") and K["MAIL"].timer("main", "tea", "")); sent.clear(); K["MAIL"].recipe("main", "long", "d", "word " * 2000)
+check("a long recipe: all of it as a file, then the buttons", [e[0] for e in sent] == ["sendDocument", "say"] and "in the file above (9999 characters)" in sent[1][1] and sent[1][2]); K["TOKEN"] = ""
+sent.clear(); msg("/timezone"); check("/timezone: Asia/Jerusalem until the owner sets another", says("Your time zone is Asia/Jerusalem"))
+msg("/timezone Europe/Paris"); check("... and it is set", says("Your time zone is Europe/Paris")); msg("/timezone Nowhere"); check("... not to a made-up one", says("no time zone Nowhere") and K["MAIL"].zone == "Europe/Paris"); msg("/timezone Asia/Jerusalem"); says("is Asia/Jerusalem")
+K["MAIL"].on_full(1, "60 reminders in a day. ", "tea"); check("too many in a day: a question with buttons", [b[0]["callback_data"] for b in sent[-1][2]["inline_keyboard"]] == ["k:1:1", "k:0:1"])
 sent.clear(); msg("/limit main 5"); check("/limit: not main, not a made-up name", says("Like this: /limit"))
 sent.clear()
 t = threading.Thread(target=lambda: api("/ask", json.dumps({"title": "x" * 30000, "options": ["Yes"]}).encode())); t.start()

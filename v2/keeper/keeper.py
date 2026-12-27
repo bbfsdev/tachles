@@ -513,27 +513,44 @@ MAIL.on_done = ask_done
 
 
 def decided(q, token):
-    """The owner's tap on whether a task is done (d:) or a recipe is saved (r:)."""
+    """The owner's tap on whether a task is done (d:), a recipe is saved (r:), timers go on (k:)."""
     if str(q["from"]["id"]) != OWNER:
         return
     kind, yes, i = q["data"].split(":")
     try:
-        show_choice(q, {"d": MAIL.answer_done, "r": MAIL.answer_recipe}[kind](int(i), yes == "1"), token)
+        show_choice(q, {"d": MAIL.answer_done, "r": MAIL.answer_recipe, "k": MAIL.answer_full}[kind](int(i), yes == "1"), token)
     except Refused as e:  # the buttons stay
         say(str(e)) if token == KEEPER else keeper_says(str(e), **topic_of(q["message"]))
 
 
-def ask_recipe(i, r):
-    """A recipe is saved or removed only by the owner's tap, with all of it in view."""
+def ask_recipe(i, r, address):
+    """A recipe is saved or removed only by the owner's tap, with all of it in view: a long one as a file."""
+    where, yes = thread(address) or thread("main"), "Save" if r["text"] else "Remove"
     if not r["text"]:
-        text, yes = f"Remove the recipe {r['name']}? It won't run any more; its versions stay.", "Remove"
+        text = f"Remove the recipe {r['name']}? It won't run any more; its versions stay."
     else:
-        text, yes = f"{'Change the' if r['old'] else 'A new'} recipe, {r['name']}: {r['description']}\nRuns: {r['when'] or 'when you ask'}\n\n{r['text']}\n", "Save"
-    post(text, [button(yes, f"r:1:{i}"), button("No", f"r:0:{i}")], ai=True)
+        text = f"{'Change the' if r['old'] else 'A new'} recipe, {r['name']}: {quoted(r['description'])}\nRuns: {r['when'] or 'when you ask'}\n\n"
+        words = "".join(f"│ {line}\n" for line in r["text"].splitlines())  # marked: none of it can look like the keeper's
+        if len((text + words).encode("utf-16-le")) > 2 * 3500:  # Telegram's messages end at 4096 units
+            tg("sendDocument", file={"name": f"{r['name']}.md", "data": r["text"].encode()}, chat_id=OWNER, caption="🔒 Keeper: all of the recipe asked about below.", **where)
+            words = f"All of its text is in the file above ({len(r['text'])} characters)."
+        text += words
+    post(text, [button(yes, f"r:1:{i}"), button("No", f"r:0:{i}")], ai=True, **where)
 
 
 MAIL.on_recipe = ask_recipe
-MAIL.on_remind = lambda text, words="": keeper_says(text + (words and quoted(words)), **thread("main"))
+MAIL.on_remind = lambda text, words="", address="main": keeper_says(text + (words and quoted(words)), **(thread(address) or thread("main")))
+MAIL.on_full = lambda i, text, name: post(text + quoted(name), [button("Go on", f"k:1:{i}"), button("No", f"k:0:{i}")], ai=True)
+
+
+def timezone(text):
+    """/timezone: the owner's, for reminders and recipes."""
+    try:
+        if name := text.partition(" ")[2].strip():
+            MAIL.change_zone(name)
+        say(f"Your time zone is {MAIL.zone}: it is {time.strftime('%H:%M')} there. To change it: /timezone Europe/Paris")
+    except Refused as e:
+        say(str(e))
 
 
 def clock():
@@ -774,7 +791,7 @@ def on_ai(u, token):
     if q := u.get("callback_query"):
         if q["data"].startswith("g:"):
             return go_on(q, token)
-        if q["data"].startswith(("d:", "r:")):
+        if q["data"].startswith(("d:", "r:", "k:")):
             return bg(decided, q, token)
         if not q["data"].startswith("m:"):
             return picked(q, token)  # the bot whose chat it is, even right after a new token
@@ -818,7 +835,7 @@ def on_keeper(u, _=None):
             show_choice(q, ok, KEEPER)
         elif q["data"].startswith("g:"):
             go_on(q, KEEPER)
-        elif q["data"].startswith(("d:", "r:")):
+        elif q["data"].startswith(("d:", "r:", "k:")):
             bg(decided, q, KEEPER)
         else:  # Allow/Deny: <ask id>:<option>
             picked(q, KEEPER)
@@ -831,6 +848,8 @@ def on_keeper(u, _=None):
         if m["text"] == "/extensions" or m["text"].startswith("/start"):
             want.clear()  # a command ends any wait for a token or code
             bg(extensions if m["text"] == "/extensions" else setup)
+        elif m["text"].startswith("/timezone"):
+            bg(timezone, m["text"])
         elif m["text"] == "/sessions" or m["text"].startswith("/limit"):
             bg(sessions) if m["text"] == "/sessions" else bg(limit, m["text"])
         elif (asked := want.get("action", {}).get("hide")) != "file" and ("document" in m or not asked and re.match(r"\s*(\[\s*\{|# Netscape)|.*\t", m["text"])):
@@ -859,7 +878,7 @@ def on_keeper(u, _=None):
         elif name := want.pop("signin", None):
             bg(turn_on, name, m["text"].strip())
         else:
-            bg(say, "Use /extensions to turn things on or off; talk to your assistant in its own chat.")
+            bg(say, "Use /extensions to turn things on or off, /timezone for your time zone; talk to your assistant in its own chat.")
     elif m and not OWNER and m["text"] == f"/start {PAIR[0]}" and time.time() < PAIR[1]:
         with open(OWNER_FILE, "w") as f:
             f.write(sender)

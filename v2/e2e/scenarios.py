@@ -756,6 +756,8 @@ def a_task_says_it_is_done():
     send("e2e: topic main/fin", token=AT)
     t = wait(lambda c: c["method"] == "createForumTopic" and c["params"]["name"] == "main/fin", "topic", since=start)["message_id"]
     in_topic(t, "What you write here")
+    send("e2e: tool timer " + json.dumps({"name": "fin", "when": "daily 09:00", "text": "Look at fin"}), token=AT, thread=t)
+    in_topic(t, "Keeper: Timer daily 09:00, next .*«fin: Look at fin»")
     send("e2e: done tests pass", token=AT, thread=t)
     tap(said("main/fin says it is done: «tests pass»"), "^Not yet$")
     in_topic(t, "e2e echo: .*Not yet")
@@ -763,6 +765,7 @@ def a_task_says_it_is_done():
     tap(said("main/fin says it is done: «now really»"), "^Done$")
     wait(lambda c: c["method"] == "deleteForumTopic" and c["params"]["message_thread_id"] == t, "the topic gone", since=start)
     said("main/fin is closed")
+    said("so its timers stopped: «fin»")
     send("e2e: closed", token=AT)
     ai_result("RESULT: .*main/fin")
 
@@ -772,8 +775,8 @@ def tool(tool_, **args):
 
 
 def soon():
-    """The next minute at least 20 s away, as the owner's clock (UTC here) writes it."""
-    return time.strftime("%Y-%m-%d %H:%M", time.gmtime(time.time() + 80))
+    """The next minute at least 20 s away, as the owner's clock (Asia/Jerusalem) writes it."""
+    return subprocess.run(["date", "-d", "+80 seconds", "+%Y-%m-%d %H:%M"], capture_output=True, text=True, env={**os.environ, "TZ": "Asia/Jerusalem"}).stdout.strip()
 
 
 def recipes_and_reminders():
@@ -782,7 +785,7 @@ def recipes_and_reminders():
     tool("timers")
     ai_result("RESULT: .*morning-summary.*daily 07:00")
     tool("recipe", name="tidy", description="Tidies", text="Say mark-one.")
-    m = said("A new recipe, tidy: Tidies.*mark-one")
+    m = said("A new recipe, tidy: «Tidies».*│ Say mark-one")
     assert not in_bot("ls", "/etc/claude-code/.claude/skills/tidy"), "saved before the tap"
     tap(m, "^Save$")
     said("→ Save")
@@ -793,14 +796,14 @@ def recipes_and_reminders():
     start_over()
     when = soon()
     tool("recipe", name="tidy", description="Tidies", text="Say mark-two.", when=when)
-    tap(said("Change the recipe, tidy: Tidies\nRuns: " + when), "^Save$")
+    tap(said("Change the recipe, tidy: «Tidies»\nRuns: " + when), "^Save$")
     tool("timer", name="tea", when=when, text="Tea is ready")
-    said("Timer tea: " + when)
+    said(f"Timer {when}, next .*: «tea: Tea is ready»")
     docker("restart", f"{P}-keeper-1")
     said("Reminder: «Tea is ready»", timeout=120)
     ai_said("RESULT: mark-two")
     send("e2e thanks", token=AT)
-    ai_said(r"e2e echo: \[keeper\] The owner got a reminder, .*: Tea is ready e2e thanks")
+    ai_said(r"e2e echo: e2e thanks \[keeper\] Before this they got a reminder, .*: Tea is ready")
     start_over()
     tool("recipe", name="tidy")
     tap(said("Remove the recipe tidy"), "^Remove$")
