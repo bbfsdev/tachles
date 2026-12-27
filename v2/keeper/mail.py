@@ -42,6 +42,7 @@ class Mailbox:
             self.run("ALTER TABLE addresses ADD COLUMN topic INTEGER")  # the owner's Telegram topic for it: they talk to it directly
         self.tell = lambda address, text: None  # the keeper's word in that topic
         self.on_show = lambda text, file, topic: None  # a session shows the owner something
+        self.on_topic = lambda address: None  # the owner wants to talk to it directly
         self.on_hold = on_hold  # a conversation reached its limit: ask the owner about this message
         self.asked = set()  # conversations the owner was asked about
         if not self.row("SELECT 1 FROM addresses WHERE address = 'main'"):
@@ -357,6 +358,16 @@ class Mailbox:
             raise Refused(f"it couldn't be sent: {type(e).__name__}")
         return "shown"
 
+    def topic(self, me, address):
+        """The owner asked main for it: their own topic with a project or a task."""
+        if me != "main" or address == "main" or self.at(address)["closed"]:
+            raise Refused("only main opens a topic, for an open project or task")
+        try:
+            self.on_topic(address)
+        except Exception as e:  # Telegram's answer
+            raise Refused(f"it couldn't be opened: {type(e).__name__}")
+        return "It's in the owner's list of topics in this chat (the panel icon), at the top."
+
     def set_max(self, address, n):
         """The owner's setting: messages in one conversation without them."""
         return address != "main" and self.run("UPDATE addresses SET max = ? WHERE address = ?", n, address).rowcount
@@ -403,6 +414,7 @@ TOOLS = [
          ("type", "name", "title", "text"), type={"type": "string", "enum": ["project", "task"]}, name={**TEXT, "description": "short-name-like-this"}, title=TEXT, text=TEXT,
          parent={**TEXT, "description": "a task's project, e.g. website"}),
     tool("close", "Close a project or a task that is over. Its files and messages stay; it can be opened again.", ("address",), address=TEXT),
+    tool("topic", "Main only, when the owner asks to open a task or a project, or to talk to it: gives it its own topic in their chat, or brings the one it has to the top.", ("address",), address=TEXT),
     tool("show", "Show the owner a file or a line of progress now, in your topic (the main chat: there). Your answer to what they wrote reaches them by itself: don't show it. After a [mailbox] line only a short line does: show a result they wait for.",
          text=TEXT, file={**NUMBER, "description": "a file's number from: mailfile put <path>"}),
 ]

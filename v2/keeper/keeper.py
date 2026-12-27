@@ -77,7 +77,7 @@ def tg(method, token=None, file=None, **params):
                 return json.load(r)["result"]
         except urllib.error.HTTPError as e:
             if e.code == 400 and params.get("message_thread_id") and re.search(b"thread not found|TOPIC_ID_INVALID", e.read()):  # sending there, changing it
-                if MAIL.topic_gone(t := params.pop("message_thread_id")):  # deleted some other way: /tasks offers the task again
+                if MAIL.topic_gone(t := params.pop("message_thread_id")):  # deleted some other way: the task can get a new one
                     was_main.add(t)
                 if t in was_main:
                     return tg(method, token, file, **params)
@@ -567,10 +567,6 @@ def username(token):
     return tg("getMe", token)["username"]
 
 
-def topic_link(address, topic):
-    return {"text": f"● {address}", "url": f"https://t.me/{username(TOKEN)}/{topic}"}
-
-
 topics_lock = threading.Lock()
 
 
@@ -586,48 +582,26 @@ def main_topic():
     try:
         with topics_lock:
             if OWNER and TOKEN and not thread("main"):
-                keeper_says("Your assistant's main chat. Tasks have topics of their own: /tasks.", message_thread_id=new_topic("main"))
+                keeper_says("Your assistant's main chat. Tasks can have topics of their own: ask for one here.", message_thread_id=new_topic("main"))
     except Exception as e:  # e.g. the owner never opened the chat: at their first message then
         print(f"topics: {e}")
 
 
-def tasks(page=0, msg=None, **where):
-    """/tasks: the open projects and tasks; ● has a topic (a link to it), a tap on another opens one. Only the owner does."""
-    for a in MAIL.rows("SELECT address, topic FROM addresses WHERE topic"):  # one that went some other way, e.g. with the whole chat, is freed (tg): its own name again changes and shows nothing
-        try:
-            tg("editForumTopic", chat_id=OWNER, message_thread_id=a["topic"], name=a["address"][:128])
-        except Exception as e:
-            print(f"topics: {e}")
-    main_topic()
-    all_ = MAIL.rows("SELECT rowid, address, topic FROM addresses WHERE address != 'main' AND (closed IS NULL OR topic) ORDER BY topic IS NULL, opened DESC")
-    if not all_:
-        return keeper_says("No tasks yet. Ask your assistant to open one.", **where)
-    rows = [[topic_link(a["address"], a["topic"])] if a["topic"] else button(a["address"], f"o:{a['rowid']}") for a in all_[page * 20:page * 20 + 20]]
-    if len(all_) > 20:
-        rows.append([*(button("‹ Back", f"o:p{page - 1}") if page else []), *(button("More ›", f"o:p{page + 1}") if len(all_) > page * 20 + 20 else [])])
-    text = "Your tasks. ● has a topic: tap to go there. Tap another to open its topic; /away in a topic puts it away."
-    if msg:
-        try:
-            return tg("editMessageText", chat_id=OWNER, message_id=msg, text=f"🔒 Keeper: {text}", reply_markup={"inline_keyboard": rows})
-        except urllib.error.HTTPError as e:
-            if e.code != 400:  # 400: a double tap, it shows this page already
-                raise
-            return
-    keeper_says(text, rows, **where)
+def open_topic(address):
+    """The owner asked their assistant for it: a task's own topic, or a word in the one it has, so it's easy to find."""
+    with topics_lock:
+        if where := thread(address):
+            try:
+                return keeper_says("Here.", **where)
+            except urllib.error.HTTPError:
+                if thread(address):  # it isn't that the topic was deleted (tg)
+                    raise
+        topic = new_topic(address)
+        MAIL.hear(address, "[keeper] The owner opened a topic for you and reads it. In two or three lines: where this stands, and what you need from them, if anything.", "keeper")
+        keeper_says(f"{quoted(MAIL.at(address)['title'])} What you write here goes to this task. /away puts it away: the topic and its messages go, the task goes on.", message_thread_id=topic)
 
 
-def open_topic(arg, msg, **where):
-    if arg.startswith("p"):
-        return tasks(int(arg[1:]), msg)
-    with topics_lock:  # a double tap opens one
-        a = MAIL.row("SELECT * FROM addresses WHERE rowid = ? AND closed IS NULL", int(arg))
-        if not a:
-            return keeper_says("That task is closed.", **where)
-        if not (topic := a["topic"]):
-            topic = new_topic(a["address"])
-            MAIL.hear(a["address"], "[keeper] The owner opened a topic for you and reads it. In two or three lines: where this stands, and what you need from them, if anything.", "keeper")
-            keeper_says(f"{quoted(a['title'])} What you write here goes to this task. /away puts it away: the topic and its messages go, the task goes on.", message_thread_id=topic)
-    keeper_says("Open:", [[topic_link(a["address"], topic)]], **where)
+MAIL.on_topic = open_topic
 
 
 def away(message_thread_id):
@@ -641,7 +615,7 @@ def away(message_thread_id):
 
 
 def here(f, *args, **where):
-    """For the owner's taps and commands in the assistant's chat: in the background, and a failure is said where they are."""
+    """For the owner's commands in the assistant's chat: in the background, and a failure is said where they are."""
     def go():
         try:
             f(*args, **where)
@@ -660,9 +634,7 @@ def on_words(text, **where):
     topic = where.get("message_thread_id")
     a = MAIL.at_topic(topic) if topic else MAIL.at("main")
     main = a and a["address"] == "main"
-    if text == "/tasks":
-        here(tasks, **where)
-    elif text == "/away":
+    if text == "/away":
         bg(keeper_says, "/away is for a task's topic: write it there.", **where) if main else here(away, **where)
     elif main:  # its topic, or outside topics
         if not a["topic"]:
@@ -746,11 +718,6 @@ def on_ai(u, token):
     if q := u.get("callback_query"):
         if q["data"].startswith("g:"):
             return go_on(q, token)
-        if q["data"].startswith("o:"):
-            if str(q["from"]["id"]) == OWNER:
-                here(open_topic, q["data"][2:], q["message"]["message_id"], **topic_of(q["message"]))
-                bg(tg, "answerCallbackQuery", token, callback_query_id=q["id"])
-            return
         if not q["data"].startswith("m:"):
             return picked(q, token)  # the bot whose chat it is, even right after a new token
         if str(q["from"]["id"]) == OWNER:  # a service's offer: its action runs in the keeper chat, files and secrets never come here

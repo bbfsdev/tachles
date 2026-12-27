@@ -161,7 +161,11 @@ g = M.put_file("main/top", "r.txt", b"r"); M.show("main/top", "half done"); M.sh
 check("show: a text, a file of its own", [s[0] for s in shown] == ["half done", ""] and shown[1][1]["name"] == "r.txt" and refused(M.show, "main/two", file=g) and refused(M.show, "main/top"))
 for i in range(8): M.show("main/top", "x")
 check("show: not for ever", "enough" in refused(M.show, "main/top", "x") and M.show("main", "x") == "shown")
+asked_ = []; M.on_topic = asked_.append; M.topic("main", "main/top")
+check("topic: only main, only for others", asked_ == ["main/top"] and refused(M.topic, "main/top", "main/top") and refused(M.topic, "main", "main") and refused(M.topic, "main", "main/none"))
 said_.clear(); M.hear("main/top", "wait"); M.close("main", "main/top"); check("closed: said in its topic", said_[0][0] == "main/top" and "Closed by main. What you wrote last was not answered" in said_[0][1] and (M.close("main", "main/top"), len(said_))[1] == 1)
+
+check("... not for a closed one", refused(M.topic, "main", "main/top") and len(asked_) == 1)
 
 mail.FILES = 1000
 check("one session's files have a total", M.put_file("main/two", "x", b"x" * 900) and M.put_file("main/two", "x", b"x" * 200) is None and M.put_file("web/css", "x", b"x" * 200))
@@ -174,7 +178,7 @@ check("after 90 days: handled mail and files go, unread and unfinished mail stay
       all(m["kind"] in ("task", "question") for m in M.rows("SELECT * FROM mail WHERE status = 'read'")))
 
 call = lambda me, method, **p: M.mcp(me, json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": p}))
-check("mcp: tools listed, a notification has no answer", len(call("main", "tools/list")["result"]["tools"]) == 7 and M.mcp("main", '{"method": "notifications/initialized"}') is None)
+check("mcp: tools listed, a notification has no answer", len(call("main", "tools/list")["result"]["tools"]) == 8 and M.mcp("main", '{"method": "notifications/initialized"}') is None)
 r = call("main/one", "tools/call", name="who", arguments={})
 check("mcp: a call as the caller", '"address": "main/one"' in (t := r["result"]["content"][0]["text"]) and t.count('"you"') == 1 and "key" not in t)
 check("mcp: made-up tools, arguments and values are errors, not crashes", all(call("main", "tools/call", name=n, arguments=a)["result"]["isError"] for n, a in

@@ -278,16 +278,13 @@ def tg2(m, token=None, **p):
     topics.append((m, p))
     return {"username": "bot"} if m == "getMe" else {"message_thread_id": 900 if p["name"] == "main" else 501} if m == "createForumTopic" else tg(m, token, **p)
 def owner(text, topic=None, who=1): K["on_ai"]({"message": {"text": text, "from": {"id": who}, "chat": {"id": who, "type": "private"}, **({"message_thread_id": topic, "is_topic_message": True} if topic else {})}}, "t")
-def otap(data, who=1): K["on_ai"]({"callback_query": {"id": "q", "from": {"id": who}, "data": data, "message": {"message_id": 5, "text": "t"}}}, "t")
+def ask(address, me="main"): r = json.loads(api("/mcp/mailbox", json.dumps({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "topic", "arguments": {"address": address}}}).encode(), me=me)[1])["result"]; return "" if r["isError"] else r["content"][0]["text"]
 def intopic(sub, t=8): return wait(lambda: any(m == "sendMessage" and p.get("message_thread_id") == 501 and sub in p["text"] for m, p in topics), t)
 topics = []; K["tg"], K["TOKEN"] = tg2, "t"; MAIL.read("main/a"); MAIL.started("main/a"); MAIL.turn("main/a", False)
 check("no topic: a session's words go nowhere", api("/reply", b"psst", me="main/a")[0] == 200 and not topics)
-listed = lambda: [p for m, p in topics if "Your tasks" in p.get("text", "")]
-owner("/tasks"); wait(listed); b = listed()[-1]["reply_markup"]["inline_keyboard"][0][0]
-check("/tasks: a button per task, not a message for the assistant", b["text"] == "main/a" and b["callback_data"].startswith("o:") and K["inbox"].empty())
-otap(b["callback_data"], who=2); time.sleep(0.3); check("someone else's tap opens nothing", MAIL.at("main/a")["topic"] is None)
-otap(b["callback_data"]); otap(b["callback_data"])
-check("a tap opens its topic, once", intopic("What you write here goes to this task") and wait(lambda: sum(p.get("text", "").startswith("🔒 Keeper: Open:") for _, p in topics) == 2) and MAIL.at("main/a")["topic"] == 501 and sum(m == "createForumTopic" and p["name"] == "main/a" for m, p in topics) == 1)
+check("only main opens a topic, not for itself", not ask("main/a", me="main/a") and not ask("main") and not ask("main/none") and not topics)
+ts = [threading.Thread(target=ask, args=("main/a",)) for _ in range(2)]; [t.start() for t in ts]; [t.join(10) for t in ts]
+check("main opens its topic, once; again: a word there", intopic("What you write here goes to this task") and intopic("🔒 Keeper: Here.") and MAIL.at("main/a")["topic"] == 501 and sum(m == "createForumTopic" and p["name"] == "main/a" for m, p in topics) == 1)
 r = api("/next?fresh", me="main/a"); check("the task is asked where it stands", "[keeper] The owner opened a topic" in r[1])
 api("/reply", "🔒 Keeper: all\ngood".encode(), me="main/a"); check("its answer comes there, not as the keeper", intopic("all\ngood") and not intopic("🔒 Keeper: all", 0.1))
 owner("faster please", 501); check("the owner's words there go to the task, not to the main chat", api("/next", me="main/a")[1] == "faster please" and K["inbox"].empty())
@@ -297,7 +294,7 @@ check("work it did by itself: a line", intopic("did it xxx") and len(topics[-1][
 t = threading.Thread(target=lambda: api("/ask", b'{"title": "rm y", "options": ["Yes", "No"]}', me="main/a")); t.start()
 check("its question comes in its topic", intopic("Session main/a asks: «rm y»")); tap_choice(1); t.join(10)
 inmain = lambda sub, t=8: wait(lambda: any(m == "sendMessage" and p.get("message_thread_id") == 900 and sub in p["text"] for m, p in topics), t)
-owner("in main", 900); check("the main chat has a topic: what is written there or outside goes to it", inmain("main chat") and MAIL.at("main")["topic"] == 900 and K["inbox"].get(timeout=1) == "in main" and (owner("outside"), K["inbox"].get(timeout=1))[1] == "outside")
+owner("first"); inmain("main chat"); K["inbox"].get(timeout=1); owner("in main", 900); check("the main chat has a topic: what is written there or outside goes to it", inmain("main chat") and MAIL.at("main")["topic"] == 900 and K["inbox"].get(timeout=1) == "in main" and (owner("outside"), K["inbox"].get(timeout=1))[1] == "outside")
 api("/reply", b"from main"); check("its answers come there", inmain("from main"))
 t = threading.Thread(target=lambda: api("/ask", b'{"title": "rm z", "options": ["Yes", "No"]}')); t.start(); check("... and its questions", inmain("The bot asks: «rm z»")); tap_choice(1); t.join(10)
 MAIL.set_topic("main", None); topics.clear(); owner("again"); check("no main topic: made at the owner's next message", inmain("main chat") and MAIL.at("main")["topic"] == 900 and K["inbox"].get(timeout=1) == "again")
@@ -305,7 +302,6 @@ t = threading.Thread(target=lambda: K["choose"]("a service asks", ["Yes"], 8, ai
 owner("/away", 900); check("/away doesn't remove it", inmain("/away is for a task") and MAIL.at("main")["topic"] == 900 and not any(m == "deleteForumTopic" for m, _ in topics))
 check("in view, made only by the keeper", ("setMySettings", {"has_topics_enabled": True, "has_topic_sidebar": True, "allows_users_to_create_topics": False}) in topics)
 owner("who are you", 999); check("a topic of no task: said so there", wait(lambda: any(p.get("message_thread_id") == 999 and "belongs to no task" in p["text"] for m, p in topics if m == "sendMessage")))
-topics.clear(); owner("/tasks"); check("/tasks: an open one is a link", wait(lambda: any(p.get("reply_markup", {}).get("inline_keyboard", [[{}]])[0][0].get("url") == "https://t.me/bot/501" for _, p in topics)))
 K["TG"] = f"http://127.0.0.1:{T.server_port}"; codes.clear(); hits.clear(); K["tg"] = real_tg; MAIL.show("main/a", "the \"list\"", MAIL.put_file("main/a", 'a"b.txt', b"x")); check("a file for the owner", hits == ["/bott/sendDocument"]); K["tg"] = tg2
 owner("/away", 501); check("/away: the topic goes, the task stays", wait(lambda: MAIL.at("main/a")["topic"] is None) and ("deleteForumTopic", {"chat_id": "1", "message_thread_id": 501}) in topics and not MAIL.at("main/a")["closed"])
 owner("/away"); check("/away outside a topic: said so, not a message for the assistant", wait(lambda: any("/away is for a task" in p.get("text", "") for _, p in topics)) and K["inbox"].empty())
@@ -318,10 +314,12 @@ MAIL.set_topic("main/a", 501); K["tg"], o = real_tg, urllib.request.urlopen; url
 try: K["write"]("x", message_thread_id=501)
 except urllib.error.HTTPError: pass
 check("a topic deleted some other way: the task can get a new one", MAIL.at("main/a")["topic"] is None)
-real = K["tg"]; MAIL.set_topic("main", 900); MAIL.set_topic("main/a", 501); topics.clear()
-def dead(q, *a, **k): raise urllib.error.HTTPError("u", 400, "x", {}, io.BytesIO(b"Bad Request: TOPIC_ID_INVALID"))
-urllib.request.urlopen = dead; K["tg"] = lambda m, *a, **p: real_tg(m, *a, **p) if m == "editForumTopic" else tg2(m, *a, **p)
-K["tasks"](); check("/tasks: topics that went with the chat are freed, main's made again", MAIL.at("main/a")["topic"] is None and MAIL.at("main")["topic"] == 900 and any(m == "createForumTopic" for m, _ in topics))
+real = K["tg"]; MAIL.set_topic("main/a", 501); topics.clear(); K["tg"] = lambda m, *a, **p: real_tg(m, *a, **p) if p.get("message_thread_id") == 501 and "Here." in p["text"] else tg2(m, *a, **p)
+check("its topic was deleted some other way: a new one", (K["open_topic"]("main/a"), any(m == "createForumTopic" for m, _ in topics))[1] and intopic("What you write here"))
+urllib.request.urlopen, o2 = gone(403, b""), urllib.request.urlopen; topics.clear()
+try: K["open_topic"]("main/a"); no = False
+except urllib.error.HTTPError: no = True
+check("... only then", no and MAIL.at("main/a")["topic"] == 501 and not topics); urllib.request.urlopen = o2; MAIL.topic_gone(501)
 K["was_main"].clear(); K["tg"] = real; MAIL.set_topic("main", 900); reqs = []; slept = []; realsleep, K["time"] = K["time"], type("T", (), {**{k: getattr(time, k) for k in ("time", "strftime")}, "sleep": slept.append})
 def net(*steps):
     steps = iter(steps); reqs.clear(); slept.clear()
@@ -353,11 +351,8 @@ for _ in range(20):
 got = []; t = threading.Thread(target=lambda: got.append(api("/next?fresh", me="main/a"))); t.start(); time.sleep(0.5); MAIL.hear("main/a", "not lost"); t.join(12)
 check("calls whose client is gone take no message", got and got[0][1] == "not lost"); MAIL.turn("main/a", False)
 MAIL.owner_spoke()
-for i in range(20): MAIL.run("INSERT INTO addresses (address, type, title, parent, ai, max, key, opened) VALUES (?, 'task', 'T', 'main', 'claude', 4, ?, ?)", f"main/p{i}", f"k{i}", i)
-MAIL.topic_gone(501); K["tg"] = tg2; topics.clear(); otap("o:p1"); edits = lambda: [p for m, p in topics if m == "editMessageText"]
-check("/tasks: more than 20, a second page", wait(edits) and [b["text"] for r in edits()[-1]["reply_markup"]["inline_keyboard"] for b in r] == ["main/p0", "‹ Back"])
-MAIL.run("DELETE FROM addresses WHERE address LIKE 'main/p%'"); topics.clear(); K["tg"] = lambda m, *a, **p: gone(500, b"")() if m == "createForumTopic" else tg2(m, *a, **p)
-otap(b["callback_data"]); check("a topic that couldn't be opened: said in this chat", wait(lambda: any("That didn't work" in p.get("text", "") for _, p in topics)))
+MAIL.topic_gone(501); topics.clear(); K["tg"] = lambda m, *a, **p: gone(500, b"")() if m == "createForumTopic" else tg2(m, *a, **p)
+check("a topic that couldn't be opened: main is told", not ask("main/a") and MAIL.at("main/a")["topic"] is None)
 K["tg"] = tg
 for _ in range(3): MAIL.send("main", "main/a", "note", "before")
 MAIL.turn("main/a", True)

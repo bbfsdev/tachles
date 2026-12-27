@@ -55,6 +55,7 @@ def answer(req):
             ("mcp__mailbox__send", {"to": m[1], "kind": "note", "text": m[3], "file": int(m[2])}) if (m := re.search(r"e2e: send (\S+) (\d+) (.+)", said)) else
             ("mcp__mailbox__show", {"file": int(m[1])}) if (m := re.search(r"e2e: show (\d+)", said)) else
             ("mcp__mailbox__close", {"address": m[1]}) if (m := re.search(r"e2e: close (\S+)", said)) else
+            ("mcp__mailbox__topic", {"address": m[1]}) if (m := re.search(r"e2e: topic (\S+)", said)) else
             ("mcp__mailbox__who", {}) if "e2e: who else" in said else
             ("mcp__galshan__browse", {"url": m[1]}) if (m := re.search(r"e2e: read (\S+)", said)) else
             ("mcp__whatsapp__list_chats", {}) if "e2e: chats" in said else
