@@ -296,6 +296,8 @@ check("its question comes in its topic", intopic("Session main/a asks: «rm y»"
 inmain = lambda sub, t=8: wait(lambda: any(m == "sendMessage" and p.get("message_thread_id") == 900 and sub in p["text"] for m, p in topics), t)
 owner("first"); inmain("main chat"); K["inbox"].get(timeout=1); owner("in main", 900); check("the main chat has a topic: what is written there or outside goes to it", inmain("main chat") and MAIL.at("main")["topic"] == 900 and K["inbox"].get(timeout=1) == "in main" and (owner("outside"), K["inbox"].get(timeout=1))[1] == "outside")
 api("/reply", b"from main"); check("its answers come there", inmain("from main"))
+ends, turn = [], MAIL.turn; MAIL.turn = lambda me, on, well=True: (ends.append(well), turn(me, on, well))
+api("/reply?failed", b"[error: limit]"); api("/reply", b"fine"); check("a turn that failed is told, and isn't one that ended well", inmain("[error: limit]") and ends == [False, True]); MAIL.turn = turn
 t = threading.Thread(target=lambda: api("/ask", b'{"title": "rm z", "options": ["Yes", "No"]}')); t.start(); check("... and its questions", inmain("The bot asks: «rm z»")); tap_choice(1); t.join(10)
 MAIL.set_topic("main", None); topics.clear(); owner("again"); check("no main topic: made at the owner's next message", inmain("main chat") and MAIL.at("main")["topic"] == 900 and K["inbox"].get(timeout=1) == "again")
 t = threading.Thread(target=lambda: K["choose"]("a service asks", ["Yes"], 8, ai=True)); t.start(); check("a question from no session: in the main topic", inmain("a service asks")); tap_choice(0); t.join(10)

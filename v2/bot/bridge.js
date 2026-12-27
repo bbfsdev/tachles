@@ -111,11 +111,12 @@ async function session(caps, mcpServers) {
   return sessionId;
 }
 
-async function sort() {  // one look at what is new, in a conversation of its own; then it ends (keeper/events.py)
+async function sort(slow) {  // one look at what is new, in a conversation of its own; then it ends (keeper/events.py)
   const r = await fetch(`${keeper}/next`, { headers: auth });
   if (r.status !== 200) return;
   const text = await r.text();
   const { sessionId } = await call('session/new', { cwd, mcpServers: [], _meta: ai.sorter, systemPrompt: { mode: 'override', content: [{ type: 'text', text: 'You sort what is new for the owner of an assistant. You have no tools. Answer only with the JSON list you are asked for.' }] } });
+  clearTimeout(slow);
   watch(sessionId);
   const end = await call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
   if (end?.stopReason !== 'end_turn') throw new Error(`sorter: ${end?.stopReason}`);
@@ -127,8 +128,7 @@ async function sort() {  // one look at what is new, in a conversation of its ow
   const slow = setTimeout(() => process.exit(1), 5 * 60e3);  // its AI hangs while starting
   const init = await call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
   if (type === 'sorter') {
-    clearTimeout(slow);
-    await sort();
+    await sort(slow);
     process.exit(0);
   }
   tools = await services() || [];
@@ -183,11 +183,12 @@ async function sort() {  // one look at what is new, in a conversation of its ow
     catch (e) { reply += `\n[error: ${e.message}]`; }
     clearTimeout(stuck);
     stuck = null;
-    if (!main && end?.stopReason !== 'end_turn') {  // failed: started once more; the second time its parent is told
+    const failed = end?.stopReason !== 'end_turn';
+    if (!main && failed) {  // failed: started once more; the second time its parent is told
       console.log(`turn failed: ${end?.stopReason || reply.trim().slice(-300)}`);
       process.exit(1);
     }
-    await fetch(`${keeper}/reply`, { method: 'POST', headers: auth, body: reply.trim() || (mail ? '' : '(no reply)') })
+    await fetch(`${keeper}/reply${failed ? '?failed' : ''}`, { method: 'POST', headers: auth, body: reply.trim() || (mail ? '' : '(no reply)') })
       .then(r => r.ok || console.log(`keeper: reply HTTP ${r.status}`), e => { first = '?fresh'; console.log(`keeper: ${e.message}`); });  // it died in the middle: be told of this turn again
     if (restart) process.exit(0);  // a reload failed with a message in hand: a fresh start loads the tools cleanly
     if (text.startsWith('/model')) await auto();  // another model may have auto mode, or not

@@ -1026,7 +1026,7 @@ class Api(Base):
             return self.file(self.rfile.read(n)) if n <= FILE_MAX else self.reply(413)
         if self.path == "/mcp/mailbox":
             return self.mailbox(self.rfile.read(min(n, 200000)))
-        if self.path not in ("/reply", "/ask", "/offer"):
+        if self.path not in ("/reply", "/reply?failed", "/ask", "/offer"):
             return self.reply(404)
         if not OWNER:
             return self.reply(503)
@@ -1048,7 +1048,7 @@ class Api(Base):
         except Exception as e:
             print(f"telegram: {e}")
             code = 502
-        MAIL.turn(me, False)  # after the sending: a keeper that dies in it finds a cut-off turn
+        MAIL.turn(me, False, code == 200 and self.path == "/reply")  # after the sending: a keeper that dies in it finds a cut-off turn
         self.reply(code)
 
     def mailbox(self, body):

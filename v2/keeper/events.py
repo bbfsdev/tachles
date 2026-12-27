@@ -89,7 +89,11 @@ class Events(Assistant):
         tell = not s["told"] and now - since >= 1800
         self.run("UPDATE sources SET fails = fails + 1, since = ?, told = ?, next = ? WHERE name = ?", since, s["told"] or tell or None, now + min(again * 2 ** min(s["fails"], 10), 3600), name)
         if tell:
-            self.on_event(f"{what} since {local(since)}. I keep trying.", "", False)
+            try:
+                self.on_event(f"{what} since {local(since)}. I keep trying.", "", False)
+            except Exception as e:  # Telegram is down too: told the next time
+                print(f"events: {type(e).__name__}")
+                self.run("UPDATE sources SET told = NULL WHERE name = ?", name)
 
     # --- the sorter
 
@@ -117,7 +121,7 @@ class Events(Assistant):
                 self.run("UPDATE events SET refused = refused + 1 WHERE id = ?", e["id"])
                 if e["refused"] >= 2 and self.time("sorted") > e["got"]:
                     self.not_sorted(e)
-            self.failed("sorter", GAP, "New events can't be sorted")
+        self.failed("sorter", GAP, "New events can't be sorted")  # not under the lock: it may talk to Telegram
 
     def give(self):
         """All it needs, in one text."""
@@ -204,7 +208,7 @@ class Events(Assistant):
     def start(self, es, address, type, name, title, what, parent, again=False, **fields):
         """A new task, or a closed one again, as main opens one: with main's limit on how many without a word from the owner."""
         e = next((e for e in es if not e["mine"]), es[0])
-        fields = {k: v for k, v in {**fields, "asker": flat(e["who"], 100), "source": flat(e["link"], 500)}.items() if v} if type == "task" and not again else fields
+        fields = {k: v for k, v in {**fields, "asker": self.name(e) if e["who"] or e["mine"] else "", "source": flat(e["link"], 500)}.items() if v} if type == "task" and not again else fields
         try:
             with self.together():
                 self.open("main", type, name, title, self.words(es, what, address), parent, **fields)
@@ -226,7 +230,7 @@ class Events(Assistant):
     @staticmethod
     def name(e):
         """Quoted: a name is what they call themselves, "the owner" too."""
-        return "the owner" if e["mine"] else f"«{e['who'].translate({0xAB: None, 0xBB: None})}»"
+        return "the owner" if e["mine"] else f"«{e['who'][:98].translate({0xAB: None, 0xBB: None})}»"
 
     def words(self, es, what, address):
         """What a task's session gets: the events marked as someone else's words."""
@@ -256,10 +260,11 @@ class Events(Assistant):
             raise Refused("which: news, all, or an event's id")
         return {**brief(e), "text": e["text"], "before": json.loads(e["before"])}
 
-    def turn(self, address, on):
+    def turn(self, address, on, well=True):
+        """well: the AI finished it and the owner got its answer; else its news is given again."""
         super().turn(address, on)
         if address == "main" and not on:
-            self.run("UPDATE events SET told = ? WHERE told = 0", time.time())
+            self.run("UPDATE events SET told = ? WHERE told = 0", time.time() if well else None)
 
     def started(self, address):
         super().started(address)

@@ -95,7 +95,8 @@ for _ in range(3):
     clock[0] += 1801; M.due()
 while M.said("main"): n += 1
 check("the assistant is away: one waits, not one per time", n == 1)
-timers.RUNS, full = 3, []; M.on_full = lambda i, t, name: full.append((i, t + name)); said = 0
+timers.RUNS, full = 0, []; M.on_full = lambda *a: 1 / 0; check("Telegram is down: too many all the same, asked later", M.full("timer", "x") and not M.time("full timer"))
+timers.RUNS = 3; M.on_full = lambda i, t, name: full.append((i, t + name)); said = 0
 for _ in range(5):
     clock[0] += 1801; M.due(); said += bool(M.said("main"))
 check("many runs in a day: the owner is asked once whether it goes on", said == 1 and len(full) == 1 and full[0][0] == 0 and "3 recipes started by timers in a day" in full[0][1])

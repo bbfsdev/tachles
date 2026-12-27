@@ -185,8 +185,11 @@ class Assistant(Mailbox):
         if self.row("SELECT count(*) AS n FROM messages WHERE pair = ? AND time > ?", what, max(now - 86400, self.time(f"go {what}")))["n"] < RUNS:
             return False
         if self.time(f"full {what}") < now - 86400:
-            self.on_full(list(self.WHAT).index(what), f"{RUNS} {self.WHAT[what]} in a day. Go on? Until you say so they stop, first: ", name)
-            self.time(f"full {what}", now)
+            try:
+                self.on_full(list(self.WHAT).index(what), f"{RUNS} {self.WHAT[what]} in a day. Go on? Until you say so they stop, first: ", name)
+                self.time(f"full {what}", now)
+            except Exception as e:  # Telegram is down: asked the next time
+                print(f"too many: {type(e).__name__}")
         return True
 
     def answer_full(self, i, yes):
