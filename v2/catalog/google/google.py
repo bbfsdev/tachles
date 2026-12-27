@@ -2,6 +2,7 @@
 Reading is free; every change waits for the owner's tap. The sign-in stays here."""
 import base64
 import datetime
+import email.headerregistry
 import email.message
 import email.policy
 import email.utils
@@ -206,6 +207,14 @@ class Words(html.parser.HTMLParser):
             self.out.append(re.sub(r"\s+", " ", data))
 
 
+def plain(s):
+    """HTML -> its text"""
+    w = Words()
+    w.feed(s)
+    w.close()  # or what follows a last "&" stays inside
+    return "".join(w.out).strip()
+
+
 def parts(p):
     yield p
     for x in p.get("parts", []):
@@ -222,11 +231,9 @@ def text_of(m):
     for p in parts(m["payload"]):
         if p.get("mimeType") in ("text/plain", "text/html") and not p.get("filename") and (data := p.get("body", {}).get("data")):
             got.setdefault(p["mimeType"], []).append(base64.urlsafe_b64decode(data + "==").decode(errors="replace"))
-    if plain := "\n".join(got.get("text/plain", [])).strip():
-        return plain.replace("\r\n", "\n")
-    w = Words()
-    w.feed("\n".join(got.get("text/html", [])))
-    return re.sub(r"[ \t]*\n\s*\n\s*", "\n\n", "".join(w.out)).strip()
+    if text := "\n".join(got.get("text/plain", [])).strip():
+        return text.replace("\r\n", "\n")
+    return re.sub(r"[ \t]*\n\s*\n\s*", "\n\n", plain("\n".join(got.get("text/html", []))))
 
 
 QUOTED = re.compile(r"(?m)^\W{0,3}(On [^\n]{5,120}(\n[^\n]{0,120})?wrote:|בתאריך [^\n]{5,120}(\n[^\n]{0,120})?כתב\S*:|-{2,} ?(Original|Forwarded) [Mm]essage|_{20,})")
@@ -235,6 +242,8 @@ QUOTED = re.compile(r"(?m)^\W{0,3}(On [^\n]{5,120}(\n[^\n]{0,120})?wrote:|בתא
 def fresh(text):
     """Without the quoted history below an answer."""
     m = QUOTED.search(text)
+    if m and re.search(r"(?m)^>.*\n(?!>)\s*[^>\s]", text[m.end():]):  # answers between the quoted lines: only those go
+        m = None
     top = text[:m.start()] if m and not m[0].lower().lstrip("-— ").startswith("forwarded") else text
     top = re.sub(r"(?m)^>.*\n?", "", top).strip()
     return top or text
@@ -277,19 +286,32 @@ def mail_read(thread, start=0):
     return NOTE + cut("\n".join(out), start)
 
 
+ADDRESS = re.compile(r"[^@\s<>,;:\"]+@[\w.-]+")
+
+
 def people(v):
     """The addresses, exactly those that will get it."""
     v = [v] if isinstance(v, str) else v or []
     got = email.utils.getaddresses([str(x) for x in v])
-    if any(not re.fullmatch(r"[^@\s<>,;:\"]+@[\w.-]+", a) for _, a in got) or len(got) < len(v):
+    if any(not ADDRESS.fullmatch(a) for _, a in got) or len(got) < len(v):
         raise Refused("An address isn't valid: give them as a list, name@example.com or Name <name@example.com>")
-    return [email.utils.formataddr((re.sub(r"\s+", " ", n), a)) if n else a for n, a in got]
+    return [str(email.headerregistry.Address(re.sub(r"\s+", " ", n), addr_spec=a)) if n else a for n, a in got]
+
+
+def attached(m):
+    """Every file of a mail, however deep; a mail inside it is one file."""
+    if m.get_content_type() == "message/rfc822" or not m.is_multipart() and m.get_filename():
+        yield m
+    elif m.is_multipart():
+        for x in m.get_payload():
+            yield from attached(x)
 
 
 def mail_send(text, to=None, subject=None, cc=None, bcc=None, reply_to=None, reply_all=False, forward=None, draft=False):
     if reply_to and forward:
         raise Refused("reply_to or forward, not both")
-    m, old, thread = email.message.EmailMessage(email.policy.SMTP), None, None
+    # a long line, or a long Message-ID is cut and the answer leaves its thread
+    m, old, thread = email.message.EmailMessage(email.policy.SMTP.clone(max_line_length=998)), None, None
     to, cc, bcc, shown = people(to), people(cc), people(bcc), []
     if reply_to:
         old = mail(reply_to, "metadata")
@@ -300,7 +322,8 @@ def mail_send(text, to=None, subject=None, cc=None, bcc=None, reply_to=None, rep
             to = people(header(old, "to")) if all(map(mine, first)) else first
             if reply_all:
                 have = {email.utils.parseaddr(a)[1].lower() for a in to + cc}
-                cc += [a for a in people([header(old, "to"), header(old, "cc")] if header(old, "cc") else [header(old, "to")] if header(old, "to") else []) if not mine(a) and email.utils.parseaddr(a)[1].lower() not in have]
+                others = [email.utils.formataddr(x) for x in email.utils.getaddresses([header(old, "to"), header(old, "cc")]) if ADDRESS.fullmatch(x[1])]  # not "undisclosed-recipients:;"
+                cc += [a for a in people(others) if not mine(a) and email.utils.parseaddr(a)[1].lower() not in have]
         subject = subject or re.sub(r"(?i)^(?!re:)", "Re: ", header(old, "subject"), count=1)
         if mid := header(old, "message-id"):
             m["In-Reply-To"], m["References"] = mid, f"{header(old, 'references')} {mid}".strip()
@@ -320,11 +343,11 @@ def mail_send(text, to=None, subject=None, cc=None, bcc=None, reply_to=None, rep
             shown.append(f"{name}: {', '.join(who)}")
     m.set_content(text)
     if forward:
-        for a in raw.iter_attachments():
-            data = a.get_payload(decode=True) if not a.is_multipart() else a.get_payload(0).as_bytes()
-            kind, sub = a.get_content_type().split("/") if not a.is_multipart() else ("application", "octet-stream")
-            m.add_attachment(data or b"", maintype=kind, subtype=sub, filename=a.get_filename() or "attached.eml")
-            shown.append(f"Attached: {said(a.get_filename() or 'attached.eml')}, {len(data or b'')} bytes")
+        for a in attached(raw):
+            data, kind = (a.get_payload(0).as_bytes(), "application/octet-stream") if a.get_content_type() == "message/rfc822" else (a.get_payload(decode=True) or b"", a.get_content_type())
+            name = " ".join((a.get_filename() or "mail.eml").split())
+            m.add_attachment(data, maintype=kind.split("/")[0], subtype=kind.split("/")[1], filename=name)
+            shown.append(f"Attached: {said(name)}, {len(data)} bytes")
     what = "Save a draft" if draft else "Send a mail"
     approve(f"{what} from {cfg['me']} to {', '.join(email.utils.parseaddr(a)[1] for a in to + cc + bcc)}"[:480], "\n".join([*shown, f"Subject: {subject}", "", text]), "Save" if draft else "Send")
     body = {"raw": base64.urlsafe_b64encode(m.as_bytes()).decode(), **({"threadId": thread} if thread else {})}
@@ -347,23 +370,22 @@ def mail_change(mails, add=(), remove=()):
 
 # --- calendar
 
+def inside(v):
+    """A value of several lines can't pass for the lines around it."""
+    return str(v).replace("\n", "\n    ")
+
+
 def when(e):
     a, b = e.get("start") or e.get("originalStartTime") or {}, e.get("end") or {}
-    return f"{a.get('dateTime') or a.get('date') or '?'} to {b.get('dateTime') or b.get('date') or '?'}"
+    return " to ".join(x for x in (a.get("dateTime") or a.get("date") or "?", b.get("dateTime") or b.get("date")) if x)
 
 
 def meeting(e):
     """What a meeting is, line by line."""
     out = {"title": e.get("summary") or "(no title)", "when": when(e), "repeats": " ".join(e.get("recurrence", [])), "where": e.get("location", ""), "video": e.get("hangoutLink", ""),
            "by": (e.get("organizer") or {}).get("email", ""), "guests": ", ".join(f"{a.get('email')} ({a.get('responseStatus') or 'not asked yet'})" for a in e.get("attendees", [])),
-           "state": e.get("status", ""), "about": plain(e.get("description", ""))}
+           "state": e.get("status", ""), "about": plain((e.get("description") or "").replace("\n", "<br>"))}
     return {k: v for k, v in out.items() if v}
-
-
-def plain(s):
-    w = Words()
-    w.feed(s.replace("\n", "<br>"))
-    return "".join(w.out).strip()
 
 
 def stamp(t):
@@ -412,7 +434,7 @@ def free(start, end, people=()):
     return f"Busy times, in {zone}:\n" + "\n".join(f"{p}: " + (", ".join(f"{b['start']} to {b['end']}" for b in c.get("busy", [])) or ("can't be seen" if c.get("errors") else "free all along")) for p, c in r["calendars"].items())
 
 
-def event_change(action, calendar="primary", event=None, title=None, start=None, end=None, guests=None, where=None, about=None, repeats=None, video=False, answer=None, tell=True):
+def event_change(action, calendar="primary", event=None, title=None, start=None, end=None, guests=None, where=None, about=None, repeats=None, video=False, answer=None, tell=True, other=None):
     if action not in ("create", "change", "cancel", "answer") or (event is None) != (action == "create"):
         raise Refused("action: create, or change, cancel or answer with the event's id")
     base = f"{CAL}/calendars/{quote(calendar)}/events"
@@ -440,17 +462,23 @@ def event_change(action, calendar="primary", event=None, title=None, start=None,
         if answer not in ("accepted", "declined", "tentative") or now.get("attendeesOmitted") or not any(a.get("self") for a in now.get("attendees", [])):
             raise Refused("answer: accepted, declined or tentative, for a meeting the owner is invited to")
         new = {"attendees": [{**a, "responseStatus": answer} if a.get("self") else a for a in now["attendees"]]}
-    if action in ("create", "change") and not new:
+    if action in ("create", "change") and not new and not other:
         raise Refused("Nothing to change")
+    if action in ("create", "change") and other:
+        if not isinstance(other, dict) or set(other) - {"reminders", "colorId", "transparency", "visibility", "guestsCanModify", "guestsCanInviteOthers", "guestsCanSeeOtherGuests"}:
+            raise Refused("other: reminders, colorId, transparency, visibility, guestsCanModify, guestsCanInviteOthers, guestsCanSeeOtherGuests")
+        new.update(other)
+    if action == "cancel":
+        new = {}
     after = {**now, **new}
     out = [f"Calendar: {calendar}, times in {zone}"] + ["THE WHOLE SERIES, every time it repeats"] * bool(now.get("recurrence"))
-    out += [f"NOW {k}: {v}" for k, v in meeting(now).items()] if now else []
+    out += [f"NOW {k}: {inside(v)}" for k, v in meeting(now).items()] if now else []
     if action == "answer":
         out.append(f"My answer: {answer}")
     elif action != "cancel":
         had = meeting(now) if now else {}
-        out += ["", *(f"{'NEW ' if now else ''}{k}: {v}" for k, v in meeting(after).items() if had.get(k) != v), *(f"NEW {k}: (empty)" for k in had if k not in meeting(after))]
-        out += [f"description as it is written: {about}"] * bool(about and "<" in about) + ["with a Google Meet link"] * bool(video)
+        out += ["", *(f"{'NEW ' if now else ''}{k}: {inside(v)}" for k, v in meeting(after).items() if had.get(k) != v), *(f"NEW {k}: (empty)" for k in had if k not in meeting(after))]
+        out += [f"about, as it is written: {inside(about)}"] * bool(about) + ["with a Google Meet link"] * bool(video) + [f"{k}: {said(v)}" for k, v in (other or {}).items()]
     told = sorted({a["email"] for e in (now, after) for a in e.get("attendees", []) if a.get("email") and not a.get("self")})
     out.append(("Google mails about it: " + ", ".join(told) if tell else "Nobody gets a mail about it: " + ", ".join(told)) if told else "No other guests")
     word = {"create": "New meeting", "change": "Change the meeting", "cancel": "Cancel the meeting", "answer": f"Answer '{answer}' to"}[action]
@@ -474,13 +502,16 @@ def google_api(method, path, body=None, start=0):
     if method != "GET":
         if '"raw"' in json.dumps(body) or re.search(r"/drafts/send$|/messages/(send|import)$|^/gmail/messages$", bare):
             raise Refused("Mail is written with mail_send, so the owner sees it; a saved draft the owner sends in Gmail")
+        if re.match(r"/gmail/(messages|threads)/|/calendar/calendars/[^/]+/events", bare):
+            raise Refused("Mails are changed with mail_change and meetings with event_change, so the owner sees which and who gets a mail")
         out = [f"{method} {path}"] + [f"{said(k)}: {said(v)}" for k, v in (body or {}).items()]
+        out += ["Google mails the person it is shared with, unless sendNotifications=false is in the path"] * bool(re.search(r"/acl(/|$)", bare))
         etag = None
         if method != "POST":
             try:
                 now = get(url.partition("?")[0])
                 etag = now.get("etag") if path.startswith("/calendar/") else None
-                known = meeting(now) if now.get("kind") == "calendar#event" else {"mail": brief(now)} if now.get("payload") else {k: v for k, v in now.items() if k not in ("etag", "kind", "messages", "message")}
+                known = {"mail": brief(now["message"])} if (now.get("message") or {}).get("payload") else {k: v for k, v in now.items() if k not in ("etag", "kind", "messages", "message")}
                 out[1:1] = [f"NOW {said(k)}: {said(v)}"[:5000] for k, v in known.items()]
             except (Refused, ValueError, LookupError, TypeError):
                 out.insert(1, "NOW: what it touches couldn't be read, so you can't check it here")
@@ -509,7 +540,7 @@ TOOLS = {n: (f, spec) for n, f, spec in [
     tool("free", "When the owner, or these people, are busy between two times.", free, ["start", "end"], start=TIME, end=TIME, people={**L, "description": "Mail addresses, the owner's own too"}),
     tool("event_change", "Create, change or cancel a meeting, or answer an invitation." + ASKS, event_change, ["action"], action={"enum": ["create", "change", "cancel", "answer"]}, calendar=S,
          event={**S, "description": "Its id; a series' id means every time it repeats"}, title=S, start=TIME, end=TIME, guests={**L, "description": "ALL guests: who is left out is removed"}, where=S, about=S,
-         repeats={**L, "description": "E.g. RRULE:FREQ=WEEKLY;COUNT=5"}, video=B, answer={"enum": ["accepted", "declined", "tentative"]}, tell={**B, "description": "Google mails the guests (default: yes)"}),
+         repeats={**L, "description": "E.g. RRULE:FREQ=WEEKLY;COUNT=5"}, video=B, other={"type": "object", "description": "The API's reminders, colorId, transparency, visibility, guestsCan..."}, answer={"enum": ["accepted", "declined", "tentative"]}, tell={**B, "description": "Google mails the guests (default: yes)"}),
     tool("api", "Anything else in the Gmail and Calendar APIs: labels, filters, vacation reply, calendars, sharing. GET runs at once. For the rest:" + ASKS, google_api, ["method", "path"],
          method={"enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]}, path={**S, "description": "/gmail/... (what follows users/me) or /calendar/..., e.g. /gmail/settings/vacation"}, body={"type": "object"}, start=N)]}
 
@@ -543,6 +574,9 @@ KINDS = {"CATEGORY_PERSONAL": "Mail: Primary", "CATEGORY_UPDATES": "Mail: Update
          "SENT": "Mail: sent by me", "rest": "Mail: outside the inbox, no label"}
 
 
+ODD = (ValueError, LookupError, TypeError, AttributeError)
+
+
 def ticked(places):
     """Since when one of these places is ticked, or None"""
     picked = cfg.get("places", {})
@@ -554,17 +588,19 @@ def mail_places(m, names):
     if have & {"SPAM", "TRASH", "DRAFT", "CHAT"}:
         return []
     out = [k for k in KINDS if k in have] + [i for i in have if i in names]
-    return out or (["CATEGORY_PERSONAL"] if "INBOX" in have else ["rest"])
+    if "INBOX" in have and not any(i.startswith("CATEGORY_") for i in have):
+        out.append("CATEGORY_PERSONAL")
+    return out or ["rest"]
 
 
 def mail_event(m, names, places):
     me, th = cfg["me"].lower(), m["threadId"]
-    mine = "SENT" in m.get("labelIds", []) or email.utils.parseaddr(header(m, "from"))[1].lower() == me
+    mine = "SENT" in m.get("labelIds", [])  # not its From: anyone can write that
     before = []
     if th != m["id"]:
         try:
             old = [x for x in get(f"{MAIL}/threads/{th}", format="full")["messages"] if int(x["internalDate"]) < int(m["internalDate"]) and "DRAFT" not in x.get("labelIds", [])]
-            before = [{"who": header(x, "from"), "text": fresh(text_of(x))[:1000], "mine": email.utils.parseaddr(header(x, "from"))[1].lower() == me} for x in old[-5:]]
+            before = [{"who": header(x, "from"), "text": fresh(text_of(x))[:1000], "mine": "SENT" in x.get("labelIds", [])} for x in old[-5:]]
         except Refused:
             pass
     text = f"{header(m, 'subject') or '(no subject)'}\n{fresh(text_of(m))[:3000]}" + f"\nAttached: {', '.join(files(m))}" * bool(files(m))
@@ -600,7 +636,11 @@ def new_mail(history, since, until):
                 m = {}
             places = mail_places(m, names) if m else []
             if (t := ticked(places)) and int(m["internalDate"]) / 1000 > t:
-                out.append(mail_event(m, names, [p for p in places if ticked([p])]))
+                try:
+                    out.append(mail_event(m, names, [p for p in places if ticked([p])]))
+                except ODD as e:  # one odd mail stops no others
+                    print(f"mail: {type(e).__name__}")
+                    out.append({"key": m["id"], "text": f"{m.get('snippet', '')}\n(this mail couldn't be read well)", "time": int(m["internalDate"]) / 1000, "thread": f"mail:{m['threadId']}"})
             since = int(m["internalDate"]) / 1000 if m and point is None else since
         at = point or at
     return out, (at if len(todo) >= 60 and todo[-1][1] else end), time.time()
@@ -615,12 +655,10 @@ def known(e):
     return {k: hashlib.sha256(v.encode()).hexdigest()[:12] if k == "about" else v[:1000] for k, v in d.items() if v}
 
 
-def calendar_news(since, seen):
-    """Meetings that changed since then, with what changed. seen: event -> what it was, kept in the file."""
-    out, picked = [], cfg.get("places", {})
-    for c in calendars():
-        if not (t := ticked([c["id"]])):
-            continue
+def calendar_news(c, since, seen):
+    """Meetings of a calendar that changed since then, with what changed. seen: event -> what it was, kept in the file."""
+    out = []
+    if t := ticked([c["id"]]):
         url = f"{CAL}/calendars/{quote(c['id'])}/events"
         had = seen.setdefault(c["id"], {})
         if not had.get("ready"):  # the first time: what there is, so a later change can be told
@@ -633,13 +671,19 @@ def calendar_news(since, seen):
             es = pages(url, "items", updatedMin=stamp(time.time() - 14 * 86400), showDeleted="true", maxResults=2500)
         for e in es:
             old = had.get(e["id"], {})
-            e["updated"] = e.get("updated") or old.get("updated") or stamp(time.time())  # a cancelled one may come with little
+            off = e.get("status") == "cancelled"  # it may come with nothing but its id
+            if not e.get("updated"):
+                e["updated"] = old["updated"] if off and (old.get("was") or {}).get("state") == "cancelled" else stamp(time.time())
             if unix(e["updated"]) <= t:
                 continue
             if old.get("updated") != e["updated"]:
                 was, now = old.get("was"), known(e)
-                if e.get("status") == "cancelled":
-                    said_, now = f"Cancelled: {(was or now).get('title')}, {(was or now).get('when')}" if was or e.get("summary") else None, {**(was or now), "state": "cancelled"}
+                if not was and (series := had.get(e.get("recurringEventId"), {}).get("was")):  # one time of a series: until now as the series, at its own time
+                    a, b = e.get("originalStartTime") or {}, e.get("start") or {}
+                    same = off or a.get("date") == b.get("date") and (not a.get("dateTime") or unix(a["dateTime"]) == unix(b["dateTime"]))
+                    was = {**{k: v for k, v in series.items() if k != "repeats"}, "when": now["when"] if same else a.get("dateTime") or a.get("date")}
+                if off:
+                    said_, now = f"Cancelled: {(was or now).get('title')}, {(was or now).get('when')}" if (was or {}).get("state") != "cancelled" and (was or e.get("summary")) else None, {**(was or now), "state": "cancelled"}
                 elif not was or was.get("state") == "cancelled":
                     said_ = "New meeting"
                 else:
@@ -648,9 +692,9 @@ def calendar_news(since, seen):
             if old["said"]:  # an answer that got lost is given again, the keeper drops what it has
                 self_ = next((a for a in e.get("attendees", []) if a.get("self")), {})
                 by = (e.get("organizer") or {})
-                out.append({"key": f"{e['id']}:{e['updated']}", "text": old["said"] + "\n" + "\n".join(f"{k}: {v[:1000]}" for k, v in meeting(e).items()), "time": unix(e["updated"]),
+                out.append({"key": f"{e['id']}:{e['updated']}", "text": old["said"] + "\n" + "\n".join(f"{k}: {v[:1000]}" for k, v in (meeting(e) if e.get("summary") or not off else {k: v for k, v in old["was"].items() if k != "about"}).items()), "time": unix(e["updated"]),
                             "who": by.get("email", ""), "place": f"Calendar: {c.get('summaryOverride') or c.get('summary')}", "thread": f"event:{e['id']}", "link": e.get("htmlLink", ""),
-                            "to_me": self_.get("responseStatus") == "needsAction" and e.get("status") != "cancelled", "mine": bool(by.get("self")) and old["said"] == "New meeting"})
+                            "to_me": self_.get("responseStatus") == "needsAction" and not off, "mine": bool(by.get("self")) and old["said"] == "New meeting"})
     return out
 
 
@@ -660,15 +704,33 @@ def events(after):
         return {"cursor": f"{get(f'{MAIL}/profile')['historyId']}_{now:.0f}_{now:.0f}", "events": []}
     history, mail_at, cal_at = after.split("_")
     seen = json.loads(json.dumps(cfg.get("meetings", {})))
-    out = calendar_news(float(cal_at), seen)
+    out, cal_now, trouble, who = [], f"{now:.0f}", "", cfg.get("refresh")
+    if any(p == "*" or p not in KINDS and not p.startswith("Label_") for p in picked):
+        cs = []
+        try:
+            cs = calendars()
+        except Ended:
+            raise
+        except Refused as e:
+            trouble = str(e)
+        for c in cs:
+            try:
+                out += calendar_news(c, float(cal_at), seen)
+            except Ended:
+                raise
+            except (Refused, *ODD) as e:
+                trouble = f"{c.get('summary')}: {e if isinstance(e, Refused) else type(e).__name__}"
+        cal_now = cal_at if trouble else cal_now  # one calendar's trouble stops neither mail nor the others; its changes come later
     mails, history, mail_at = new_mail(history, float(mail_at), now + 16)
     out = sorted(out + mails, key=lambda e: e["time"])
     old = stamp(now - 60 * 86400)
     for had in seen.values():  # long quiet and over: forgotten
         for i in [i for i, x in had.items() if i != "ready" and (x["updated"] or "") < old and re.sub(r".* to ", "", x["was"].get("when", ""))[:10] < old[:10] and "repeats" not in x["was"]]:
             del had[i]
-    save(meetings=seen, looked=now)
-    return {"cursor": f"{history}_{mail_at:.0f}_{now:.0f}", "events": out}
+    with lock:
+        if cfg.get("refresh") == who:  # not disconnected meanwhile
+            save(meetings=seen, looked=now, trouble=trouble)
+    return {"cursor": f"{history}_{mail_at:.0f}_{cal_now}", "events": out}
 
 
 # --- the owner's actions
@@ -735,16 +797,20 @@ def status():
     try:
         me = get(f"{MAIL}/profile")["emailAddress"]
     except Ended:
-        return {"next": {"text": "Google no longer takes the sign-in (after a password change, for example).", "action": again}}
+        return {"next": {"text": "Google no longer takes the sign-in (after a password change; or every 7 days, while its project is in 'Testing': make it 'In production').", "action": again}}
     except Refused as e:
         return {"status": str(e)}
     picked = cfg.get("places", {})
-    return {"status": f"Connected as {me}.{lacks()}", "events from": "everything" if "*" in picked else f"{len(picked)} places", "last look": stamp(cfg["looked"]) if cfg.get("looked") else "not yet"}
+    return {"status": f"Connected as {me}.{lacks()}", "events from": "everything" if "*" in picked else f"{len(picked)} places", "last look": stamp(cfg["looked"]) if cfg.get("looked") else "not yet", **({"no calendar events": cfg["trouble"]} if cfg.get("trouble") else {})}
 
 
 def options():
     picked = cfg.get("places", {})
-    rows = [*KINDS.items(), *sorted((i, f"Mail: {n}") for i, n in labels().items() if i.startswith("Label_")), *((c["id"], f"Calendar: {c.get('summaryOverride') or c.get('summary')}") for c in calendars())]
+    rows = [*KINDS.items(), *sorted((i, f"Mail: {n}") for i, n in labels().items() if i.startswith("Label_"))]
+    try:
+        rows += [(c["id"], f"Calendar: {c.get('summaryOverride') or c.get('summary')}") for c in calendars()]
+    except Refused:  # mail can still be picked; the ticked calendars stay in the list, or saving would drop them
+        rows += [(p, f"Calendar: {p}") for p in picked if p != "*" and p not in dict(rows)]
     return [{"id": i, "name": n, "on": i in picked or "*" in picked} for i, n in rows]
 
 
