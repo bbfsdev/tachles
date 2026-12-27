@@ -377,7 +377,7 @@ class Mailbox:
         except Exception as e:  # Telegram's answer
             self.run("UPDATE addresses SET proof = ?, status = ? WHERE address = ? AND proof = ?", a["proof"], a["status"], address, i)
             raise Refused(f"the owner couldn't be asked: {type(e).__name__}")
-        return "The owner is asked. If they say Done it is closed; if not, it is told. Don't wait."
+        return f"The owner is asked, with Done / Not yet buttons in {'its topic' if a['topic'] else 'the main chat'}, not in the keeper bot. It is closed only when they tap Done; if they tap Not yet, it is told. Don't wait."
 
     def answer_done(self, message, yes):
         """The owner's tap -> was it still a question?"""
