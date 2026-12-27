@@ -124,7 +124,11 @@ async function session(caps, mcpServers) {
     const now = await services(), found = recipes();  // null: the keeper didn't answer, keep the tools
     if (!now || JSON.stringify(now) === JSON.stringify(tools) && found === known) return;
     const late = new Promise((_, fail) => setTimeout(() => fail(new Error('no answer in 2 minutes')), 120e3).unref());
-    try { await Promise.race([call('session/load', { sessionId, ...params(now) }), late]); await auto(); tools = now; known = found; }
+    const load = async () => {
+      await call('session/close', { sessionId }).catch(e => console.log(`close: ${e.message}`));  // still open, it may be kept as it was
+      await call('session/load', { sessionId, ...params(now) });
+    };
+    try { await Promise.race([load(), late]); await auto(); tools = now; known = found; }
     catch (e) { console.log(`reload: ${e.message}`); if (exitOnFail) process.exit(0); restart = true; }  // a fresh start loads them; never with a message in hand
   };
   for (;;) {
