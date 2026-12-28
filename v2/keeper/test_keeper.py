@@ -550,9 +550,13 @@ L.main = None; K["say"] = flaky; sent.clear(); K["ask_to_unlock"](); check("aske
 tries.clear(); K["time"].sleep = lambda s: L.unlock("correct horse battery"); K["ask_to_unlock"](); K["say"], K["time"] = say_, time; check("... and not once it is unlocked", len(tries) == 1 and L.state() == "open")
 L.main = None; K["handlers"]["fake"] = {"0": FEATURES[0]}; n0 = len(calls); K["tap_action"]("fake", "0"); says("Password?")
 check("... nor after a tap on the service's action", typed("correct horse battery", "Unlocked.") and wait(deleted) and len(calls) == n0 and "action" in K["want"]); K["want"].clear()
-L.main = None; check("lost: forgotten on the owner's word, then a new one gives other keys", typed("/passphrase forget", "Forgotten") and getkey("FA") == 404 and typed("/passphrase", "Choose") and typed("another long one", "once more") and typed("another long one", "Passphrase set.") and getkey("FA") not in (k1, 404, 423))
+L.main = None; check("lost: forgotten on the owner's word, then a new one gives other keys", typed("/passphrase forget", "Forgotten") and os.path.exists(L.FILE + ".old") and getkey("FA") == 404 and typed("/passphrase", "Choose") and typed("another long one", "once more") and typed("another long one", "Passphrase set.") and getkey("FA") not in (k1, 404, 423))
 typed("/passphrase", "Unlocked"); os.remove(L.FILE); L.main = None; check("a guess after it was forgotten isn't the new one", not L.unlock("a guess") and L.state() == "off")
-typed("/passphrase", "Choose"); typed("caf\u00e9 long enough", "once more"); tap("x:no:fake", 779); check("a No to something else doesn't end the choice; an accent typed on another keyboard is the same", typed("caf\u00e9 long enough", "Passphrase set.") and L.unlock("cafe\u0301 long enough"))
+typed("/passphrase", "Choose"); typed("caf\u00e9 long enough", "once more"); tap("x:no:fake", 779); check("a No to something else doesn't end the choice; an accent typed on another keyboard is the same", typed("cafe\u0301 long enough", "Passphrase set."))
+check("a message right behind the right one is not a wrong one", L.unlock("hello"))
+L.main = None; os.remove(L.FILE); K["want"].clear(); acts_, K["actions"] = K["actions"], lambda n, p: (msg("/passphrase"), K["handlers"].update({n: {"0": FEATURES[0]}})); cat_, K["catalog"] = K["catalog"], lambda: {"fake": {"features": "/f"}}
+K["handlers"].pop("fake", None); sent.clear(); n0 = len(calls); K["tap_action"]("fake", "0"); K["actions"], K["catalog"] = acts_, cat_
+check("a slow tap doesn't end a choice begun since", typed("another long one", "once more") and typed("another long one", "Passphrase set.") and len(calls) == n0); K["want"].clear()
 open(L.RAM, "wb").write(b"x" * 32); L.main = None; L.load(); check("a key in memory that isn't this passphrase's is not used", L.state() == "locked")
 print(f"\n{sum(ok for _, ok in results)}/{len(results)} passed")
 sys.exit(not all(ok for _, ok in results))

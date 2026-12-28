@@ -441,8 +441,8 @@ def run_action(name, f, args=None, asked=False, host=None):
 
 
 def tap_action(name, i, args=None):
-    name in handlers or actions(name, catalog()[name]["features"])  # after a restart its list is read again
     want.clear()  # another tap ends a wait for a file or answer
+    name in handlers or actions(name, catalog()[name]["features"])  # after a restart its list is read again, slowly: what is waited for since stays
     run_action(name, handlers[name][i], args)  # a gone button: KeyError, said as didn't work
 
 
@@ -671,9 +671,9 @@ def timezone(text):
 def passphrase(text="", send=lambda text: bg(say, text)):
     """/passphrase: sets the one that locks what the services keep, or says how it is; "forget" when it is lost. That it waits
     for a new one is set here, not in a thread: the next message may be right behind."""
-    now = lock.state()
     if text.split()[1:] == ["forget"] and lock.forget():
         return send("Forgotten. Connect each service that was locked again, in /extensions. For a new one: /passphrase")
+    now = lock.state()
     if now == "off":
         want["passphrase"] = ""
     send("Unlocked. The passphrase is needed again only after the machine restarts." if now == "open" else
@@ -1156,7 +1156,7 @@ def on_keeper(u, _=None):
             bg(sessions) if m["text"] == "/sessions" else bg(limit, m["text"])
         elif "document" not in m and ("passphrase" in want or lock.state() == "locked"):  # while locked no other question gets what is typed
             bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])
-            typed_passphrase(m["text"].strip())
+            typed_passphrase(unicodedata.normalize("NFKC", m["text"].strip()))  # an é is the same from every keyboard
         elif (asked := want.get("action", {}).get("hide")) != "file" and ("document" in m or not asked and re.match(r"\s*(\[\s*\{|# Netscape)|.*\t", m["text"])):
             bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])  # a file or pasted cookies, unasked: it may hold secrets
             bg(say, "Deleted: answer the question above first; files and cookies are read only when a question asks for them." if "action" in want
