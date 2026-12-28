@@ -148,6 +148,7 @@ def event(**e): K["gw"] = lambda n, path, read=None, **_: b"sound" if path == "/
 check("an event that is a recording: its words, by the service that hears", event(text="voice", audio="/rec/1") == "voice\n(a recording, written down by a machine) call Dana today" and heard == [("/jobs", "Bearer UT", b"sound")] and event(text="hi") == "hi")
 check("... past the time for all of them: not even asked", "not turned into text)" in K["heard"]("post", "/rec/1", 0) and len(heard) == 1)
 speech["on"] = False; check("... no such service on: said", "no service that turns" in event(audio="/rec/1")); speech["on"] = True
+job["segments"] = [{"text": "w" * 3500}]; check("... very long: cut, and said so", event(audio="/rec/1").endswith("w… (cut)"))
 job["status"], job["segments"] = "failed", []; check("... it failed: said", event(audio="/rec/1") == "(a recording that couldn't be turned into text)")
 
 owner(text="summarize it", reply_to_message={"message_id": 5, "document": doc("report.pdf")}); check("an answer to a file says which", (t := read()).startswith("[in reply to file 1: document «report.pdf»") and t.endswith("\nsummarize it"))

@@ -84,7 +84,7 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   oldest first, 100 at most → `{"cursor": "...", "events": [...]}`. An empty `after` (the first time): only the cursor to start from, no events.
   An event, the same for every source: `key` (its own id, never reused), `text`, `time` (Unix), `who`, `place` (the chat, mailbox, calendar, repo), `thread`
   (what belongs together), `link`, `to_me` (addressed to the owner), `mine` (the owner wrote it), `before` (up to 5 earlier items of the thread,
-  `[{"who", "text", "mine"}]`). `audio` (a recording: the path to get it at this service, with the `ADMIN_TOKEN`; its words are added to `text`). Only `key` and `text` are needed. The keeper keeps each once and gives all sources' events together to the sorter, an AI
+  `[{"who", "text", "mine"}]`). `audio` (a recording: the path to get it at this service, with the `ADMIN_TOKEN`; its words are added to `text`; at most 2 minutes of work for one, 5 for all that came together). Only `key` and `text` are needed. The keeper keeps each once and gives all sources' events together to the sorter, an AI
   without tools, which makes them tasks, updates of tasks, news or nothing by the owner's `sort-events` recipe. **The owner picks the places**
   (chats, mailboxes ...) in an owner action of the service, none at first; the service sends nothing else.
 

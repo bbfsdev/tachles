@@ -907,22 +907,24 @@ def heard(name, path, end):
         by, e = next(((n, e) for n, e in bot_catalog().items() if e.get("hears") and e["on"]), (None, None))
         if not e:
             return "(a recording; no service that turns it into text is on)"
+        if time.time() > end:
+            return "(a recording, not turned into text)"
         def ask(method, path, body=None):
             req = urllib.request.Request(e["url"] + e["hears"] + path, body, {"Authorization": f"Bearer {services()[by]['keys']['USER_TOKEN']}"}, method=method)
             with plain(req, timeout=30) as r:
                 return json.load(r)
-        if time.time() > end:
-            return "(a recording, not turned into text)"
-        sound = gw(name, path, read=lambda r: r.read(files.OUT))
-        job = starting(lambda: ask("POST", "", sound))
+        sound = gw(name, path, read=lambda r: r.read(files.OUT + 1))
+        if len(sound) > files.OUT:
+            return "(a recording, too big to turn into text)"
+        job, end = starting(lambda: ask("POST", "", sound)), min(end, time.time() + 120)
         while job["status"] not in ("done", "failed") and time.time() < end:
             time.sleep(1)
             job = ask("GET", f"/{job['id']}")
         with contextlib.suppress(Exception):
             ask("DELETE", f"/{job['id']}")
-        text = " ".join(s["text"] for s in job.get("segments", [])).strip()
-        return (f"(a recording, written down by a machine) {text}" if text else "(a recording without words)" if job["status"] == "done"
-                else "(a recording that couldn't be turned into text)" if job["status"] == "failed" else "(a recording, not turned into text: it takes too long)")
+        if text := " ".join(s["text"] for s in job.get("segments", [])).strip():
+            return f"(a recording, written down by a machine) {text[:3000]}{'… (cut)' * (len(text) > 3000)}"
+        return {"done": "(a recording without words)", "failed": "(a recording that couldn't be turned into text)"}.get(job["status"], "(a recording, not turned into text: it takes too long)")
     except Exception as err:
         print(f"recording: {type(err).__name__}")
         return "(a recording that couldn't be turned into text)"
@@ -932,7 +934,7 @@ def news(name, path):
     got, end = gw(name, path, timeout=30), time.time() + 300  # for all of them: the other sources wait
     for e in got["events"]:
         if isinstance(e, dict) and e.get("audio"):
-            e["text"] = f"{e.get('text') or ''}\n{heard(name, e['audio'], end)}".strip()
+            e["text"] = f"{str(e.get('text') or '')[:900]}\n{heard(name, e['audio'], end)}".strip()
     return got
 
 
