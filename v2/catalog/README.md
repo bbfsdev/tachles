@@ -20,7 +20,7 @@ in the keeper, the installer or the bot changes for it.
 | `copies` | `true`: the owner may add more of it (one container set each, see Accounts) |
 | `watch` | The name of an owner action (a GET) the keeper runs every 10 minutes; when its answer offers an action, the owner is told once, with its button (e.g. `status`: WhatsApp was unlinked) |
 | `events` | The path that tells the keeper what is new, e.g. `/events`: this service is a source of events (below) |
-| `hosts` | Internet hosts it needs, e.g. `["mmg.whatsapp.net"]`, when it is on no network with internet: it reaches these alone, port 443, through the keeper: `HTTPS_PROXY: http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128` |
+| `hosts` | Internet hosts it needs, e.g. `["mmg.whatsapp.net"]`, when it is on no network with internet: it reaches these alone, port 443 (one that differs per owner: `x-host`, below), through the keeper: `HTTPS_PROXY: http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128` |
 | `hears` | It turns audio and video into text: the path for that, as katzran's `/jobs`, with its `USER_TOKEN`. The keeper uses whichever is on when it needs the words itself (an event that is a recording); the assistant uses the service's own tool |
 | `uses` | Other services it calls, e.g. `{"KATZRAN_TOKEN": "katzran"}`: the environment variable that gets that service's `USER_TOKEN`. The keeper makes the key and turns that service on with this one, the first time; they talk directly, at its `url`. Must work while the other is off. A service made to be used lists `USER_TOKEN` in its `keys` |
 | `with_assistant` | `true`: turned on together with the assistant, the first time |
@@ -56,6 +56,9 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   - a plain string: asked as text. Its `description` is the question.
   - `"x-secret": true`: deleted from the chat right away and never written to the transcript (passwords, keys).
   - `"x-file": true`: the owner sends a file (or pastes it); its text is the value (e.g. a cookies.txt). Deleted from the chat too.
+  - `"x-host": true`: the service's own address, when each owner has another (a Grafana, a Jira of their own). What the owner types comes as
+    `https://name.example.com/path`, and the keeper opens that host for this service (each copy its own), in place of the one before; a failed action (an
+    HTTP error) leaves it as it was. Only what they type opens one, never an `args` or a button. Https on port 443 and public names only.
   - `"enum": [...]`: buttons, one per choice.
   - `"type": "array"` with `"x-options": "<GET path>"`: a tick list. The path answers `[{"id", "name", "on"}]` (ids are strings); the value
     is the ticked ids, or `"*"` for "all, new ones too".

@@ -872,6 +872,12 @@ def files_in_the_chat():
     ai_result("RESULT: it has 60000000 bytes")
     send(f"e2e: run mailfile get {b}", token=AT)
     ai_result("too big")
+    tap(menu("Fake mail"), "^Connect$")
+    said("Its address\\? It is opened for this service")
+    send("example.com/mail/")
+    said("The key\\? It is deleted")
+    send("k3y")
+    said("https://example.com/mail: open, example.org: closed")
 
 
 def recipes_and_reminders():

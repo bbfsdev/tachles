@@ -3,6 +3,7 @@ import base64
 import contextlib
 import functools
 import hashlib
+import ipaddress
 import json
 import os
 import queue
@@ -359,30 +360,59 @@ def shown(x):
     return str(x)
 
 
-def run_action(name, f, args=None, asked=False):
+def public(host):
+    """Its address on the internet; never one of a network around here, whatever its name says."""
+    ips = [i[4][0] for i in socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)]
+    if not all(ipaddress.ip_address(i).is_global for i in ips):
+        raise OSError("not public")
+    return ips[0]
+
+
+def address(text):
+    """What the owner typed as a service's address -> it, tidy, and its host."""
+    u = urllib.parse.urlsplit(text if "://" in text else f"https://{text}")
+    host = (u.hostname or "").encode("idna").decode()
+    if u.scheme != "https" or u.port not in (None, 443) or "@" in u.netloc or u.query or u.fragment or not re.fullmatch(r"([a-z0-9-]+\.)+[a-z][a-z0-9-]*", host):
+        raise ValueError("An address looks like this: https://name.example.com")
+    try:
+        public(host)
+    except OSError:
+        raise ValueError(f"{host} isn't found on the internet.")
+    return f"https://{host}{u.path.rstrip('/')}", host
+
+
+def run_action(name, f, args=None, asked=False, host=None):
     """A tap on one: ask each input it needs in the chat (text, a secret, a file, buttons or a tick list), "Sure?" if it
-    changes something without asking anything, then show its answer; an answer's "next" says what to do then."""
+    changes something without asking anything, then show its answer; an answer's "next" says what to do then. host: the owner typed it
+    for an "x-host" input; it is opened for this service, in place of the one before, unless the action fails."""
     args, title = args or {}, f.get("title") or f["name"]
     if f["method"] == "GET" and any(p.get("x-secret") or p.get("x-file") for p in f.get("input", {}).get("properties", {}).values()):
         return say(f"{title}: the service asks for a secret in a GET; not done.")  # it would go in the address, and so in logs
     if todo := [k for k in f.get("input", {}).get("required", []) if k not in args]:
         k, p = todo[0], f["input"]["properties"].get(todo[0], {})
-        q, more = f"{title}: {(p.get('description') or k).rstrip('?.')}?", lambda v: run_action(name, f, {**args, k: v}, True)
+        q, more = f"{title}: {(p.get('description') or k).rstrip('?.')}?", lambda v: run_action(name, f, {**args, k: v}, True, host)
         if "enum" in p:
             return say(f"{title}: not done.") if (c := choose(q, [str(o) for o in p["enum"]])) is None else more(p["enum"][c])
         hide = "file" if p.get("x-file") else "secret" if p.get("x-secret") else ""
         if "x-options" in p:
             return locked(ticks, q, gw(name, p["x-options"]), more)
         want.clear()
-        want["action"] = {"name": name, "f": f, "args": args, "key": k, "hide": hide}
-        return say(q + {"file": " Send the file; it is deleted from this chat right away.", "secret": " It is deleted from this chat right away."}.get(hide, ""))
+        want["action"] = {"name": name, "f": f, "args": args, "key": k, "hide": hide, "host": host}
+        return say(q + " It is opened for this service, and no other." * bool(p.get("x-host")) + {"file": " Send the file; it is deleted from this chat right away.", "secret": " It is deleted from this chat right away."}.get(hide, ""))
     which = f" ({', '.join(map(str, args.values()))[:200]})" if args else ""  # a menu button's preset inputs, e.g. the website
     if f["method"] != "GET" and not asked and not f.get("x-asked") and choose(f"{title}{which}: {f.get('summary', '')}. Sure?", ["Yes", "No"]) != 0:
         return say(f"{title}: not done.")
+    before = services().get(name, {}).get("host")
+    if host:
+        service(name, host=host)
     try:
         get = f["method"] == "GET"  # a GET's inputs go in the address
         out = gw(name, f["path"] + (f"?{urllib.parse.urlencode(args, doseq=True)}" if get and args else ""), None if get else args, method=f["method"], timeout=300)  # a first link can take minutes
-    except urllib.error.HTTPError as err:
+    except Exception as err:
+        if host:
+            service(name, host=before)
+        if not isinstance(err, urllib.error.HTTPError):
+            raise
         try:
             out = json.loads(err.read() or b"{}").get("error") or f"HTTP {err.code}"
         except (ValueError, AttributeError):  # not a JSON object: an HTML error page
@@ -1088,7 +1118,15 @@ def on_keeper(u, _=None):
             if m.get("document", {}).get("file_size", 0) > 200000:
                 bg(say, "That file is too big. Send a smaller one.")
                 return
-            go = lambda v: run_action(a["name"], a["f"], {**a["args"], a["key"]: v}, True)
+            def go(v):
+                host = a["host"]
+                if a["f"]["input"]["properties"].get(a["key"], {}).get("x-host"):
+                    try:
+                        v, host = address(v)
+                    except ValueError as e:
+                        say(str(e) if type(e) is ValueError else "That isn't an address.")
+                        return run_action(a["name"], a["f"], a["args"])  # asked again
+                run_action(a["name"], a["f"], {**a["args"], a["key"]: v}, True, host)
             if a["hide"] == "file" and "document" not in m:  # a pasted file
                 pasted("action", a, m["text"], go)
             else:
@@ -1418,13 +1456,16 @@ class Proxy(Base):
     def hosts(self):
         return ALLOW
 
+    def where(self, host):
+        return host
+
     def do_CONNECT(self):
         host, _, port = self.path.rpartition(":")
         if host not in self.hosts() or port != "443":
             print(f"proxy: blocked {self.path}")
             return self.reply(403)
         try:
-            up = socket.create_connection((host, 443), timeout=10)
+            up = socket.create_connection((self.where(host), 443), timeout=10)
         except OSError:
             return self.reply(502)
         with up:
@@ -1442,14 +1483,19 @@ class Proxy(Base):
 
 
 class SvcProxy(Proxy):
-    """The services' side: each reaches only the "hosts" of its own entry, with its ADMIN_TOKEN as the proxy's password."""
+    """The services' side: each reaches only the "hosts" of its own entry and the one the owner typed for it, with its ADMIN_TOKEN as the proxy's password."""
     timeout = 30  # as in Svc; an open tunnel waits by itself
     def hosts(self):
         try:
             key = base64.b64decode(self.headers.get("Proxy-Authorization", "").removeprefix("Basic ")).partition(b":")[2]
-            return bot_catalog()[service_of(key)].get("hosts", [])
+            name = service_of(key)
+            self.typed = services()[name].get("host")
+            return [*bot_catalog()[name].get("hosts", []), self.typed]
         except (KeyError, ValueError, OSError):  # no key or a wrong one; the installer is down
             return []
+
+    def where(self, host):
+        return public(host) if host == self.typed else host  # looked up again: its name may point elsewhere by now
 
 
 drop_web_data()

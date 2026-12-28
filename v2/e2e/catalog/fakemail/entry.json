@@ -1,1 +1,1 @@
-{"title": "Fake mail", "kind": "service", "keys": ["ADMIN_TOKEN", "ASSISTANT"], "mcp": true, "url": "http://{name}:8000", "events": "/events"}
+{"title": "Fake mail", "kind": "service", "keys": ["ADMIN_TOKEN", "ASSISTANT"], "mcp": true, "features": "/features", "url": "http://{name}:8000", "events": "/events"}

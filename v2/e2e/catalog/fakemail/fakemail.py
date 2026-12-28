@@ -3,6 +3,8 @@ Its one tool, attach, sends a file after the owner's OK and answers with a file 
 import json
 import os
 import time
+import http.client
+import base64
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +19,16 @@ def keeper(path, call, body=None):
         return r.read()
 
 
+def reach(host):
+    c = http.client.HTTPSConnection("tachles_keeper", 3128, timeout=20)
+    c.set_tunnel(host, 443, {"Proxy-Authorization": "Basic " + base64.b64encode(f"{os.environ['NAME']}:{os.environ['ADMIN_TOKEN']}".encode()).decode()})
+    try:
+        c.request("HEAD", "/")
+        return "open" if c.getresponse().status else ""
+    except OSError as e:
+        return "closed" if "403" in str(e) else str(e)
+
+
 class H(BaseHTTPRequestHandler):
     def reply(self, code, obj):
         self.send_response(code)
@@ -27,6 +39,9 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("Authorization") != f"Bearer {os.environ['ADMIN_TOKEN']}":
             return self.reply(401, {})
+        if self.path == "/features":
+            return self.reply(200, {"features": [{"name": "connect", "title": "Connect", "method": "POST", "path": "/connect", "input": {"required": ["url", "key"], "properties": {
+                "url": {"description": "Its address", "x-host": True}, "key": {"description": "The key", "x-secret": True}}}}]})
         after = urllib.parse.parse_qs(self.path.partition("?")[2]).get("after", [""])[0]
         self.reply(200, {"cursor": str(len(mails)), "events": mails[int(after):] if after else []})
 
@@ -52,6 +67,8 @@ class H(BaseHTTPRequestHandler):
         m = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/mcp":
             return self.mcp(m)
+        if self.path == "/connect":  # what it reaches through the keeper: the typed host, and another
+            return self.reply(200, {"next": {"text": f"{m['url']}: {reach(m['url'].split('/')[2])}, example.org: {reach('example.org')}"}})
         mails.append({"key": f"mail{len(mails)}", "place": "Inbox", "thread": m["text"][:20], "time": time.time(), "to_me": True, **m})
         self.reply(200, {"ok": True})
 
