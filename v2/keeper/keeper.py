@@ -400,7 +400,8 @@ def run_action(name, f, args=None, asked=False, host=None):
             return locked(ticks, q, gw(name, p["x-options"]), more)
         if p.get("x-host"):
             q = f"{seen(q)}\nThe address you type is opened for {bot_catalog()[name]['title']}, and no other."
-        want.clear()
+        for w in [w for w in want if w != "passphrase"]:  # a slow action may ask only now: what is typed is still the passphrase
+            want.pop(w, None)
         want["action"] = {"name": name, "f": f, "args": args, "key": k, "hide": hide, "host": host}
         return say(q + {"file": " Send the file; it is deleted from this chat right away.", "secret": " It is deleted from this chat right away."}.get(hide, ""))
     which = f" ({', '.join(map(str, args.values()))[:200]})" if args else ""  # a menu button's preset inputs, e.g. the website
@@ -667,18 +668,27 @@ def timezone(text):
         say(str(e))
 
 
-def passphrase(text=""):
+def passphrase(text="", send=lambda text: bg(say, text)):
     """/passphrase: sets the one that locks what the services keep, or says how it is; "forget" when it is lost. What it waits
     for is set here, not in a thread: the next message may be right behind."""
     now = lock.state()
     if text.split()[1:] == ["forget"] and lock.forget():
-        return bg(say, "Forgotten. Connect each service that was locked again, in /extensions. For a new one: /passphrase")
+        return send("Forgotten. Connect each service that was locked again, in /extensions. For a new one: /passphrase")
     if now != "open":
         want["passphrase"] = None if now == "locked" else ""
-    bg(say, "Unlocked. The passphrase is needed again only after the machine restarts." if now == "open" else
+    send("Unlocked. The passphrase is needed again only after the machine restarts." if now == "open" else
        "Locked since the restart. Type your passphrase here; it is deleted from the chat.\nLost it? /passphrase forget, then connect each service again." if now == "locked" else
        "Choose a passphrase, 12 characters or more. Each service that supports it encrypts its keys with it, on this machine and in the backups from then on. "
        "You type it again only after the machine restarts.\nSave it in your password manager first: if it is lost, every such service has to be connected again.")
+
+
+def until_sent(text):
+    """After a restart of the machine its network may come later than the keeper."""
+    while True:
+        try:
+            return say(text)
+        except Exception:
+            time.sleep(10)
 
 
 def typed_passphrase(text, first):
@@ -1565,7 +1575,7 @@ else:  # after a restart, ask only for what is missing
     bg(main_topic)
     lock.load()
     if lock.state() == "locked":
-        passphrase()
+        passphrase(send=lambda text: bg(until_sent, text))
 threading.Thread(target=watch, daemon=True).start()
 threading.Thread(target=clock, daemon=True).start()
 threading.Thread(target=collect, daemon=True).start()

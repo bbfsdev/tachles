@@ -542,6 +542,11 @@ os.remove(L.FILE); L.main = None; typed("/passphrase", "Choose"); tap("x:on:fake
 K["turn_on"], K["set_token"] = so; K["want"].clear(); L.unlock("correct horse battery"); k1 = getkey("FA")
 check("on the command's own line: deleted", typed("/passphrase correct horse", "Unlocked.") and wait(deleted))
 kept_ = open(L.FILE).read(); open(L.FILE, "w").write(""); L.load(); check("a broken file: locked, the keeper still starts", L.state() == "locked"); open(L.FILE, "w").write(kept_)
+L.main = None; sent.clear(); K["passphrase"](); says("Locked"); K["run_action"]("fake", FEATURES[0], {}); says("Password?"); n0 = len(calls)
+check("a service's late question while locked: the passphrase isn't its answer, the next message is", typed("correct horse battery", "Unlocked.") and wait(deleted) and len(calls) == n0 and (msg("pw9") or wait(lambda: any("pw9" in str(c[2]) for c in calls[n0:]))))
+say_, tries, K["time"] = K["say"], [], type("T", (), {"sleep": lambda s: None, "__getattr__": lambda self, n: getattr(time, n)})(); K["time"].sleep = lambda s: None
+def flaky(t, *a, **k): tries.append(t); return say_(t) if len(tries) > 2 else 1 / 0
+K["say"] = flaky; sent.clear(); K["until_sent"]("Locked now"); K["say"], K["time"] = say_, time; check("asked again until Telegram can be reached", len(tries) == 3 and says("Locked now"))
 L.main = None; check("lost: forgotten on the owner's word, then a new one gives other keys", typed("/passphrase forget", "Forgotten") and getkey("FA") == 404 and typed("/passphrase", "Choose") and typed("another long one", "once more") and typed("another long one", "Set.") and getkey("FA") not in (k1, 404, 423))
 open(L.RAM, "wb").write(b"x" * 32); L.main = None; L.load(); check("a key in memory that isn't this passphrase's is not used", L.state() == "locked")
 print(f"\n{sum(ok for _, ok in results)}/{len(results)} passed")
