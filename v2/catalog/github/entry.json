@@ -1,2 +1,2 @@
 {"title": "GitHub", "kind": "service", "keys": ["ADMIN_TOKEN", "ASSISTANT"], "url": "http://{name}:8000", "mcp": true, "copies": true,
- "features": "/features", "first": "status", "watch": "status", "events": "/events", "hosts": ["api.github.com"]}
+ "features": "/features", "first": "status", "watch": "status", "events": "/events", "hosts": ["api.github.com", "results-receiver.actions.githubusercontent.com"]}

@@ -1,8 +1,10 @@
 """A stand-in for GitHub's API: one repository, a/b, with PR 5 (by bob) and PR 6 (by olga); the scenarios' side: POST /ctl/..."""
+import io
 import json
 import re
 import time
 import urllib.parse
+import zipfile
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -15,7 +17,19 @@ REPO = {"full_name": "a/b", "html_url": "https://github.com/a/b"}
 DIFF = "diff --git a/x.py b/x.py\n+one\ndiff --git a/y.py b/y.py\n+two\n"
 
 
+def run_log():  # as GitHub packs one: each job whole, then by its steps
+    with zipfile.ZipFile(b := io.BytesIO(), "w") as z:
+        z.writestr("0_lint.txt", "\ufeff2026-01-02T03:04:05.1234567Z all fine\n")
+        z.writestr("1_test _ linux.txt", "2026-01-02T03:04:05.1234567Z start\n" + "2026-01-02T03:04:05.1234567Z more\n" * 20000 + "2026-01-02T03:04:06.1234567Z \x1b[31m##[error]boom\x1b[0m\n")
+        z.writestr("test _ linux/1_Set up job.txt", "x")
+    return b.getvalue()
+
+
 def answer(path, q, accept):
+    if path == "/repos/a/b/actions/runs/7/jobs":
+        return {"total_count": 2, "jobs": [{"id": 70, "name": "lint", "status": "completed", "conclusion": "success"}, {"id": 71, "name": "test / linux", "status": "completed", "conclusion": "failure"}]}
+    if path == "/repos/a/b/actions/jobs/71":
+        return {"name": "test / linux"}
     if path == "/user":
         return ME
     if path == "/notifications":
@@ -82,6 +96,8 @@ class H(BaseHTTPRequestHandler):
             if what == "revoke":
                 state["dead"] = True
             return self.reply(200, {"writes": writes, "calls": sum(calls.values())}.get(what))
+        if path == "/kept/log":  # another host: the token isn't for it
+            return self.reply(400 if self.headers["Authorization"] or "sig=1" not in q else 200, run_log())
         calls[path] += 1
         token = self.headers["Authorization"].removeprefix("Bearer ")
         if (left := state["busy"] - time.time()) > 0:
@@ -97,6 +113,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, {"html_url": "https://github.com/a/b/pull/5#new", "data": {}}, **scopes)
         if path == "/repos/a/b/issues/98":
             return self.reply(301, {}, Location="http://fakegithub:8000/repositories/9/issues/5")
+        if path in ("/repos/a/b/actions/runs/7/logs", "/repos/a/b/actions/runs/7/attempts/1/logs"):
+            return self.reply(302, {}, Location="http://fakegithub:8000/kept/log?sig=1")
         if path.endswith("/logs"):
             return self.reply(302, {}, Location="https://elsewhere.example/log")
         out = answer(path, dict(urllib.parse.parse_qsl(q)), self.headers["Accept"])

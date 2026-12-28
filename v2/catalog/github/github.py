@@ -4,6 +4,7 @@ import base64
 import datetime
 import hmac
 import http.client
+import io
 import json
 import os
 import re
@@ -12,9 +13,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 API = os.environ.get("GITHUB_API", "https://api.github.com")
+LOGS = os.environ.get("GITHUB_LOGS", "https://results-receiver.actions.githubusercontent.com")  # where it keeps the log of a whole run (a single job's: many storage hosts, more with time)
 KEEPER = os.environ.get("KEEPER", "http://tachles_keeper:8082")
 FILE = os.environ.get("DATA", "/data") + "/github.json"
 WANTED = ("repo", "read:org", "workflow")  # repo covers notifications
@@ -55,8 +58,8 @@ def save(**new):
 
 # --- GitHub
 
-def call(method, path, body=None, token=None, accept="application/vnd.github+json"):
-    """-> (the answer's bytes, its headers)"""
+def call(method, path, body=None, token=None, accept="application/vnd.github+json", logs=False):
+    """-> (the answer's bytes, its headers). logs: it is at LOGS; the address says all, the token doesn't go there"""
     global busy
     if not (token := token or cfg.get("token")):
         raise Refused("GitHub isn't connected: the owner taps Connect in /extensions, GitHub")
@@ -71,7 +74,13 @@ def call(method, path, body=None, token=None, accept="application/vnd.github+jso
     except urllib.error.HTTPError as e:
         if 300 <= e.code < 400:
             to = e.headers.get("Location") or ""
-            raise Gone(f"It moved: ask for {to.removeprefix(API)}" if to.startswith(API + "/") else "GitHub keeps this (a log, an archive) on another host, which this service can't reach") from None
+            if logs and to.startswith(LOGS + "/"):
+                try:
+                    with web.open(urllib.request.Request(to, headers={"User-Agent": "tachles"}), timeout=60) as r:
+                        return r.read(40_000_000), r.headers
+                except (OSError, http.client.HTTPException) as e2:
+                    raise Refused(f"The log couldn't be fetched ({getattr(e2, 'code', type(e2).__name__)}): try again") from None
+            raise Gone(f"It moved: ask for {to.removeprefix(API)}" if to.startswith(API + "/") else "GitHub keeps this (a log, an archive) on another host, which this service can't reach; a run's log: the log tool") from None
         try:
             why = json.loads(e.read(100_000))
             why = str(why.get("message")) + (f" {json.dumps(why['errors'], ensure_ascii=False)[:500]}" if why.get("errors") else "")
@@ -233,6 +242,35 @@ def file(repo, path="", ref=None, start=0):
         return f"Not a text file ({len(raw)} bytes)"
 
 
+def log(run, job=None, start=None):
+    if not (m := re.search(r"([\w.-]+/[\w.-]+)/actions/runs/(\d+(?:/attempts/\d+)?)(?:/job/(\d+))?", str(run))):
+        raise Refused("Give a run or a job as its link (read has them, next to a PR's checks), or as owner/repo/actions/runs/123")
+    where = f"/repos/{m[1]}/actions"
+    if m[3] and not job:
+        job = get(f"{where}/jobs/{m[3]}")["name"]
+    if not job:
+        r = get(f"{where}/runs/{m[2]}/jobs", per_page=100)
+        return NOTE + cut("\n".join([f"{j['conclusion'] or j['status']} | {j['name']}" for j in r["jobs"]] + [f"({r['total_count']} jobs, these are the first)"] * (r["total_count"] > len(r["jobs"])))) + "\nNow with job: one of these names"
+    try:
+        z = zipfile.ZipFile(io.BytesIO(call("GET", f"{where}/runs/{m[2]}/logs", logs=True)[0]))
+    except Gone as e:
+        raise Refused(f"{e} (a run that goes on has no log yet, an old one's is deleted)") from None
+    except zipfile.BadZipFile:
+        raise Refused("The run's log didn't arrive whole, or is over 40 MB") from None
+    all_ = [(x.filename.partition("_")[2].removesuffix(".txt"), x) for x in z.infolist() if "/" not in x.filename]  # 3_build _ linux.txt: a job's whole log
+    plain = lambda s: re.sub(r"[\W_]", "", s).lower()  # GitHub leaves signs out of the names there
+    found = [x for n, x in all_ if plain(n) == plain(job)] or [x for n, x in all_ if plain(job) in plain(n)]
+    if len(found) != 1:
+        raise Refused(f"{len(found)} jobs' logs are called like that. There are: " + "; ".join(n for n, _ in all_)[:5000] + ". One that wasn't run again is in an earlier attempt: owner/repo/actions/runs/123/attempts/1")
+    with z.open(found[0]) as f:
+        raw = f.read(20_000_001)
+    if len(raw) > 20_000_000:
+        raise Refused("That job's log is over 20 MB")
+    text = re.sub(r"(?m)^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?|\x1b\[[\d;]*[A-Za-z]", "", raw.decode(errors="replace"))
+    first = max(0, len(text) - MAX) if start is None else start
+    return NOTE + f"(its end; start=0 gives the beginning of {len(text)} characters)\n" * (start is None and first > 0) + cut(text, first)
+
+
 def comment(ref, text, reply_to=None):
     repo, n = item(ref)
     if reply_to:
@@ -337,6 +375,8 @@ TOOLS = {n: (f, spec) for n, f, spec in [
     tool("read", "A PR or issue in full: description, state, checks, all comments, reviews, inline threads with their ids.", read, ["ref"], ref=REF, start=START),
     tool("diff", "A PR's diff.", diff, ["ref"], ref=REF, path={**S, "description": "Only files whose path has this"}, start=START),
     tool("file", "A file of a repository, or a folder's list.", file, ["repo"], repo={**S, "description": "owner/repo"}, path=S, ref={**S, "description": "A branch, tag or commit"}, start=START),
+    tool("log", "The log of an Actions run: the list of its jobs and how each ended, or one job's log, from its end (that's where the error is).", log, ["run"],
+         run={**S, "description": "The link of a run, or of a job (a PR's failed check has it), or owner/repo/actions/runs/123"}, job={**S, "description": "A job's name"}, start={**N, "description": "From this character instead of the end"}),
     tool("comment", "Comment on a PR or issue as the owner, or reply to an inline comment." + ASKS, comment, ["ref", "text"], ref=REF, text=S, reply_to={**N, "description": "The id of an inline comment"}),
     tool("review", "Review a PR as the owner, with inline comments." + ASKS, review, ["ref", "verdict"], ref=REF, verdict={"enum": ["APPROVE", "REQUEST_CHANGES", "COMMENT"]}, text=S,
          comments={"type": "array", "items": {"type": "object", "properties": {"path": S, "line": N, "body": S, "side": S, "start_line": N, "start_side": S}, "required": ["path", "line", "body"]}}),

@@ -1268,6 +1268,12 @@ def github_read():
     assert "+two" in (d := t("diff", ref="a/b#5", path="y.py")) and "+one" not in d
     assert "the readme" in t("file", repo="a/b", path="README.md") and "Fix login" in t("api", method="GET", path="/repos/a/b/issues/5")
     assert "ahead_by" in t("api", method="GET", path="/repos/a/b/compare/main...fix") and "another host" in t("api", method="GET", path="/repos/a/b/actions/jobs/1/logs")
+    link = "https://github.com/a/b/actions/runs/7"
+    assert "success | lint\nfailure | test / linux" in t("log", run=link)
+    r = t("log", run=link + "/job/71")
+    assert "##[error]boom\n" in r and "start=0" in r and "start\n" not in r and "\x1b" not in r and "2026-" not in r and r == t("log", run=link, job="test / linux"), r[:300]
+    assert "start\nmore" in t("log", run=link, job="linux", start=0) and "all fine" in t("log", run=link, job="lint") and "all fine" in t("log", run=link + "/attempts/1", job="lint")
+    assert "There are: lint; test _ linux" in t("log", run=link, job="nope") and "another host" in t("log", run="a/b/actions/runs/8", job="lint") and "as its link" in t("log", run="a/b#5")
     for path in ("/repos/a/b/../c", "/repos/a/..", "/graphql", "//evil", "https://evil/x"):
         assert "path: like" in t("api", method="GET", path=path)
     assert not fakegithub("writes"), "reading changed something"
