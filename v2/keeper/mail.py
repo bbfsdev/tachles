@@ -56,6 +56,7 @@ class Mailbox:
             have = {c["name"] for c in self.rows("SELECT name FROM pragma_table_info('addresses')")}
             for c in {"topic", *FIELDS, "ended", "proof"} - have:  # topic: the owner's Telegram topic for it; ended: how it was closed; proof: the message that says it's done, not answered yet
                 self.run(f'ALTER TABLE addresses ADD COLUMN "{c}"')
+            self.run("UPDATE addresses SET done_when = nullif(trim(done_when), '')")  # it is compared word for word
             if "pri" not in have:
                 self.run("UPDATE addresses SET pri = 'P2', status = 'new', since = date(opened, 'unixepoch') WHERE type = 'task'")
         self.tell = lambda address, text: None  # the keeper's word in that topic
@@ -327,10 +328,10 @@ class Mailbox:
             """SELECT * FROM addresses WHERE closed IS NULL AND (? IN ('open', status, pri) OR ? = parent AND ? != 'main') ORDER BY address != 'main', ifnull(pri, ''), ifnull("order", 999) + 0, since, address""", which, which, which)
         brief = lambda a: {k: v for k, v in {
             "address": a["address"], "title": a["title"], "pri": a["pri"], "order": a["order"], "status": a["ended"] or "done" if a["closed"] else a["status"], "since": a["since"], "asker": a["asker"], "size": a["size"], "blocked_by": a["blocked_by"],
-            "state": "closed" if a["closed"] else "working" if a["busy"] else "idle", "you": a["address"] == me, "closed": a["closed"] and time.strftime("%Y-%m-%d %H:%M", time.localtime(a["closed"])), "has_topic": bool(a["topic"]), "asks_if_done": bool(a["proof"])}.items() if v}
+            "state": "closed" if a["closed"] else "working" if a["busy"] else "idle", "you": a["address"] == me, "closed": a["closed"] and time.strftime("%Y-%m-%d %H:%M", time.localtime(a["closed"])), "updated": a["type"] == "task" and not a["closed"] and time.strftime("%Y-%m-%d %H:%M", time.localtime(self.row("SELECT ifnull(max(time), 0) AS t FROM updates WHERE address = ?", a["address"])["t"])), "has_topic": bool(a["topic"]), "asks_if_done": bool(a["proof"])}.items() if v}
         if not one:
             return [brief(a) for a in found]
-        news = self.rows("SELECT * FROM updates WHERE address = ? ORDER BY id DESC LIMIT 30", which)[::-1]
+        news = self.rows("SELECT * FROM updates u WHERE address = ? AND (text NOT LIKE 'checked:%' OR id = (SELECT max(id) FROM updates WHERE address = u.address)) ORDER BY id DESC LIMIT 30", which)[::-1]  # of the daily checks only the last
         return [{**brief(one), **{k: one[k] for k in ("parent", "source", "done_when") if one[k]},
                  "updates": [f"{time.strftime('%m-%d %H:%M', time.gmtime(u['time']))} {u['who']}: {u['text']}" for u in news]}, *(brief(a) for a in found if a["address"] != which)]
 
@@ -353,13 +354,13 @@ class Mailbox:
             raise Refused("a project has no " + ", ".join(GOAL) + " or order: its tasks do")
         fields, update = {k: "" if v is None else str(v).strip() for k, v in fields.items()}, str(update or "").strip()
         for k, v in fields.items():
-            if not (v == "" and k not in ("title", "pri", "status", "since") or re.fullmatch(FIELDS[k], str(v))) or k == "since" and not is_day(v):
+            if not (v == "" and k not in ("title", "pri", "status", "since") or re.fullmatch(FIELDS[k], v)) or k == "since" and not is_day(v):
                 raise Refused(f"{k}: must look like {FIELDS[k]}" + (". When it's done: the done tool" if k == "status" else ""))
         if len(update) > 500 or not (update or fields):
             raise Refused("a field, or an update of up to 500 characters")
         with self.together():
             for k, v in fields.items():
-                self.run(f'UPDATE addresses SET "{k}" = ? WHERE address = ?', str(v) or None, address)
+                self.run(f'UPDATE addresses SET "{k}" = ? WHERE address = ?', v or None, address)
             if fields.get("status", "ready-for-review") != "ready-for-review" or "done_when" in fields:  # back to work, or done by something else: the question whether it's done is over
                 self.run("UPDATE addresses SET proof = NULL WHERE address = ?", address)
             if update:
@@ -377,6 +378,9 @@ class Mailbox:
             raise Refused(f"its done_when is «{a['done_when']}». Check exactly that; if all of it is met, pass those words as done_when")
         self.none_under(address)
         if a["done_when"]:
+            if self.row("SELECT 1 FROM mail WHERE recipient = ? AND status IN ('new', 'unread')", address):  # they may say it isn't done
+                self.restatus("new", "keeper", "recipient = ? AND status = 'unread'", address)  # it is woken for them
+                raise Refused("it has new messages, they come first: " + ("read them; the owner's words in your topic come when you end this turn" if me == address else "it is woken to read them; leave it open for now"))
             self.close(me, address, why=evidence, met=done_when)
             try:
                 self.on_closed(address, a["title"], done_when, evidence)
@@ -453,7 +457,8 @@ class Mailbox:
         """Its topic goes; main tells the owner itself. quiet: it closed by itself, told elsewhere; only what the owner wrote and got no answer to is said."""
         if not a["topic"]:
             return
-        lost = self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND (status IN ('new', 'unread') OR status = 'taken' AND ?)", a["address"], bool(quiet) or me != a["address"])
+        lost = self.row("""SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND (status IN ('new', 'unread') OR status = 'taken' AND ?
+            AND NOT EXISTS (SELECT 1 FROM messages s WHERE s.sender = mail.recipient AND s.kind = 'shown' AND s.id > mail.id))""", a["address"], quiet or me != a["address"])
         text = f"{a['address']} {text}" + " What you wrote there last was not answered." * bool(lost)
         try:
             self.on_leave(a["address"], text if lost or me != "main" and not quiet else "")
@@ -486,12 +491,12 @@ class Mailbox:
                 a = self.at(address) if met else self.may_leave(me, address)
                 if met and (a["closed"] or a["done_when"] != met):
                     raise Refused("it was closed or its done_when changed just now: look again")
-                if met and self.row("SELECT 1 FROM mail WHERE recipient = ? AND status IN ('new', 'unread')", address):  # they may say it isn't done
-                    raise Refused("it has messages it didn't read yet: they come first")
+                if met and self.row("SELECT 1 FROM mail WHERE recipient = ? AND status IN ('new', 'unread')", address):
+                    raise Refused("a new message came just now: it comes first")
                 self.none_under(address)
                 ended = f"{how} {why}" if how == "merged-into" else f"{how}: {why}" if why else f"{how} (said by {me})"
                 self.run("UPDATE addresses SET closed = ?, ended = ? WHERE address = ? AND closed IS NULL", time.time(), ended, address)
-            self.leave(me, a, "is closed. Ask here to open it again.", quiet=met)
+            self.leave(me, a, "is closed. Ask here to open it again.", quiet=bool(met))
             self.turn(address, False)
             if not a["closed"]:
                 self.run("UPDATE addresses SET proof = NULL WHERE address = ?", address)
@@ -589,7 +594,7 @@ TOOLS = [
     tool("open", "Open a project or a task with its own session, or a closed one again (with a new done_when: the one before is over). text: its first message, everything it needs to start.",
          ("type", "name", "title", "text"), type={"type": "string", "enum": ["project", "task"]}, name={**TEXT, "description": "short-name-like-this"}, title=TEXT, text=TEXT,
          parent={**TEXT, "description": "a task's project, e.g. website"}, **GOAL),
-    tool("close", "Close a project or a task that is done (you yourself, when the owner says so in your topic: then this is the last you do). Its files and mail stay and it can be opened again; its topic is deleted, with what is written there.", ("address",), address=TEXT,
+    tool("close", "Close a project or a task because the owner said so (else use done). You yourself, when they say so in your topic: then this is the last you do. Its files and mail stay and it can be opened again; its topic is deleted, with what is written there.", ("address",), address=TEXT,
          how={"type": "string", "enum": ["done", "canceled", "merged-into"]}, why={**TEXT, "description": "done: what shows it; canceled: the reason; merged-into: the other's address"}),
     tool("hide", "Put a project or a task away for later, when the owner asks: its topic is deleted as with close, but it stays open, waiting.", ("address",), address=TEXT),
     tool("topic", "Main only, when the owner asks to open a task or a project, or to talk to it: gives it its own topic in their chat, or a word in the one it has.", ("address",), address=TEXT),
