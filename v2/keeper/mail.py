@@ -2,7 +2,6 @@
 An address and its inbox stay when its session ends or another AI takes over. The sender comes from the caller's key, never
 from a message; a message's text never changes and is never an approval."""
 import contextlib
-import glob
 import itertools
 import json
 import os
@@ -77,9 +76,9 @@ class Mailbox:
                 for f in self.rows("SELECT id FROM files"):  # they were in here
                     self.store(f["id"], self.row("SELECT data FROM files WHERE id = ?", f["id"])["data"])
                 self.run("UPDATE files SET size = length(data), data = NULL")
-            for f in glob.glob(f"{glob.escape(self.files)}/part-*"):  # cut off while it came
-                os.remove(f)
             self.forget([f for f in self.rows("SELECT id FROM files") if not os.path.exists(f"{self.files}/{f['id']}")])  # not in a backup
+            for f in {*os.listdir(self.files)} - {str(r["id"]) for r in self.rows("SELECT id FROM files")}:  # it died while one came
+                os.remove(f"{self.files}/{f}")
             if "pri" not in have:
                 self.run("UPDATE addresses SET pri = 'P2', status = 'new', since = date(opened, 'unixepoch') WHERE type = 'task'")
         if moved:
@@ -266,13 +265,22 @@ class Mailbox:
 
     def part(self, size):
         """For a file that comes in piece by piece: gone when closed, put_file keeps it. None: no room on the disk."""
-        if size > SMALL and shutil.disk_usage(self.files).free - size < FREE:
-            return None
-        return tempfile.NamedTemporaryFile(dir=self.files, prefix="part-")
+        part = tempfile.NamedTemporaryFile(dir=self.files, prefix="part-")
+        if size > SMALL:
+            try:
+                os.posix_fallocate(part.fileno(), 0, size)  # taken now: those that come at the same time see it
+                full = shutil.disk_usage(self.files).free < FREE
+            except OSError:
+                full = True
+            if full:
+                return part.close()
+        return part
 
     def store(self, i, data):
         if not isinstance(data, bytes):
             data.flush()
+            with contextlib.suppress(FileNotFoundError):  # one that wasn't written down after all
+                os.remove(f"{self.files}/{i}")
             return os.link(data.name, f"{self.files}/{i}")
         with open(f"{self.files}/{i}", "wb") as f:
             f.write(data)

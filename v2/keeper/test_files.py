@@ -217,7 +217,10 @@ Mailer.made = b"made"; sent.clear(); use(file=b, ask=1); check("... in a questio
 n_ = MAIL.put_file("main", "small", b"s"); mail.ALL_BIG = 3_000_050; p = MAIL.part(101); p.write(b"n" * 101); c = MAIL.put_file("main", "next", p); p.close()
 check("the big ones have a total of their own: the oldest goes, no small one", c and not MAIL.take_file("main", b) and MAIL.take_file("main", n_) and os.path.getsize(f"{MAIL.files}/{c}") == 101)
 MAIL.clean(time.time() + 86400 + 60); check("... and go after a day", not MAIL.take_file("main", c) and MAIL.take_file("main", n_))
-mail.FREE = 1e18; check("a disk that is nearly full takes none", MAIL.part(101) is None and MAIL.part(100)); mail.FREE = 0
+mail.FREE = 1e18; check("a disk that is nearly full takes none", MAIL.part(101) is None and MAIL.part(100)); mail.FREE = mail.shutil.disk_usage(MAIL.files).free - 150_000_000; mail.SMALL = 1_000_000; ps = [MAIL.part(100_000_000) for _ in range(3)]; check("... several at once: each counts from its start", ps[0] and not ps[1] and not ps[2]); ps[0].close(); mail.FREE, mail.SMALL = 0, 100
+stray = f"{MAIL.files}/{MAIL.row('SELECT max(id) AS n FROM files')['n'] + 1}"; open(stray, "w").write("old"); p = MAIL.part(3); p.write(b"new"); i = MAIL.put_file("main", "after", p); p.close()
+check("one left from a crash is in nobody's way", i and MAIL.take_file("main", i)["data"] == b"new")
+open(f"{MAIL.files}/9999", "w").close(); open(f"{MAIL.files}/part-x", "w").close(); mail.Mailbox(MAIL.files[:-6]); check("... and goes at the next start; the others stay", not {"9999", "part-x"} & {*os.listdir(MAIL.files)} and MAIL.take_file("main", i))
 K["calls"]["HALF"] = "post", "main", set(); s = socket.create_connection(("127.0.0.1", int(SVC.rpartition(":")[2]))); s.sendall(b"POST /file?name=half HTTP/1.1\r\nAuthorization: Bearer ADM\r\nX-Call: HALF\r\nContent-Length: 500\r\n\r\nabc"); s.shutdown(socket.SHUT_WR); s.recv(100); s.close(); time.sleep(0.1)
 check("one that stops halfway leaves nothing", not MAIL.row("SELECT 1 FROM files WHERE name = 'half'") and not [f for f in os.listdir(MAIL.files) if f.startswith("part")])
 print("\nall passed" if not bad else "\nFAILED")

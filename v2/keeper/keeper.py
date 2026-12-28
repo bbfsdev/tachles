@@ -1151,7 +1151,7 @@ class Base(BaseHTTPRequestHandler):
                 shown = [MAIL.take_file(me, i) if i in some else None for i in (out if isinstance(out, list) else [out])]
                 if not shown or not all(shown):
                     raise ValueError
-                text += "".join(f"\nWith the file {quoted(f['name'])}, {f['size'] / 1e6:.0f} MB: too big to show here." for f in shown if f["data"] is None)
+                text += "".join(f"\nWith the file {quoted(seen(f['name']))}, {f['size'] / 1e6:.0f} MB: too big to show here." for f in shown if f["data"] is None)
                 shown = [f for f in shown if f["data"] is not None]
             wait = min(wait, max(1, int(wait if req.get("wait") is None else req["wait"])))
             if req.get("text") is not None:  # what will be done, exactly
@@ -1171,7 +1171,9 @@ class Base(BaseHTTPRequestHandler):
 
     def new_file(self, me, most=None):
         """POST /file?name=...: kept for the session me -> its number. Straight to the disk; one that stops halfway leaves nothing."""
-        n = max(0, int(self.headers.get("Content-Length") or 0))
+        if not (n := self.headers.get("Content-Length") or "").isdigit():
+            return self.reply(411)
+        n = int(n)
         if n > (most or mail.SMALL) or not (part := MAIL.part(n)):
             return self.reply(413)
         with part:
