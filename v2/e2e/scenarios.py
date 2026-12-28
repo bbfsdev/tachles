@@ -956,28 +956,38 @@ def dev_git():
     assert "Nothing to push" in dev("git_push", repo="team/app", branch="fix-login")
 
 
-def dev_locked():
-    """The passphrase: what it keeps is encrypted; locked after everything restarts, and nothing is lost by a call meanwhile."""
-    kept = lambda: docker("exec", f"{P}-dev-dev-1", "cat", "/data/dev.json")
-    assert "PRIVATE KEY" in kept() and DEV_TOKEN in kept()
+def locks(name, title, secret, use, good):
+    """The passphrase: what a service keeps is encrypted; locked after everything restarts, and nothing is lost by a call meanwhile."""
+    c = f"{P}-{name}-{name}-1"
+    kept = lambda: docker("exec", c, "cat", f"/data/{name}.json")
+    soon_ = lambda text: next((True for _ in range(30) if time.sleep(1) or text in (answers(use) or "")), False)
+    assert secret in kept()
     send("/passphrase")
     for q in ("Choose a passphrase", "once more"):
         said(q)
         send("e2e long passphrase")
     said("^Passphrase set")
-    docker("restart", f"{P}-dev-dev-1")
-    works = lambda: "exit code 0" in (dev("run", command="true") or "")
-    assert next((True for _ in range(30) if time.sleep(1) or answers(works)), False), "not after its restart"
-    was = kept()
-    assert was.startswith("gAAAA"), was[:20]
-    docker("stop", f"{P}-keeper-1", f"{P}-installer-1", f"{P}-dev-dev-1")
-    docker("start", f"{P}-installer-1", f"{P}-keeper-1", f"{P}-dev-dev-1")
+    docker("restart", c)
+    assert soon_(good), "not after its restart"
+    assert (now := kept()).startswith("gAAAA"), now[:20]
+    docker("stop", f"{P}-keeper-1", f"{P}-installer-1", c)
+    docker("start", f"{P}-installer-1", f"{P}-keeper-1", c)
     said("Locked since the restart")
-    assert next((True for _ in range(30) if time.sleep(1) or answers(lambda: "Locked: type your passphrase" in dev("run", command="true"))), False), "not locked"
-    assert kept() == was
+    assert soon_("Locked: type your passphrase"), "not locked"
+    was = kept()
+    tap(menu(title), "^Status$")
+    said("Locked: type your passphrase in the keeper chat")
+    assert kept() == was and was.startswith("gAAAA")
     send("e2e long passphrase")
     said("^Unlocked\\.")
-    assert works() and "Fetched" in dev("git_get", repo="team/app") and kept() == was
+    assert good in use()
+    return was
+
+
+def dev_locked():
+    assert DEV_TOKEN in docker("exec", f"{P}-dev-dev-1", "cat", "/data/dev.json")
+    was = locks("dev", "Development", "PRIVATE KEY", lambda: dev("run", command="true"), "exit code 0")
+    assert "Fetched" in dev("git_get", repo="team/app") and docker("exec", f"{P}-dev-dev-1", "cat", "/data/dev.json") == was
 
 
 def dev_forgets():
@@ -1293,6 +1303,10 @@ def slack_becomes_a_task():
     said("A new task, main/slack-ask.*from slack")
 
 
+def slack_locked():
+    locks("slack", "Slack", SECRET, lambda: mcp_text("slack", "channels", {}), "#dev")
+
+
 def slack_token_ends():
     fakeslack("revoke")
     tap(said("Slack no longer takes the token"), "Connect")
@@ -1302,7 +1316,7 @@ def slack_token_ends():
     tap(menu("Slack"), "^Disconnect$")
     tap(said("Sure"), "^Yes")
     said("Slack is disconnected")
-    assert SECRET not in docker("exec", f"{P}-slack-slack-1", "cat", "/data/slack.json")
+    assert docker("exec", f"{P}-slack-slack-1", "ls", "/data") == ""
     assert "isn't connected" in mcp_text("slack", "channels", {})
 
 
@@ -1420,6 +1434,10 @@ def github_events_picked():
     assert len([k for k in keys if k.startswith("x")]) == 70, keys
 
 
+def github_locked():
+    locks("github", "GitHub", SECRET, lambda: mcp_text("github", "search", {"query": "is:pr"}), "Fix login")
+
+
 def github_token_ends():
     fakegithub("revoke")
     tap(said("GitHub no longer takes the token"), "Connect")
@@ -1429,7 +1447,7 @@ def github_token_ends():
     tap(menu("GitHub"), "^Disconnect$")
     tap(said("Sure"), "^Yes")
     said("GitHub is disconnected")
-    assert SECRET not in docker("exec", f"{P}-github-github-1", "cat", "/data/github.json")
+    assert docker("exec", f"{P}-github-github-1", "ls", "/data") == ""
 
 
 def fakegrafana(path, **body):
@@ -1470,6 +1488,10 @@ def grafana_used():
     assert "said no" in done() and len(fakegrafana("writes")) == 1
 
 
+def grafana_locked():
+    locks("grafana", "Grafana", SECRET, lambda: mcp_text("grafana", "sources", {}), "Loki")
+
+
 def grafana_alerts():
     first = service_events("grafana", "")["cursor"]
     tap(menu("Grafana"), "^Events from$")
@@ -1491,7 +1513,7 @@ def grafana_alerts():
     tap(menu("Grafana"), "^Disconnect$")
     tap(said("Sure"), "^Yes")
     said("Grafana is disconnected")
-    assert SECRET not in docker("exec", f"{P}-grafana-grafana-1", "cat", "/data/grafana.json")
+    assert docker("exec", f"{P}-grafana-grafana-1", "ls", "/data") == ""
 
 
 def fakegoogle(path, **body):
@@ -1675,6 +1697,10 @@ def google_events_picked():
     assert look(first) != "503"
 
 
+def google_locked():
+    locks("google", "Google", SECRET, lambda: mcp_text("google", "mail_search", {"query": "from:bob"}), "INBOX")
+
+
 def google_sign_in_ends():
     fakegoogle("state", refresh="r2", access=99)
     said("Google no longer takes the sign-in")
@@ -1684,8 +1710,7 @@ def google_sign_in_ends():
     tap(menu("Google"), "^Disconnect$")
     tap(said("Sure"), "^Yes")
     said("Google is disconnected")
-    kept = docker("exec", f"{P}-google-google-1", "cat", "/data/google.json")
-    assert SECRET not in kept and "r2" not in kept
+    assert docker("exec", f"{P}-google-google-1", "ls", "/data") == ""
 
 
 def bot_reads_whatsapp_as_allowed():
@@ -1768,6 +1793,7 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("each change in Slack asks first, all of it shown; No sends nothing", slack_writes_ask),
         ("Slack events: only the ticked places, nothing lost or twice, found late, busy, many at once", slack_events_picked),
         ("a Slack DM becomes a task", slack_becomes_a_task),
+        ("Slack, the passphrase: what it keeps is encrypted, locked after a restart, nothing lost", slack_locked),
         ("the token ends: the owner is told, with Connect; Disconnect deletes it", slack_token_ends),
     ],
     "github": [
@@ -1776,6 +1802,7 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("GitHub read: search, a PR in full, a diff, a file, other paths; nothing changed", github_read),
         ("each change in GitHub asks first, all of it shown; No does nothing", github_writes_ask),
         ("GitHub events: only the ticked kinds, with what is new; busy; one becomes a task", github_events_picked),
+        ("GitHub, the passphrase: what it keeps is encrypted, locked after a restart, nothing lost", github_locked),
         ("GitHub's token ends: the owner is told, with Connect; Disconnect deletes it", github_token_ends),
     ],
     "google": [
@@ -1786,11 +1813,13 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("Google files and chat: a doc, a sheet, a new file, a message, sharing: each asks first; No does nothing", google_files_ask),
         ("Google's parts: one turned off is refused, on again it works", google_parts),
         ("Google events: new mail, changed meetings and chat messages of the ticked places only; one becomes a task", google_events_picked),
+        ("Google, the passphrase: what it keeps is encrypted, locked after a restart, nothing lost", google_locked),
         ("Google's sign-in ends: the owner is told, with Connect; Disconnect deletes it", google_sign_in_ends),
     ],
     "grafana": [
         ("Grafana turned on and connected: a wrong token, one for reading, a good one; each deleted from the chat", grafana_connected),
         ("Grafana read: logs, metrics, dashboards, alerts; a change asks first and shows what changes; No does nothing", grafana_used),
+        ("Grafana, the passphrase: what it keeps is encrypted, locked after a restart, nothing lost", grafana_locked),
         ("Grafana alerts: start and end as events; the token ends: the owner is told; Disconnect deletes it", grafana_alerts),
     ],
     "dev": [

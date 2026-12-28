@@ -1,6 +1,7 @@
 """Gmail, Calendar, Drive, Docs, Sheets, Slides, Forms, Contacts and Chat for tachles (catalog/README.md is the contract), over Google's API with the owner's own sign-in.
 Reading is free; every change waits for the owner's tap. The sign-in stays here."""
 import base64
+import contextlib
 import datetime
 import email.errors
 import email.headerregistry
@@ -23,6 +24,8 @@ import urllib.parse
 import urllib.request
 import zoneinfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from kept import Kept, Locked
 
 MAIL = os.environ.get("GOOGLE_MAIL", "https://gmail.googleapis.com") + "/gmail/v1/users/me"
 CAL = os.environ.get("GOOGLE_CALENDAR", "https://www.googleapis.com") + "/calendar/v3"
@@ -64,22 +67,17 @@ lock, asking, began = threading.RLock(), threading.Lock(), threading.local()  # 
 busy = {}  # one of Google's APIs -> until when it said to wait
 access = {"token": "", "until": 0}  # the short key, made from the sign-in
 signing = {}  # a sign-in under way
-try:
-    with open(FILE) as f:
-        cfg = json.load(f)
-except FileNotFoundError:
-    cfg = {}
+cfg = Kept(FILE, KEEPER)
+save = cfg.save
 
 
 on = lambda part: part not in cfg.get("without", [])
 
 
-def save(**new):
-    with lock:
-        cfg.update(new)
-        with open(os.open(FILE + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump(cfg, f)
-        os.replace(FILE + ".new", FILE)
+def peek():
+    """For what is also answered while it is locked."""
+    with contextlib.suppress(Locked):
+        cfg.load()
 
 
 # --- Google
@@ -1029,6 +1027,7 @@ def mcp(msg):
     if method == "ping":
         return {}
     if method == "tools/list":
+        peek()
         return {"tools": [spec for n, (_, spec) in TOOLS.items() if (on(TOOL_PART(n)) if TOOL_PART(n) else any(map(on, PARTS)))]}
     if method != "tools/call":
         return None
@@ -1036,9 +1035,10 @@ def mcp(msg):
     try:
         if params.get("name") not in TOOLS:
             raise Refused("Unknown tool")
+        cfg.load()
         need(TOOL_PART(params["name"]))
         return {"content": [{"type": "text", "text": TOOLS[params["name"]][0](**(params.get("arguments") or {}))}]}
-    except Refused as e:
+    except (Refused, Locked) as e:
         text = str(e)
     except Exception as e:
         print(f"{params.get('name')}: {type(e).__name__}")
@@ -1338,8 +1338,10 @@ def finish(address):
     try:
         me, sub = (get(ME)[k] for k in ("email", "sub"))
     except Refused as e:
-        cfg.update(before)
-        access["until"] = 0
+        with lock:
+            if cfg.get("refresh") == r["refresh_token"]:  # not disconnected meanwhile
+                cfg.update(before)
+            access["until"] = 0
         raise Refused(f"Signed in, but Google didn't say who you are: {e}. Tap Connect again and allow everything") from None
     save(me=me, sub=sub, off=None, **({} if me == cfg.get("me") else {"places": {}, "meetings": {}}))
     return {"next": {"text": f"Google is connected as {me}.{lacks()}{off()} Next: Events from, to pick what comes by itself."}}
@@ -1424,9 +1426,10 @@ def pick(places):
 def disconnect():
     with lock:
         without = cfg.get("without", [])
-        cfg.clear()
+        cfg.forget()
         access.update(token="", until=0)
-        save(without=without)
+        if without:
+            save(without=without)
     return {"next": {"text": "Google is disconnected; the sign-in is deleted here. To end it at Google too: myaccount.google.com/connections."}}
 
 
@@ -1464,9 +1467,10 @@ class H(BaseHTTPRequestHandler):
         if not does:
             return self.reply(404)
         try:
+            peek() if path in ("/features", "/disconnect") else cfg.load()
             self.reply(200, does())
-        except Refused as e:  # a source that fails must say so with its code; an action tells the owner why
-            self.reply(503 if path == "/events" or path == "/places" and body is None else 200, {"next": {"text": str(e)}})
+        except (Refused, Locked) as e:  # a source that fails must say so with its code; an action tells the owner why
+            self.reply(503 if path == "/events" or path in ("/places", "/parts") and body is None else 200, {"next": {"text": str(e)}})
 
     def do_GET(self):
         self.answer(None)

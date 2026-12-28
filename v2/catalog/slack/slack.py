@@ -14,6 +14,8 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from kept import Kept, Locked
+
 API = os.environ.get("SLACK_API", "https://slack.com/api")
 KEEPER = os.environ.get("KEEPER", "http://tachles_keeper:8082")
 FILE = os.environ.get("DATA", "/data") + "/slack.json"
@@ -53,19 +55,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 web = urllib.request.build_opener(NoRedirect)
 lock, asking = threading.RLock(), threading.Lock()
 busy, names, began = {}, {}, threading.local()  # method -> until when Slack said to wait; user id -> name; this call: when it came (at), no time to wait for Slack (hurry)
-try:
-    with open(FILE) as f:
-        cfg = json.load(f)
-except FileNotFoundError:
-    cfg = {}
-
-
-def save(**new):
-    with lock:
-        cfg.update(new)
-        with open(os.open(FILE + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump(cfg, f)
-        os.replace(FILE + ".new", FILE)
+cfg = Kept(FILE, KEEPER)
+save = cfg.save
 
 
 # --- Slack
@@ -447,8 +438,9 @@ def mcp(msg):
     try:
         if params.get("name") not in TOOLS:
             raise Refused("Unknown tool")
+        cfg.load()
         return {"content": [{"type": "text", "text": TOOLS[params["name"]][0](**(params.get("arguments") or {}))}]}
-    except Refused as e:
+    except (Refused, Locked) as e:
         text = str(e)
     except (TypeError, ValueError, LookupError, AttributeError) as e:
         print(f"{params.get('name')}: {type(e).__name__}")
@@ -522,7 +514,8 @@ def events(after):
     cursor = f"{upto:.6f}:{secrets.token_hex(4)}"
     kept = [k for k in seen | {e["key"] for e in out} if float(k.partition(":")[2]) > upto - LAG]
     with lock:
-        save(seen={**dict(list(cfg.get("seen", {}).items())[-9:]), cursor: kept}, looked=now, **({} if whole else {"skipped": now}))
+        if cfg.get("token"):  # not disconnected meanwhile
+            save(seen={**dict(list(cfg.get("seen", {}).items())[-9:]), cursor: kept}, looked=now, **({} if whole else {"skipped": now}))
     return {"cursor": cursor, "events": out}
 
 
@@ -594,8 +587,7 @@ def pick(places):
 
 def disconnect():
     with lock:
-        cfg.clear()
-        save()
+        cfg.forget()
     return {"next": {"text": "Slack is disconnected; the token is deleted here. To end it at Slack too, remove the app there."}}
 
 
@@ -633,9 +625,11 @@ class H(BaseHTTPRequestHandler):
         if not does:
             return self.reply(404)
         try:
+            if path not in ("/features", "/disconnect"):
+                cfg.load()
             self.reply(200, does())
-        except Refused as e:  # a source that fails must say so with its code; an action tells the owner why
-            self.reply(503 if path == "/events" else 200, {"next": {"text": str(e)}})
+        except (Refused, Locked) as e:  # a source that fails must say so with its code; an action tells the owner why
+            self.reply(503 if path == "/events" or path == "/places" and body is None else 200, {"next": {"text": str(e)}})
 
     def do_GET(self):
         self.handle_(None)

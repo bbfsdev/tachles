@@ -1,9 +1,9 @@
-"""Quick checks without Grafana or containers: python3 catalog/grafana/test_grafana.py (Python 3.13, as in its image)"""
+"""Quick checks without Grafana or containers: python3 catalog/grafana/test_grafana.py (Python 3.13 with cryptography, as in its image)"""
 import importlib.util as iu, json, os, sys, time
 sys.dont_write_bytecode = True
-os.environ.update(DATA="/nonexistent")
+os.environ.update(DATA="/nonexistent"); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sp = iu.spec_from_file_location("gr", os.path.join(os.path.dirname(os.path.abspath(__file__)), "grafana.py")); g = iu.module_from_spec(sp); sp.loader.exec_module(g)
-g.save = lambda **k: g.cfg.update(k)
+g.save = lambda **k: g.cfg.update(k); g.cfg.load = lambda: None
 g.cfg.update(token="t", api="https://g.x.io/grafana"); g.began.at = time.time()
 bad, asked, sent, touched = [], [], [], []
 

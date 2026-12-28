@@ -7,6 +7,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 export PROJECT="${PROJECT:-tachles-e2e-$(date +%s)}" V2_SECRETS="$PWD/e2e/test.env" AUTO="${AUTO-1}"
+for k in catalog/*/kept.py; do cmp catalog/dev/kept.py "$k"; done  # one file, copied: each service is built from its own folder
 [ -s e2e/.tls/cert.pem ] || { mkdir -p e2e/.tls && openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=fakeclaude \
   -addext subjectAltName=DNS:fakeclaude -keyout e2e/.tls/key.pem -out e2e/.tls/cert.pem 2>/dev/null && chmod 644 e2e/.tls/key.pem; }  # the fake Claude's test certificate
 if [ -z "${LANE:-}" ]; then

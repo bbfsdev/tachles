@@ -1,8 +1,8 @@
-"""Quick checks without Google or containers: python3 catalog/google/test_google.py (Python 3.13, as in its image)"""
+"""Quick checks without Google or containers: python3 catalog/google/test_google.py (Python 3.13 with cryptography, as in its image)"""
 import sys,os,base64,json,time,email,email.policy,importlib.util as iu
-sys.dont_write_bytecode=True; os.environ['DATA']='/nonexistent'
+sys.dont_write_bytecode=True; os.environ['DATA']='/nonexistent'; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 sp=iu.spec_from_file_location('gg',os.path.join(os.path.dirname(os.path.abspath(__file__)),'google.py')); g=iu.module_from_spec(sp); sp.loader.exec_module(g)
-g.save=lambda **k:g.cfg.update(k); g.cfg.update(me='olga@x.io',refresh='r',places={'*mail':1.0,'*calendar':1.0,'*chat':1.0}); g.began.at=time.time()
+g.save=lambda **k:g.cfg.update(k); g.cfg.load=lambda:None; g.cfg.forget=g.cfg.clear; g.cfg.update(me='olga@x.io',refresh='r',places={'*mail':1.0,'*calendar':1.0,'*chat':1.0}); g.began.at=time.time()
 def ok(n,c,x=''):
     print('ok ' if c else 'BAD',n,'' if c else x)
     bad.append(n) if not c else None

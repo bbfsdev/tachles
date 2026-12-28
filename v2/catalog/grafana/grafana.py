@@ -14,6 +14,8 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from kept import Kept, Locked
+
 FAKE = os.environ.get("GRAFANA_API")  # end-to-end runs only: where calls go in place of the address
 KEEPER = os.environ.get("KEEPER", "http://tachles_keeper:8082")
 FILE = os.environ.get("DATA", "/data") + "/grafana.json"
@@ -37,19 +39,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 web = urllib.request.build_opener(NoRedirect)
 lock, asking, began = threading.RLock(), threading.Lock(), threading.local()  # began.at: when this tool call came
 busy = 0  # until when Grafana said to wait
-try:
-    with open(FILE) as f:
-        cfg = json.load(f)
-except FileNotFoundError:
-    cfg = {}
-
-
-def save(**new):
-    with lock:
-        cfg.update(new)
-        with open(os.open(FILE + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump(cfg, f)
-        os.replace(FILE + ".new", FILE)
+cfg = Kept(FILE, KEEPER)
+save = cfg.save
 
 
 # --- Grafana
@@ -345,10 +336,11 @@ def mcp(msg):
     try:
         if params.get("name") not in TOOLS:
             raise Refused("Unknown tool")
+        cfg.load()
         if "source" in args:
             args["source_"] = args.pop("source")
         return {"content": [{"type": "text", "text": TOOLS[params["name"]][0](**args)}]}
-    except Refused as e:
+    except (Refused, Locked) as e:
         text = str(e)
     except (TypeError, ValueError, LookupError, AttributeError) as e:
         print(f"{params.get('name')}: {type(e).__name__}")
@@ -462,8 +454,7 @@ def pick(places):
 
 def disconnect():
     with lock:
-        cfg.clear()
-        save()
+        cfg.forget()
     return {"next": {"text": "Grafana is disconnected; the token is deleted here. To end it in Grafana too, delete it at the service account."}}
 
 
@@ -502,8 +493,10 @@ class H(BaseHTTPRequestHandler):
         if not does:
             return self.reply(404)
         try:
+            if path not in ("/features", "/disconnect"):
+                cfg.load()
             self.reply(200, does())
-        except Refused as e:
+        except (Refused, Locked) as e:
             if path == "/connect":  # an error: the keeper leaves the address as it was
                 return self.reply(400, {"error": str(e)})
             self.reply(503 if path == "/events" or path == "/places" and body is None else 200, {"next": {"text": str(e)}})  # a source that fails must say so with its code
