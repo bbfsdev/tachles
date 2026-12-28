@@ -1839,7 +1839,7 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("Development, commands: output, a long job, stopping it, files; another machine in its place is refused", dev_runs),
         ("Development, Forget all: keys and tokens are gone", dev_forgets),
     ],
-    "dev-files": [
+    "files-dev": [
         ("Development turned on, connected to the address the owner types, only with the machine's key confirmed and ours let in; not to another", dev_connected),
         ("Claude turned on: the real bot built and started", claude_on),
         ("Development, files: the owner's to the machine, one from there back; a big push shown as a file", dev_files),
