@@ -1235,9 +1235,42 @@ def google_read():
     assert "event e1" in r and "title: Standup" in r and "bob@example.com (accepted)" in r and "calendar team@group: Team" in r, r
     assert "10:00 to 11:00" in t("free", start="2030-01-01T09:00", end="2030-01-01T18:00")
     assert "enableAutoReply" in t("api", method="GET", path="/gmail/settings/vacation")
-    for path in ("/gmail/../x", "/drive/v3/files", "/gmail/labels?$httpMethod=DELETE", "/gmail/labels?%24httpMethod=DELETE", "/gmail//x"):
+    for path in ("/gmail/../x", "/youtube/x", "/gmail/labels?$httpMethod=DELETE", "/gmail/labels?%24httpMethod=DELETE", "/gmail//x"):
         assert "path: like" in t("api", method="GET", path=path), path
+    assert "d1 | Plan | Google Doc" in t("files_search", query="name contains 'Plan'")
+    r = t("file_read", file="https://docs.google.com/document/d/d1/edit")
+    assert "Seen by: bob@example.com (writer)" in r and "Meet on Monday" in r, r
+    r = t("file_read", file="s1")
+    assert "Tabs: \"Costs 1\"" in r and '2: ["tea", "5"]' in r, r
+    assert "people/c1 | contact | Bob | bob@example.com" in t("people_find", query="bo")
+    fakegoogle("chat", text="lunch at one?")
+    assert "spaces/A | Dev | space" in t("chats") and "Bob <bob@example.com>\nlunch at one?" in t("chat_read", chat="spaces/A") and "lunch" in t("chat_search", query="lunch")
     assert not fakegoogle("writes"), "reading changed something"
+
+
+def google_files_ask():
+    ask = lambda tool, **a: in_background(tool, service="google", **a)
+    wrote = lambda: fakegoogle("writes")
+    n = len(wrote())
+    done = ask("doc_change", file="d1", replace=[{"find": "Monday", "with": "Friday"}])
+    q = said("Change the doc Plan».*│ Seen by: bob@example.com .writer.\n│ \n│ NOW: Meet on Monday\n│ NEW: Meet on Friday")
+    assert len(wrote()) == n
+    tap(q, "^Change$")
+    assert "Done" in done() and wrote()[-1]["path"] == "/v1/documents/d1:batchUpdate" and wrote()[-1]["body"]["writeControl"] == {"requiredRevisionId": "r7"}
+    done = ask("sheet_change", file="s1", cell="A2", rows=[["tea", 7]])
+    tap(said('Write A2:B2 in the sheet Costs».*NOW row 2.*│ NEW row 2: .."?tea"?, 7'.replace("..", ".")), "^Write$")
+    assert "Done" in done() and wrote()[-1]["body"] == {"values": [["tea", 7]]} and wrote()[-1]["path"].endswith("'Costs 1'!A2:B2")
+    done = ask("file_create", kind="doc", name="Notes", content="# Hi\nשלום", folder="f1")
+    tap(said("New doc: Notes».*│ In: Team .folder.\n│ Seen by: bob@example.com .writer.\n│ \n│ # Hi\n│ שלום"), "^Create$")
+    assert "Done: new" in done() and "שלום" in wrote()[-1]["body"]["multipart"]
+    done = ask("chat_send", to="spaces/A/threads/1", text="yes")
+    tap(said("Send a Google Chat message to Dev».*│ Seen by: Bob <bob@example.com>\n│ In the thread of: Bob <bob@example.com>: lunch at one.\n│ \n│ yes"), "^Send$")
+    assert "Done" in done() and wrote()[-1]["body"] == {"text": "yes", "thread": {"name": "spaces/A/threads/1"}}
+    done = ask("file_change", action="share", file="d1", who=["anyone"])
+    n = len(wrote())
+    tap(said("Share with ANYONE with the link: Plan"), "^No$")
+    assert "said no" in done() and len(wrote()) == n
+    assert "file_change" in mcp_text("google", "api", {"method": "DELETE", "path": "/drive/files/d1"}) and len(wrote()) == n
 
 
 def google_writes_ask():
@@ -1286,12 +1319,12 @@ def google_events_picked():
     fakegoogle("mail", text="before any tick")
     assert look(first)["events"] == [], "nothing is ticked"
     tap(menu("Google"), "^Events from$")
-    lst = said("^Events from: Which mail and calendars")
-    for name in ("Mail: Primary", "Mail: Work", "Calendar: Olga"):
-        tap(lst, name)
+    lst = said("^Events from: Which mail, calendars and chats")
+    for name in ("Mail: Primary", "Mail: Work", "Calendar: Olga", "▶", "Chat: Dev"):
+        tap(current(lst), name)
         time.sleep(1)
-    tap(current(lst), r"^Only the ticked \(3\)$")
-    said("New mail and meetings from 3 places become events")
+    tap(current(lst), r"^Only the ticked \(4\)$")
+    said("What is new in 4 places becomes events")
     time.sleep(2)
     got = look(first)
     assert got["events"] == [], got
@@ -1302,7 +1335,10 @@ def google_events_picked():
     fakegoogle("mail", text="labelled", labels=["Label_1"], to="list@example.com")
     fakegoogle("event", id_="e1", start={"dateTime": "2030-01-01T11:00:00+02:00"}, end={"dateTime": "2030-01-01T11:30:00+02:00"})
     fakegoogle("event", id_="e2", summary="Fresh one", start={"date": "2030-02-02"}, end={"date": "2030-02-03"})
+    fakegoogle("chat", text="ship it?")
     got = look(first)["events"]
+    chat = [e for e in got if e["thread"].startswith("chat:")]
+    assert [(e["text"], e["place"], e["who"]) for e in chat] == [("ship it?", "Chat: Dev", "Bob <bob@example.com>")], got
     mail_, cal = [e for e in got if e["thread"].startswith("mail:")], [e for e in got if e["thread"].startswith("event:")]
     assert [e["text"] for e in mail_] == ["Please\ne2e task from-google", "Hi\nlabelled"] and [e["to_me"] for e in mail_] == [True, False] and mail_[1]["place"] == "Mail: Work", got
     assert len(cal) == 2 and "when changed from 2030-01-01T10:00:00+02:00" in cal[0]["text"] and cal[0]["to_me"] and cal[1]["text"].startswith("New meeting"), got
@@ -1424,7 +1460,8 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("Google turned on and connected: a wrong client, a wrong code, a good one; the secrets deleted from the chat", google_connected),
         ("Google read: mail, threads, meetings, free time, other paths; nothing changed", google_read),
         ("each change in Google asks first, all of it shown; No does nothing", google_writes_ask),
-        ("Google events: new mail and changed meetings of the ticked places only; one becomes a task", google_events_picked),
+        ("Google files and chat: a doc, a sheet, a new file, a message, sharing: each asks first; No does nothing", google_files_ask),
+        ("Google events: new mail, changed meetings and chat messages of the ticked places only; one becomes a task", google_events_picked),
         ("Google's sign-in ends: the owner is told, with Connect; Disconnect deletes it", google_sign_in_ends),
     ],
     "slow": [

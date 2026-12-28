@@ -1,7 +1,7 @@
 # End-to-end runs only: a fake Google in place of its APIs. The service itself is the real one.
 services:
   google:
-    environment: { GOOGLE_MAIL: "http://fakegoogle:8000", GOOGLE_CALENDAR: "http://fakegoogle:8000", GOOGLE_TOKEN: "http://fakegoogle:8000" }
+    environment: { GOOGLE_MAIL: "http://fakegoogle:8000", GOOGLE_CALENDAR: "http://fakegoogle:8000", GOOGLE_TOKEN: "http://fakegoogle:8000", GOOGLE_REST: "http://fakegoogle:8000" }
     networks: { default: {} }
   fakegoogle:
     build: { context: /v2/e2e/fakegoogle }

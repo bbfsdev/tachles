@@ -1,4 +1,4 @@
-"""A stand-in for Google's sign-in, Gmail and Calendar, for olga@example.com; the scenarios' side: POST /ctl/..."""
+"""A stand-in for Google's sign-in, Gmail, Calendar, Drive, Docs, Sheets and contacts, for olga@example.com; the scenarios' side: POST /ctl/..."""
 import base64
 import email
 import email.policy
@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ME = "olga@example.com"
-SCOPES = "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic https://www.googleapis.com/auth/calendar"
+SCOPES = "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic https://www.googleapis.com/auth/calendar " + " ".join(f"https://www.googleapis.com/auth/{s}" for s in ("drive", "contacts", "contacts.other.readonly", "directory.readonly", "chat.messages", "chat.spaces", "chat.memberships"))
 LABELS = {"INBOX": "INBOX", "UNREAD": "UNREAD", "TRASH": "TRASH", "SENT": "SENT", "CATEGORY_PROMOTIONS": "CATEGORY_PROMOTIONS", "Label_1": "Work"}
 mails, events, writes, state = [], {}, [], {"access": 0, "refresh": "r1", "busy": 0, "old": 0, "challenge": None}
 b64 = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
@@ -77,6 +77,49 @@ def calendar(method, path, q, body):
     return None
 
 
+APP = "application/vnd.google-apps."
+FILES = {"root": ("My Drive", "folder"), "f1": ("Team", "folder"), "d1": ("Plan", "document"), "s1": ("Costs", "spreadsheet")}
+
+
+CHAT = []  # its messages
+
+
+def chat(method, path, q, body):
+    spaces = [{"name": "spaces/A", "spaceType": "SPACE", "displayName": "Dev", "lastActiveTime": CHAT[-1]["createTime"] if CHAT else "2020-01-01T00:00:00Z"}]
+    bob = {"name": "users/2", "type": "HUMAN", "displayName": "Bob", "email": "bob@example.com"}
+    if path == "/v1/spaces/-/messages:search":
+        return {"results": [{"message": m} for m in CHAT if body["filter"] in m["text"]]}
+    if method != "GET":
+        return {"name": "spaces/A/messages/9.9"}
+    if path == "/v1/spaces/A/messages":
+        after = re.search(r'createTime > "(.+?)"', q.get("filter", ""))
+        got = [m for m in CHAT if not after or m["createTime"] > after[1]]
+        return {"messages": got[::-1] if q.get("orderBy") == "createTime DESC" else got}
+    if path == "/ctl":
+        return CHAT.append({"name": f"spaces/A/messages/{len(CHAT) + 1}.1", "thread": {"name": "spaces/A/threads/1"}, "sender": bob, "text": body["text"], "createTime": now()})
+    return {"/v1/spaces": {"spaces": spaces}, "/v1/spaces/A": spaces[0], "/v1/spaces/A/members": {"memberships": [{"member": bob}, {"member": {"name": "users/1", "email": ME}}]}}.get(path)
+
+
+def drive(method, path, q, body):
+    about = lambda i: {"id": i, "name": FILES[i][0], "mimeType": APP + FILES[i][1], "modifiedTime": now(), "webViewLink": f"https://docs.google.com/{i}", "owners": [{"emailAddress": ME}], "parents": ["root"],
+                       "permissions": [{"id": "p0", "type": "user", "role": "owner", "emailAddress": ME}] + [{"id": "p1", "type": "user", "role": "writer", "emailAddress": "bob@example.com"}] * (i in ("d1", "f1"))}
+    if method != "GET":
+        return {"id": "new", "webViewLink": "https://docs.google.com/new", "updatedRange": "x"}
+    if path == "/drive/v3/files":
+        return {"files": [about("d1")]}
+    if m := re.fullmatch(r"/drive/v3/files/(\w+)(/export)?", path):
+        return None if m[1] not in FILES else b"# Plan\nMeet on Monday" if m[2] else about(m[1])
+    if path == "/v1/documents/d1":
+        return {"revisionId": "r7", "tabs": [{"documentTab": {"body": {"content": [{"paragraph": {"elements": [{"textRun": {"content": "Meet on Monday\n"}}]}}]}}}]}
+    if path == "/v4/spreadsheets/s1":
+        return {"sheets": [{"properties": {"title": "Costs 1"}}]}
+    if path.startswith("/v4/spreadsheets/s1/values/"):
+        return {"range": "'Costs 1'!A1:B2", "values": [["what", "sum"], ["tea", "5"]]}
+    if path == "/v1/people:searchContacts" and q["query"]:
+        return {"results": [{"person": {"resourceName": "people/c1", "names": [{"displayName": "Bob"}], "emailAddresses": [{"value": "bob@example.com"}]}}]}
+    return {} if path.startswith(("/v1/people", "/v1/otherContacts", "/v1/contactGroups", "/drive/v3/about")) else None
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -86,22 +129,22 @@ class H(BaseHTTPRequestHandler):
         for k, v in headers.items():
             self.send_header(k.replace("_", "-"), v)
         self.end_headers()
-        self.wfile.write(json.dumps(data).encode())
+        self.wfile.write(data if isinstance(data, bytes) else json.dumps(data).encode())
 
     def go(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
         path, _, q = self.path.partition("?")
-        path, q = urllib.parse.unquote(path), dict(urllib.parse.parse_qsl(q))
+        path, q = urllib.parse.unquote(path), dict(urllib.parse.parse_qsl(q, keep_blank_values=True))
         if path == "/token":
             f = dict(urllib.parse.parse_qsl(raw))
             if not f["client_secret"].endswith("COOKIE-VALUE") or f["grant_type"] == "authorization_code" and (f["code"] != "good" or not f.get("code_verifier")) or f["grant_type"] == "refresh_token" and f["refresh_token"] != state["refresh"]:
                 return self.reply(400, {"error": "invalid_grant", "error_description": "Bad Request"})
             state["access"] += 1
             return self.reply(200, {"access_token": f"at{state['access']}", "expires_in": 3599, "scope": SCOPES, **({"refresh_token": state["refresh"]} if "code" in f else {})})
-        body = json.loads(raw) if raw else None
+        body = {"multipart": raw} if path.startswith("/upload/") else json.loads(raw) if raw else None
         if path.startswith("/ctl/"):
             what = path[5:]
-            r = add_mail(**body) if what == "mail" else put_event(**{**body, "id_": body["id_"]}) if what == "event" else {"writes": writes}.get(what)
+            r = add_mail(**body) if what == "mail" else put_event(**{**body, "id_": body["id_"]}) if what == "event" else chat("GET", "/ctl", {}, body) if what == "chat" else {"writes": writes}.get(what)
             if what == "state":
                 state.update(body)
             return self.reply(200, r)
@@ -109,9 +152,9 @@ class H(BaseHTTPRequestHandler):
             return self.reply(401, {"error": {"code": 401, "message": "Invalid Credentials"}})
         if state["busy"] > time.time():
             return self.reply(429, {"error": {"code": 429, "message": "Too many", "errors": [{"reason": "rateLimitExceeded"}]}}, Retry_After="3")
-        side = gmail if path.startswith("/gmail/v1/users/me/") else calendar
+        side = gmail if path.startswith("/gmail/v1/users/me/") else calendar if path.startswith("/calendar/") else chat if path.startswith("/v1/spaces") else drive
         inner = path.removeprefix("/gmail/v1/users/me").removeprefix("/calendar/v3")
-        if self.command != "GET" and inner != "/freeBusy":
+        if self.command != "GET" and inner != "/freeBusy" and not inner.endswith(":search"):
             w = {"method": self.command, "path": inner, "q": q, "body": body, "etag": self.headers.get("If-Match")}
             if "raw" in ((body or {}).get("message") or body or {}):
                 m = email.message_from_bytes(base64.urlsafe_b64decode(((body.get("message") or body)["raw"]) + "=="), policy=email.policy.default)

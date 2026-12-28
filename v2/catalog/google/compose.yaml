@@ -1,5 +1,5 @@
-# Gmail and Google Calendar over Google's API, with the owner's own sign-in (kept on this service's volume): the assistant
-# reads; each change waits for the owner's tap. New mail and changed meetings from the places they tick are events.
+# Gmail, Calendar, Drive, Docs, Sheets, Slides, Forms, Contacts and Chat over Google's API, with the owner's own sign-in (kept on this service's volume): the assistant
+# reads; each change waits for the owner's tap. New mail and changed meetings and chat messages from the places they tick are events.
 # Another account is a copy.
 name: ${PROJECT:-tachles-v2}-google
 services:

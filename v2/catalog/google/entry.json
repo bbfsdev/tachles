@@ -1,2 +1,3 @@
 {"title": "Google", "kind": "service", "keys": ["ADMIN_TOKEN", "ASSISTANT"], "url": "http://{name}:8000", "mcp": true, "copies": true,
- "features": "/features", "first": "status", "watch": "status", "events": "/events", "hosts": ["gmail.googleapis.com", "www.googleapis.com", "oauth2.googleapis.com"]}
+ "features": "/features", "first": "status", "watch": "status", "events": "/events", "hosts": ["gmail.googleapis.com", "www.googleapis.com", "oauth2.googleapis.com",
+ "docs.googleapis.com", "sheets.googleapis.com", "slides.googleapis.com", "forms.googleapis.com", "people.googleapis.com", "chat.googleapis.com"]}

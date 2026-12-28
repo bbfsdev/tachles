@@ -41,7 +41,7 @@ g.labels=lambda:{}; one,get_=g.mail,g.get; g.get=lambda u,**q:{'history':[{'id':
 g.mail=lambda i,form='full':{**M('text/plain',b'fine'),'id':i,'threadId':i,**({'payload':None} if i=='a' else {})}
 r=g.new_mail('5',0,time.time()+9); ok('odd mail stops no other',[x['key'] for x in r[0]]==['a','b'] and 'snip' in r[0][0]['text'] and 'fine' in r[0][1]['text'],r); g.mail,g.get=one,get_
 now=time.time(); S={'id':'s','updated':g.stamp(now-999),'summary':'Weekly','recurrence':['RRULE:FREQ=WEEKLY'],'start':{'dateTime':'2030-01-01T10:00:00+02:00'},'end':{'dateTime':'2030-01-01T11:00:00+02:00'}}
-news=[]; g.pages=lambda u,w,*a,**q: [json.loads(json.dumps(x)) for x in ([S,{**E1,'updated':g.stamp(now-999)}] if 'timeMin' in q else news)]
+pages_=g.pages; news=[]; g.pages=lambda u,w,*a,**q: [json.loads(json.dumps(x)) for x in ([S,{**E1,'updated':g.stamp(now-999)}] if 'timeMin' in q else news)]
 seen={}; C={'id':'c','summary':'C'}; look=lambda *n:(news.clear(),news.extend(n),g.calendar_news(C,now-300,seen))[2]
 ok('3 quiet',look()==[]); r=look({'id':'s_1','recurringEventId':'s','status':'cancelled','originalStartTime':{'dateTime':'2030-01-08T10:00:00+02:00'}},{'id':'e1','status':'cancelled'})
 ok('3 bare cancels',[x['text'].split('\n')[0] for x in r]==['Cancelled: Weekly, 2030-01-08T10:00:00+02:00','Cancelled: Board meeting, 2030-01-01T10:00:00+02:00 to 2030-01-01T11:00:00+02:00'],r)
@@ -49,7 +49,7 @@ ks={x['key'] for x in r}; time.sleep(1.1); ok('3 same key',{x['key'] for x in lo
 r=look({**S,'id':'s_2','recurrence':[],'recurringEventId':'s','updated':g.stamp(now),'originalStartTime':{'dateTime':'2030-01-15T10:00:00+02:00'},'start':{'dateTime':'2030-01-15T12:00:00+02:00'},'end':{'dateTime':'2030-01-15T13:00:00+02:00'}}); ok('3 moved one',r[0]['text'].startswith('when changed from 2030-01-15T10:00'),r)
 g.new_mail=lambda *a:([{'time':1,'key':'m'}],'7',now)
 def boom(*a): raise g.Refused('403 off')
-g.calendars=boom; r=g.events(f'5_{now:.0f}_123'); ok('6 mail goes on',len(r['events'])==1 and r['cursor'].endswith('_123') and g.cfg['trouble'],r)
+g.calendars=boom; r=g.events(f'5_{now:.0f}_123'); ok('6 mail goes on',len(r['events'])==1 and r['cursor'].split('_')[2]=='123' and g.cfg['trouble'],r)
 g.labels=lambda:{}; g.cfg['places']={'c':1.0}; ok('6 options',any(x['id']=='c' and x['on'] for x in g.options()))
 g.cfg['places']={'SENT':1.0}; g.calendars=lambda:1/0; ok('6 no calendar ticked',len(g.events(f'5_{now:.0f}_123')['events'])==1)
 t0=time.time()-1000; g.cfg['places']={'c':t0}; seen={}; ev=lambda i,up,**k:{'id':i,'summary':i,'updated':g.stamp(up),'created':g.stamp(up),'start':{'dateTime':'2030-01-01T10:00:00+02:00'},**k}
@@ -71,9 +71,92 @@ g.mail_send('see',to='q@x.io',forward='m1'); asked.pop(); m=email.message_from_b
 qs=[]; g.get=lambda u,**q:{'timeZone':'Asia/Jerusalem'}; g.call=lambda m,u,b=None,**k:(qs.append(b),{'calendars':{}})[1]; g.calendars=lambda:[]
 g.free('2030-01-04','2030-01-04'); ok('c1 whole day',qs[0]['timeMin'][:10]=='2030-01-04' and qs[0]['timeMax'][:16]=='2030-01-05T00:00',qs)
 g.pages=lambda u,w,*a,**q:(qs.append(q),[])[1]; g.cal_events('2030-01-04','2030-01-04'); ok('c1 events',qs[-1]['timeMax'][:10]=='2030-01-05',qs[-1])
-g.cfg['places']={'*':now-1200}; c=g.events('')['cursor']; ok('c2 from the tick',c==f'0_{now-1200:.0f}_{now-1200:.0f}',c)
+g.cfg['places']={'*':now-1200}; c=g.events('')['cursor']; ok('c2 from the tick',c==f'0_{now-1200:.0f}_{now-1200:.0f}_{now-1200:.0f}',c)
 g.get,g.call=get_,call
 g.mail_send('t',to='q@x.io',subject='=?utf-8?q?Hi=0ABcc:_x@y.z?='); a=asked.pop(); ok('c one line','Subject: Hi Bcc: x@y.z' in a[1] and sent[-1][2]['raw'] and '\nBcc' not in base64.urlsafe_b64decode(sent[-1][2]['raw']).decode(),a)
 try: g.people('x@d..jp'); ok('c dots',False)
 except g.Refused: ok('c dots',True)
+# files: a small Drive
+F={'d1':{'name':'Plan','mimeType':g.APP+'document','permissions':[{'id':'p1','type':'user','role':'owner','emailAddress':'olga@x.io'},{'id':'p2','type':'user','role':'writer','emailAddress':'Bob@x.io'},{'id':'any','type':'anyone','role':'reader'}],'parents':['f1']},
+   's1':{'name':'Costs','mimeType':g.APP+'spreadsheet','permissions':[]},'f1':{'name':'Team\nSeen by: only you','mimeType':g.APP+'folder','permissions':[{'id':'q','type':'domain','role':'reader','domain':'x.io'}]},'root':{'name':'My Drive','mimeType':g.APP+'folder','permissions':[]},'b1':{'name':'a.pdf','mimeType':'application/pdf','driveId':'D'}}
+cells=[['a','=B1']]; P_=lambda *t:{'paragraph':{'elements':[{'textRun':{'content':x}} if x else {'person':{}} for x in t]}}
+DOC={'revisionId':'R','tabs':[{'documentTab':{'body':{'content':[P_('Meet on ','Monday, Monday\n'),{'table':{'tableRows':[{'tableCells':[{'content':[P_('in Monday cell\n')]}]}]}},P_('by ',None,'Bob\n')]}}}]}
+def call(m,u,b=None,etag=None,again=True,raw=False,kind=None):
+    path=u.partition('?')[0]
+    if m!='GET': sent.append((m,u,b,kind)); return {'id':'n','webViewLink':'L','updatedRange':'x'}
+    if '/contactGroups/' in u: return {'name':'Friends'}
+    if '/files/b1/permissions' in u: return {'permissions':[{'id':'w','type':'anyone','role':'reader','allowFileDiscovery':True}]}
+    if '/export' in u: return b'text [image1]: <data:image/png;base64,AAAA> end'
+    if '/drive/v3/files/' in u: return {'id':path.split('/')[-1],**F[path.split('/')[-1]]}
+    if '/documents/' in u: return DOC
+    if '/values/' in u: return {'range':"'It''s'!A5:B6",'values':[list(x) for x in cells]}
+    if '/spreadsheets/' in u: return {'sheets':[{'properties':{'title':"It's"}},{'properties':{'title':'Two'}}]}
+    if '/people/c1' in u: return {'names':[{'displayName':'Dan'}]}
+    return {}
+g.call=call; g.get=get_; g.pages=pages_
+def no(n,f,*a,**k):
+    c=len(sent)
+    try: f(*a,**k); ok(n,False,'not refused')
+    except g.Refused as e: ok(n,len(sent)==c and not asked,(e,asked)); return str(e)
+sent.clear(); asked.clear()
+r=g.file_read('https://docs.google.com/document/u/0/d/d1/edit?tab=t.0'); ok('doc read','(a picture)' in r and 'AAAA' not in r and 'Bob@x.io (writer), ANYONE with the link (reader)' in r,r)
+r=g.file_read('s1'); ok('sheet read','5: ["a", "=B1"]' in r and 'Two' in r,r); ok('shared drive','ANYONE, found by search too (reader)' in no('pdf',g.file_read,'b1')); no('not a link',g.file_read,'https://evil.com/d/d1'); no('path',g.file_read,'d1/permissions')
+g.doc_change('d1',replace=[{'find':'Monday','with':'Friday'},{'find':'Friday cell','with':'cell'}],append='End\nNEW: x'); a=asked.pop(); q=sent.pop()
+ok('doc change',a[1].count('NOW: ')==2 and 'NEW: Meet on Friday, Friday' in a[1] and 'NEW: in cell' in a[1] and '\nNEW: x' not in a[1] and q[2]['writeControl']=={'requiredRevisionId':'R'} and len(q[2]['requests'])==3,(a,q))
+no('not there',g.doc_change,'d1',replace=[{'find':'Tuesday','with':'x'}]); no('over a chip',g.doc_change,'d1',replace=[{'find':'by Bob','with':'x'}]); no('no doc',g.doc_change,'s1',append='x')
+ok('columns',[g.letters(g.column(x)) for x in ('A','Z','AA','AZ','ZZ','AAA')]==['A','Z','AA','AZ','ZZ','AAA'])
+g.sheet_change('s1',[['x',1,None],['=A1']],cell='z5'); a=asked.pop(); q=sent.pop(); ok('sheet write','Write Z5:AB6' in a[0] and 'NOW row 5: ["a", "=B1"]' in a[1] and 'NEW row 6: ["=A1"]' in a[1] and 'NOW row 6: []' in a[1] and 'null:' in a[1] and "%27It%27%27s%27%21Z5%3AAB6?valueInput" in q[1],(a,q))
+g.approve=lambda *a:(asked.append(a),cells.append(['new']))
+try: g.sheet_change('s1',[['x']],cell='A1'); ok('sheet changed meanwhile',False)
+except g.Refused: ok('sheet changed meanwhile',not sent)
+g.approve=lambda *a:asked.append(a); asked.clear()
+g.sheet_change('s1',[['x']],tab='Two'); asked.pop(); ok('sheet add','%27Two%27:append' in sent.pop()[1]); no('no tab',g.sheet_change,'s1',[['x']],tab='Three'); no('bad cell',g.sheet_change,'s1',[['x']],cell='A0')
+g.file_create('doc','T','# Hi\n\u05d2',folder='f1'); a=asked.pop(); q=sent.pop(); ok('create','everyone at x.io (reader)' in a[1] and a[1].count('\nSeen by')==1 and '# Hi' in a[1] and b'Content-Type: text/markdown' in q[2] and '\u05d2'.encode() in q[2] and '/upload/' in q[1],(a,q))
+g.file_create('folder','T'); asked.pop(); ok('create folder',sent.pop()[2]['mimeType'].endswith('.folder')); no('into a file',g.file_create,'doc','T','x',folder='d1')
+g.file_change('share','d1',who=['eve@x.io','anyone'],role='writer',message='hi'); a=asked.pop(); ok('share','NEW: eve@x.io (writer)' in a[1] and 'NEW: ANYONE with the link (writer)' in a[1] and 'Message: hi' in a[1] and [x[2]['type'] for x in sent]==['user','anyone'] and 'sendNotificationEmail=true' in sent[0][1],(a,sent)); sent.clear()
+g.file_change('unshare','d1',who=['bob@x.io','anyone']); asked.pop(); ok('unshare',[(x[0],x[1].split('/')[-1][:3]) for x in sent]==[('DELETE','p2?'),('DELETE','any')],sent); sent.clear(); no('unshare a stranger',g.file_change,'unshare','d1',who=['eve@x.io']); no('owner role',g.file_change,'share','d1',who=['eve@x.io'],role='owner')
+g.file_change('move','d1',folder='root'); a=asked.pop(); q=sent.pop(); ok('move','Into: ' in a[1] and 'addParents=root' in q[1] and 'removeParents=f1' in q[1],(a,q)); g.file_change('trash','f1'); a=asked.pop(); ok('trash','everything in it' in a[1] and sent.pop()[2]=={'trashed':True})
+for m_,p_,b_ in (('DELETE','/drive/files/d1',None),('POST','/drive/files/d1/permissions',{}),('DELETE','/drive/files/trash',None),('PATCH','/drive/files/d1',{'name':'x'}),('POST','/drive/changes/watch',{}),('POST','/people/people:batchUpdateContacts',{'contacts':{}}),('POST','/docs/d1.x:batchUpdate',{}),('GET','/youtube/x',None),('GET','/tasks/users/@me/lists',None),('POST','/sheets/s1/sheets/0:copyTo',{'destination_spreadsheet_id':'d1'}),('DELETE','/people/contactGroups/7?delete_contacts=true',None),('POST','/sheets/s1/values/A1:clear',None),('POST','/sheets/s1/values:batchUpdate',{})): no('api '+p_,g.google_api,m_,p_,b_)
+for m_,p_,b_,w in (('POST','/docs/d1:batchUpdate',{'requests':[{'a':1}]},'File: Plan'),('POST','/drive/files/d1/comments?fields=id',{'content':'c'},'may get a mail'),('POST','/sheets/s1/sheets/0:copyTo',{'destinationSpreadsheetId':'d1'},'Into: Plan'),('POST','/people/people:batchDeleteContacts',{'resourceNames':['people/c1']},'Dan'),('DELETE','/people/people/c1:deleteContact',None,'NOW names'),('POST','/slides/d1:batchUpdate',{'requests':[]},"ISN'T SHOWN"),('DELETE','/people/contactGroups/7?deleteContacts=true',None,'ALL its contacts'),('POST','/people/contactGroups/7/members:modify',{'resourceNamesToAdd':['people/c1']},'NOW'),('POST','/forms',{'info':{}},'info')):
+    g.google_api(m_,p_,b_); a=asked.pop(); sent.pop(); ok('api '+p_,w in a[1],a)
+g.google_api('GET','/drive/files?fields=files(id,name)&q=name%20contains%20%27x%27'); ok('api get',not asked)
+def dis(m,u,*a,**k):
+    if 'documents' in u or 'forms' in u: raise g.Refused('Google answered 403: Google Docs API has not been used in project 1 before or it is disabled. Enable it')
+    if m=='GET': raise g.Gone('404')
+g.call=dis; g.cfg['off']=None
+def down(*a,**k): raise g.Refused('No answer from Google (TimeoutError).')
+g.call=down; ok('not sure',g.off()=='' and g.cfg['off'] is None); g.call=dis; r=g.off(); ok('switched off',': Docs, Forms.' in r,r); g.call=call; ok('switched on',g.off()=='' and g.cfg['off']==[])
+g.time.sleep=lambda s:None; g.get=lambda u,**q: {'results':[{'person':{'resourceName':'people/c1','names':[{'displayName':'Dan'}],'emailAddresses':[{'value':'d@x.io'}]}}]} if 'searchContacts' in u else (_ for _ in ()).throw(g.Refused('403')) if 'Directory' in u or 'other' in u else {}
+r=g.people_find('da'); ok('people','people/c1 | contact | Dan | d@x.io' in r and 'not searched, wrote to: 403' in r,r)
+# chat
+U=lambda n,e,**k:{'name':'users/'+n,'displayName':n,'email':e,**k}; ME_,BO=U('Olga','Olga@x.io'),U('Bo','bo@x.io'); now=time.time(); T=lambda d:g.stamp(now+d)
+SP=[{'name':'spaces/A','spaceType':'SPACE','displayName':'Dev','lastActiveTime':T(-5),'spaceUri':'U'},{'name':'spaces/B','spaceType':'DIRECT_MESSAGE','lastActiveTime':T(-5)},{'name':'spaces/C','spaceType':'SPACE','displayName':'Old','lastActiveTime':T(-9e4)},{'name':'spaces/D','spaceType':'SPACE','displayName':'Off','lastActiveTime':T(-5)}]
+MS={'A':[{'name':'spaces/A/messages/1.1','thread':{'name':'spaces/A/threads/1'},'sender':BO,'text':'first','createTime':T(-9000)},{'name':'spaces/A/messages/2.2','thread':{'name':'spaces/A/threads/2'},'sender':BO,'text':'else','createTime':T(-8000)},
+  {'name':'spaces/A/messages/1.3','thread':{'name':'spaces/A/threads/1'},'sender':BO,'text':'@Olga?','createTime':T(-50),'annotations':[{'userMention':{'user':ME_}}]}],'B':[{'name':'spaces/B/messages/1.1','thread':{'name':'t'},'sender':ME_,'text':'mine','createTime':T(-60)},{'name':'spaces/B/messages/2.2','sender':BO,'createTime':T(-50),'attachment':[{'contentName':'a.pdf'}]}]}
+asks_=[]
+def call(m,u,b=None,etag=None,again=True,raw=False,kind=None):
+    p=g.urllib.parse.unquote(u.partition('?')[0]).split('/v1/')[1]; asks_.append(p)
+    if m!='GET': sent.append((m,u,b)); return {'name':'spaces/N'}
+    if p=='spaces': return {'spaces':SP}
+    if p=='spaces:findDirectMessage':
+        if 'bo%40' in u: return {'name':'spaces/B'}
+        raise g.Gone('404')
+    if p.endswith('/members'): return {'memberships':[{'member':ME_},{'member':BO}]}
+    if p=='spaces/D/messages': raise g.Refused('403 no')
+    if p.endswith('/messages'): return {'messages':[dict(x) for x in MS[p[7]]]}
+    if '/messages/' in p: return MS['A'][0]
+    return next(x for x in SP if x['name']==p)
+g.call=call; g.get=get_; sent.clear(); asked.clear()
+g.cfg['places']={'*':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}',now,now+9); e={x['key']:x for x in r}
+ok('chat news',set(e)=={'spaces/A/messages/1.3','spaces/B/messages/1.1','spaces/B/messages/2.2'} and [x['text'] for x in e['spaces/A/messages/1.3']['before']]==['first'] and e['spaces/A/messages/1.3']['to_me'] and e['spaces/B/messages/1.1']['mine'] and not e['spaces/B/messages/1.1']['to_me'] and e['spaces/B/messages/2.2']['to_me'] and 'a.pdf' in e['spaces/B/messages/2.2']['text'] and e['spaces/B/messages/2.2']['place']=='Chat: Bo <bo@x.io>',r)
+ok('chat trouble: again, not forever',c==f'{now-300:.0f}' and 'Off: 403' in t and g.chat_news(f'{now-90000:.0f}',now,now+9)[1]==f'{now:.0f}',(c,t)); ok('quiet chat not read','spaces/C/messages' not in asks_)
+g.cfg['places']={'spaces/A':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}',now,now+9); ok('only the ticked chat',[x['key'] for x in r]==['spaces/A/messages/1.3'] and c==f'{now:.0f}' and not t,(r,c))
+g.cfg['places']={'*':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}~{now-20:.0f}~spaces/B',now,now-1); ok('cut short',not r and c==f'{now-300:.0f}~{now-20:.0f}~spaces/B',c); g.cfg['places']={'chat:dm':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}~{now-20:.0f}~spaces/A',now,now+9); ok('goes on',len(r)==2 and c==f'{now-20:.0f}',(r,c))
+nm=g.new_mail; g.new_mail=lambda h,s_,u:([],'8',now); r=g.events('7_1_1'); ok('older cursor',len(r['events'])==2 and len(r['cursor'].split('_'))==4,r); cc=g.chat_news; g.chat_news=boom; g.cfg['places']={'chat:dm':1.0,'SENT':1.0}; r=g.events('7_1_1_55'); ok('no Chat stops no mail',r['cursor'].endswith('_55') and 'off' in g.cfg['chat_trouble'],r); g.chat_news=cc
+sent.clear(); g.chat_send('spaces/A/threads/1','hi\nSeen by: x'); a=asked.pop(); q=sent.pop(); ok('chat send','Seen by: Bo <bo@x.io>' in a[1] and 'In the thread of: Bo <bo@x.io>: first' in a[1] and 'to Dev' in a[0] and q[2]['thread']=={'name':'spaces/A/threads/1'} and 'OR_FAIL' in q[1],(a,q))
+g.chat_send('bo@x.io','hi'); a=asked.pop(); ok('chat dm','direct message' in a[1] and sent.pop()[1].endswith('spaces/B/messages') and not sent,a); g.chat_send('Eve <eve@x.io>','hi'); a=asked.pop(); ok('chat new dm','Seen by: eve@x.io' in a[1] and sent[0][2]['memberships'][0]['member']['name']=='users/eve@x.io' and sent[1][1].endswith('spaces/N/messages'),(a,sent)); sent.clear()
+no('bad chat',g.chat_send,'spaces/A/../B','x'); no('api chat send',g.google_api,'POST','/chat/spaces/A/messages',{'text':'x'}); no('api chat setup',g.google_api,'POST','/chat/spaces:setup',{}); no('tasks',g.google_api,'GET','/tasks/lists')
+g.google_api('POST','/chat/spaces/A/messages/1.1/reactions',{'emoji':{'unicode':'x'}}); a=asked.pop(); ok('api reaction','Chat: Dev' in a[1] and 'The message: first' in a[1],a); g.google_api('DELETE','/chat/spaces/A'); ok('api delete space','ALL its messages' in asked.pop()[1]); sent.clear()
+r=g.chats(); ok('chats','spaces/B | "Bo <bo@x.io>" | direct message' in r,r); r=g.chat_read('spaces/A'); ok('chat read','Bo <bo@x.io>\n' in r and '@Olga?' in r,r); sent.clear()
+g.labels=lambda:{}; g.calendars=lambda:[]; ok('chat options',[x['name'] for x in g.options()][-4:]==['Chat: all direct messages and groups','Chat: Dev','Chat: Off','Chat: Old'],g.options())
 sys.exit(bool(bad))
