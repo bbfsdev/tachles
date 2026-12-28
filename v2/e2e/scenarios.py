@@ -810,6 +810,10 @@ def events_from_two_sources():
     tap(current(lst), r"^Only the ticked \(1\)$")
     said("New messages of 1 chat become events")
     time.sleep(8)  # both sources were asked where to start
+    wait(lambda c: to_owner(c) and c["params"].get("text") == "Voice to text is on.", "Voice to text, on by itself", 300, since=start)
+    time.sleep(10)  # the keeper asks at most that often what is on
+    ctl("file", token=AT, kind="voice", name="v.ogg", content="sound")
+    ai_said("written down by a machine, names may be wrong\\) .*hello")
     assert wrote("111@c.us", "Alice", "e2e task fix-login") and wrote("333@c.us", "Bob", "e2e task from-bob")
     m = said("A new task, main/fix-login \\(P1\\), from whatsapp: «Do fix-login \\(Alice\\)»")
     assert m["token"] == AT and not m["params"].get("disable_notification")
