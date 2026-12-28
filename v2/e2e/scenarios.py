@@ -1253,7 +1253,7 @@ def grafana_connected():
     send("/extensions")
     tap(said("Tap to turn on"), "^Grafana$")
     said("Grafana isn't connected")
-    said("^Connect: Your Grafana's address.*It is opened for this service")
+    said("^Connect: Your Grafana's address.*The address you type is opened for Grafana, and no other")
     send("example.com/grafana/")
     said("^Connect: A service account token")
     deleted(send("glsa_wrong"))
