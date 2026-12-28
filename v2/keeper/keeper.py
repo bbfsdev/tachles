@@ -58,7 +58,6 @@ inbox = Inbox()
 calls = {}  # a session's call of a service's tool, while it runs: its key -> (service, session, the files it names)
 last_next, taking = {}, threading.Lock()  # session -> its newest GET /next, the only one that may take a message
 told = set()  # strangers already told their ID
-LONG = 15 * 60  # seconds: a longer recording isn't turned into text without the owner's word
 TEXT_MAX = 50_000  # characters, what a question shows in full
 asks = {}  # open Allow/Deny questions: id -> Queue(1); a tap or the timeout pops it, the first one wins
 svc_slots, svc_quiet = {}, {}  # open questions: one per service, three per session of the assistant; (path, service) -> until when it is refused: no answer 10 minutes, an offer 1
@@ -241,7 +240,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 plain = urllib.request.build_opener(NoRedirect).open  # for every call to a service
 
 
-def gw(name, path, body=None, method=None, timeout=120):
+def gw(name, path, body=None, method=None, timeout=120, read=json.load):
     """A service's admin API, with the key only the keeper has. Retries while it starts."""
     if not path.startswith("/"):  # the path may come from the service: it must not name another host
         raise ValueError(f"bad path {path[:50]!r}")
@@ -249,7 +248,7 @@ def gw(name, path, body=None, method=None, timeout=120):
         "Authorization": f"Bearer {services()[name]['keys']['ADMIN_TOKEN']}", "Content-Type": "application/json"})
     def go():
         with plain(req, timeout=timeout) as r:
-            return json.load(r)
+            return read(r)
     return starting(go)
 
 
@@ -648,7 +647,7 @@ def collect():
         try:
             cat = OWNER and TOKEN and bot_catalog()
             on = {n: e for n, e in (cat or {}).items() if e["on"] and e.get("events")}
-            MAIL.collect({n: e["title"] for n, e in on.items()}, lambda n, cursor: gw(n, f"{on[n]['events']}?after={urllib.parse.quote(cursor)}", timeout=30))
+            MAIL.collect({n: e["title"] for n, e in on.items()}, lambda n, cursor: news(n, f"{on[n]['events']}?after={urllib.parse.quote(cursor)}"))
         except Exception as ex:
             print(f"events: {ex}")
 
@@ -884,7 +883,7 @@ def context(m, address):
 
 
 def got(m, address):
-    """A file the owner sent: kept for that session -> what it reads about it; a voice note's words too."""
+    """A file the owner sent: kept for that session -> what it reads about it."""
     kind, f = files.media(m)
     name = files.named(kind, f, m["message_id"])
     what = files.told(kind, f, name)
@@ -899,33 +898,38 @@ def got(m, address):
         return f"[{what}: couldn't be downloaded, ask for it again]"
     if not (i := MAIL.put_file(address, name, data, f.get("file_unique_id") or "?")):
         return f"[{what}: no room for it]"
-    words = ("\n│ " if "forward_origin" in m else " ") + heard(data, f.get("duration") or 0) if kind == "voice" else ""
-    return f"[file {i}: {what}]{words}"
+    return f"[file {i}: {what}]"
 
 
-def heard(data, seconds):
-    """A voice note as text, by the service that does that (its entry's "hears"), if it is on."""
+def heard(name, path):
+    """A recording at a source of events as text, for the sorter: by the service that does that (its entry's "hears"), if one is on."""
     try:
-        name, e = next(((n, e) for n, e in bot_catalog().items() if e.get("hears") and e["on"]), (None, None))
+        by, e = next(((n, e) for n, e in bot_catalog().items() if e.get("hears") and e["on"]), (None, None))
         if not e:
-            return "(not turned into text: no service for that is on, see /extensions)"
-        if seconds > LONG:
-            return f"(over {LONG // 60} minutes: not turned into text by itself)"
+            return "(a recording; no service that turns it into text is on)"
         def ask(method, path, body=None):
-            req = urllib.request.Request(e["url"] + e["hears"] + path, body, {"Authorization": f"Bearer {services()[name]['keys']['USER_TOKEN']}"}, method=method)
+            req = urllib.request.Request(e["url"] + e["hears"] + path, body, {"Authorization": f"Bearer {services()[by]['keys']['USER_TOKEN']}"}, method=method)
             with plain(req, timeout=30) as r:
                 return json.load(r)
-        job, end = ask("POST", "", data), time.time() + seconds / 2 + 60
+        job, end = ask("POST", "", gw(name, path, read=lambda r: r.read(files.OUT))), time.time() + 180
         while job["status"] not in ("done", "failed") and time.time() < end:
             time.sleep(1)
             job = ask("GET", f"/{job['id']}")
         with contextlib.suppress(Exception):
             ask("DELETE", f"/{job['id']}")
-        text = flat(" ".join(s["text"] for s in job.get("segments", [])), None)
-        return f"(written down by a machine, names may be wrong) {text}" if text else "(no words could be heard in it)" if job["status"] == "done" else "(couldn't be turned into text)"
+        text = " ".join(s["text"] for s in job.get("segments", [])).strip()
+        return f"(a recording, written down by a machine) {text}" if text else "(a recording without words)" if job["status"] == "done" else "(a recording that couldn't be turned into text)"
     except Exception as err:
-        print(f"voice: {type(err).__name__}")
-        return "(couldn't be turned into text)"
+        print(f"recording: {type(err).__name__}")
+        return "(a recording that couldn't be turned into text)"
+
+
+def news(name, path):
+    got = gw(name, path, timeout=30)
+    for e in got["events"]:
+        if isinstance(e, dict) and e.get("audio"):
+            e["text"] = f"{e.get('text') or ''}\n{heard(name, e['audio'])}".strip()
+    return got
 
 
 def file_text(doc):

@@ -813,7 +813,9 @@ def events_from_two_sources():
     wait(lambda c: to_owner(c) and c["params"].get("text") == "Voice to text is on.", "Voice to text, on by itself", 300, since=start)
     time.sleep(10)  # the keeper asks at most that often what is on
     ctl("file", token=AT, kind="voice", name="v.ogg", content="sound")
-    ai_said("written down by a machine, names may be wrong\\) .*hello")
+    i = re.search(r"\[file (\d+): voice", ai_said(r"\[file \d+: voice")["params"]["text"])[1]
+    send(f"e2e: use katzran to_text {json.dumps({'file': int(i)})}", token=AT)
+    ai_result("RESULT: .*hello")
     assert wrote("111@c.us", "Alice", "e2e task fix-login") and wrote("333@c.us", "Bob", "e2e task from-bob")
     m = said("A new task, main/fix-login \\(P1\\), from whatsapp: «Do fix-login \\(Alice\\)»")
     assert m["token"] == AT and not m["params"].get("disable_notification")
@@ -851,7 +853,7 @@ def files_in_the_chat():
     file(name="more.txt", content="x", more={"caption": "and add this", "reply_to_message": {"message_id": m["message_id"], "document": {"file_id": f"s{m['message_id']}", "file_unique_id": f"u{m['message_id']}"}}})
     ai_said(rf"e2e echo: \[in reply to file {i}: .*\] \[file \d+: document «more.txt».*and add this")
     file(kind="voice", name="v.ogg", content="sound")
-    ai_said("no service for that is on")
+    ai_said(r"\[file \d+: voice «v.ogg»")
     send("/extensions")
     tap(said("Tap to turn on"), "^Fake mail$")
     said("Fake mail is on")

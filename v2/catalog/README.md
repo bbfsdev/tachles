@@ -21,7 +21,7 @@ in the keeper, the installer or the bot changes for it.
 | `watch` | The name of an owner action (a GET) the keeper runs every 10 minutes; when its answer offers an action, the owner is told once, with its button (e.g. `status`: WhatsApp was unlinked) |
 | `events` | The path that tells the keeper what is new, e.g. `/events`: this service is a source of events (below) |
 | `hosts` | Internet hosts it needs, e.g. `["mmg.whatsapp.net"]`, when it is on no network with internet: it reaches these alone, port 443, through the keeper: `HTTPS_PROXY: http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128` |
-| `hears` | The path that turns speech into text, as katzran's `/jobs`: the owner's voice notes go there, with its `USER_TOKEN` |
+| `hears` | It turns audio and video into text: the path for that, as katzran's `/jobs`, with its `USER_TOKEN`. The keeper uses whichever is on when it needs the words itself (an event that is a recording); the assistant uses the service's own tool |
 | `uses` | Other services it calls, e.g. `{"KATZRAN_TOKEN": "katzran"}`: the environment variable that gets that service's `USER_TOKEN`. The keeper makes the key and turns that service on with this one, the first time; they talk directly, at its `url`. Must work while the other is off. A service made to be used lists `USER_TOKEN` in its `keys` |
 | `with_assistant` | `true`: turned on together with the assistant, the first time |
 
@@ -84,7 +84,7 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   oldest first, 100 at most → `{"cursor": "...", "events": [...]}`. An empty `after` (the first time): only the cursor to start from, no events.
   An event, the same for every source: `key` (its own id, never reused), `text`, `time` (Unix), `who`, `place` (the chat, mailbox, calendar, repo), `thread`
   (what belongs together), `link`, `to_me` (addressed to the owner), `mine` (the owner wrote it), `before` (up to 5 earlier items of the thread,
-  `[{"who", "text", "mine"}]`). Only `key` and `text` are needed. The keeper keeps each once and gives all sources' events together to the sorter, an AI
+  `[{"who", "text", "mine"}]`). `audio` (a recording: the path to get it at this service, with the `ADMIN_TOKEN`; its words are added to `text`). Only `key` and `text` are needed. The keeper keeps each once and gives all sources' events together to the sorter, an AI
   without tools, which makes them tasks, updates of tasks, news or nothing by the owner's `sort-events` recipe. **The owner picks the places**
   (chats, mailboxes ...) in an owner action of the service, none at first; the service sends nothing else.
 
@@ -117,7 +117,7 @@ session. The keeper never stores them and never forwards them.
 
 ## Examples
 
-- `katzran/`: Voice to text, for other services (`uses`) and the owner's voice notes (`hears`): no tools, no owner actions, one for the whole system.
+- `katzran/`: Voice to text, for other services (`uses`), the keeper (`hears`) and the assistant (its tool `to_text`: a file's number → its words): no owner actions, one for the whole system.
 - `galshan/`: Web Browsing. Tools `browse` (with `account`) and `accounts`; it keeps the owner's websites and accounts
   on its volume and asks through `/ask` before a new site. Owner actions at `/features`: websites, sign in with a
   password (secret) or cookies (file), add cookies, rename and remove (the current accounts as choices), status, stop.
