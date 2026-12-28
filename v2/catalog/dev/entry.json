@@ -1,2 +1,2 @@
-{"title": "Development", "kind": "service", "keys": ["ADMIN_TOKEN", "ASSISTANT"], "url": "http://{name}:8000", "mcp": true,
+{"title": "Development", "kind": "service", "keys": ["ADMIN_TOKEN", "ASSISTANT"], "url": "http://{name}:8000", "mcp": true, "copies": true, "ssh": true,
  "features": "/features", "first": "status", "watch": "status", "hosts": ["github.com"]}

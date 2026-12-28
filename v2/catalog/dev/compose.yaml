@@ -1,5 +1,5 @@
-# Code and demos: over SSH, as one user without root on the machine this runs on. The key is made here and stays on this
-# service's volume, encrypted, as do Git's tokens; each push waits for the owner's tap. What the owner runs once on the machine: Status shows it.
+# Code and demos: over SSH, on a machine the owner names, as a user they choose there; another machine is a copy. The key is made here and stays on this
+# service's volume, encrypted, as do Git's tokens; each push waits for the owner's tap. Status shows what goes to the machine.
 name: ${PROJECT:-tachles-v2}-dev
 services:
   dev:
@@ -11,11 +11,10 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     mem_limit: 1g
-    environment: { ADMIN_TOKEN: "${ADMIN_TOKEN}", ASSISTANT: "${ASSISTANT}", HTTPS_PROXY: "http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128" }   # the internet: only its entry's hosts
+    environment: { ADMIN_TOKEN: "${ADMIN_TOKEN}", ASSISTANT: "${ASSISTANT}", HTTPS_PROXY: "http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128" }   # the internet: only its entry's hosts, and SSH to the address the owner types in Connect
     volumes: [data:/data]
-    networks: { svc: { aliases: ["${NAME:?}"] }, machine: {} }
+    networks: { svc: { aliases: ["${NAME:?}"] } }
 networks:
   svc: { external: true, name: "${PROJECT:-tachles-v2}_svc" }
-  machine: { internal: true }   # no way out: only this machine itself, at the network's first address
 volumes:
   data: { name: "${PROJECT:-tachles-v2}_${NAME:?}-data" }

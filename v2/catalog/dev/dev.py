@@ -1,5 +1,5 @@
-"""Code and demos for tachles (catalog/README.md is the contract): the assistant works as one user without root on the owner's
-machine, over SSH, and never holds a key. That user's side is the assistant's: nothing it answers is trusted here. Git's tokens stay
+"""Code and demos for tachles (catalog/README.md is the contract): the assistant works on one machine the owner names,
+over SSH, as a user they choose there: that machine decides what it may do. It never holds the key. That user's side is the assistant's: nothing it answers is trusted here. Git's tokens stay
 here too: this service fetches and pushes itself, and commits go to and from the machine as bare objects. Each push waits for the owner's tap."""
 import base64
 import concurrent.futures
@@ -11,8 +11,6 @@ import re
 import secrets
 import shlex
 import shutil
-import socket
-import struct
 import subprocess
 import tempfile
 import threading
@@ -26,8 +24,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from kept import Kept, Locked
 
-USER = os.environ.get("MACHINE_USER", "tachles-dev")
-MACHINE = os.environ.get("MACHINE")  # end-to-end runs only; else the machine this runs on
 GIT = os.environ.get("GIT_BASE", "https://github.com")
 KEEPER = os.environ.get("KEEPER", "http://tachles_keeper:8082")
 DATA = os.environ.get("DATA", "/data")
@@ -52,7 +48,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 web = urllib.request.build_opener(NoRedirect)
 lock, asking, now_ = threading.RLock(), threading.Lock(), threading.local()  # now_.at, now_.call: when this tool call came, and its key for files
-cfg = Kept(FILE, KEEPER)  # the machine's key and ours, Git's tokens. Not in it, so not encrypted: the copies of repositories
+cfg = Kept(FILE, KEEPER)  # the machine's address (at), user and key (host), our own key, Git's tokens. Not in it, so not encrypted: the copies of repositories
 save = cfg.save
 RAM = tempfile.mkdtemp(dir="/dev/shm")  # ssh wants its key as a file: this one is only in memory
 
@@ -91,10 +87,12 @@ def main():
     os.makedirs(work, exist_ok=True); os.makedirs(jobs, 0o700, exist_ok=True)
     path = os.path.join(work, q.get("path", ""))
     if do == "hello":
-        import grp, pwd
+        import grp
         groups = [grp.getgrgid(x).gr_name for x in os.getgroups()]
         root = os.getuid() == 0 or bool({"docker", "wheel", "sudo", "root", "disk", "lxd"} & set(groups)) or shutil.which("sudo") and not subprocess.run(["sudo", "-n", "true"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
-        out(user=pwd.getpwuid(os.getuid()).pw_name, name=os.uname().nodename, root=bool(root), free=shutil.disk_usage(home).free, tools={x: bool(shutil.which(x)) for x in ("git", "docker", "node", "go", "npx")})
+        try: boot = open("/proc/sys/kernel/random/boot_id").read()
+        except OSError: boot = ""
+        out(root=bool(root), boot=boot, free=shutil.disk_usage(home).free, tools={x: bool(shutil.which(x)) for x in ("git", "docker", "node", "go", "npx")})
     elif do == "run":
         d = os.path.join(jobs, q["job"]); os.mkdir(d)
         open(d + "/cmd", "w").write(q["command"])
@@ -151,40 +149,37 @@ except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e: out(err
 '''
 
 
-found = []
+# ssh's way out: the keeper opens the one address the owner typed; ssh then gets the open connection itself
+TUNNEL = """import base64, os, socket, sys, urllib.parse as u
+p = u.urlsplit(os.environ["HTTPS_PROXY"]); s = socket.create_connection((p.hostname, p.port), 20); h = b""
+s.sendall(("CONNECT " + sys.argv[1] + " HTTP/1.1\\r\\nProxy-Authorization: Basic " + base64.b64encode((p.username + ":" + p.password).encode()).decode() + "\\r\\n\\r\\n").encode())
+while not h.endswith(b"\\r\\n\\r\\n") and (b := s.recv(1)): h += b
+if h.split()[1:2] != [b"200"]: sys.exit("connect to host: the keeper got no connection")
+s.settimeout(None); socket.send_fds(socket.socket(fileno=1), [b"x"], [s.fileno()])"""
 
 
-def machine():
-    """-> its address: this machine's own on the network that has no way out. Looked for once: sshd counts a connection without a sign-in against us, and soon locks us out"""
-    if MACHINE or found:
-        return MACHINE or found[0]
-    with open("/proc/net/route") as f:
-        nets = [int(x.split()[1], 16) for x in f.readlines()[1:] if x.split()[2] == "00000000"]
-    for n in nets:  # the machine is the first of its network
-        at = socket.inet_ntoa(struct.pack(">L", int.from_bytes(struct.pack("<L", n), "big") + 1))
-        try:
-            socket.create_connection((at, 22), timeout=3).close()
-            found[:] = [at]
-            return at
-        except OSError:
-            pass
-    raise Refused("The machine doesn't answer on its SSH port")
+def ssh_to(at, user, known, *options):
+    """The command up to what to do there. at: host:port"""
+    options = ("IdentitiesOnly=yes", "BatchMode=yes", f"UserKnownHostsFile={known}", "GlobalKnownHostsFile=/dev/null", "HostKeyAlias=machine", "HostKeyAlgorithms=ssh-ed25519", "ConnectTimeout=20", "ServerAliveInterval=15",
+               "ForwardAgent=no", "ClearAllForwardings=yes", "UpdateHostKeys=no", "LogLevel=ERROR", "ProxyUseFdpass=yes", f"ProxyCommand=python3 -c {shlex.quote(TUNNEL)} {shlex.quote(at)}", *options)
+    return ["ssh", "-F", "none", "-T", "-i", RAM + "/key", *(x for o in options for x in ("-o", o)), "--", f"{user}@{at.partition(':')[0]}"]
+
+
+ENV = {"PATH": os.environ["PATH"], "HOME": "/tmp", "HTTPS_PROXY": os.environ.get("HTTPS_PROXY", "")}
 
 
 def ssh(ask, send=None, save=None, timeout=60):
     """One thing done there -> its JSON. send: a file to give it. save: where the bytes after the JSON go."""
     if not cfg.get("host"):
         raise Refused("The machine isn't connected: the owner taps Connect in /extensions, Development")
-    at = machine()
     with lock:  # written whole, then renamed: another call may be reading it
         for name, text in (("known_hosts", f"machine {cfg['host']}\n"), ("key", cfg.get("key", ""))):
             with open(os.open(f"{RAM}/{name}.new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
                 f.write(text)
             os.replace(f"{RAM}/{name}.new", f"{RAM}/{name}")
-    cmd = ["ssh", "-F", "none", "-T", "-i", RAM + "/key", *(x for o in ("IdentitiesOnly=yes", "BatchMode=yes", "StrictHostKeyChecking=yes", f"UserKnownHostsFile={RAM}/known_hosts", "GlobalKnownHostsFile=/dev/null", "HostKeyAlias=machine",
-           "ConnectTimeout=10", "ServerAliveInterval=15", "ForwardAgent=no", "ClearAllForwardings=yes", "UpdateHostKeys=no", "LogLevel=ERROR") for x in ("-o", o)), "--", f"{USER}@{at}", "python3 -c " + shlex.quote(THERE)]
+    cmd = [*ssh_to(cfg["at"], cfg["user"], RAM + "/known_hosts", "StrictHostKeyChecking=yes"), "python3 -c " + shlex.quote(THERE)]
     with tempfile.TemporaryFile(dir=DATA) as err:
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env={"PATH": os.environ["PATH"], "HOME": "/tmp"})
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=ENV)
         late = threading.Timer(timeout, p.kill)
         late.start()
 
@@ -215,8 +210,6 @@ def ssh(ask, send=None, save=None, timeout=60):
         except (ValueError, AssertionError, RecursionError):
             err.seek(0)
             why = err.read(2000).decode(errors="replace").strip()
-            if "connect to host" in why:
-                found.clear()  # looked for again next time
             raise Theirs(f"No answer from the machine: {why or 'it took too long' if code < 0 else why or 'nothing said'}") from None
         if "error" in r:
             raise Theirs(f"On the machine: {str(r['error'])[:3000]}")
@@ -613,7 +606,9 @@ def mcp(msg, call=None, session=None):
 
 # --- the owner's actions
 
-CONNECT = {"name": "connect", "title": "Connect", "method": "GET", "path": "/connect", "summary": "Check the machine and connect"}
+CONNECT = {"name": "connect", "title": "Connect", "method": "POST", "path": "/connect", "summary": "The machine's address and a user there",
+           "input": {"type": "object", "required": ["address", "user"], "properties": {"address": {"type": "string", "x-host": "ssh", "description": "The machine's address: a name or an IP, with :port if it isn't 22"},
+               "user": {"type": "string", "description": "The user there that has this service's key"}}}}
 TRUST = {"name": "trust", "title": "Is it your machine?", "method": "POST", "path": "/trust", "x-menu": False, "summary": "Keep the machine's key",
          "input": {"type": "object", "required": ["same"], "properties": {"same": {"enum": ["Yes, the same", "No"], "description": "Is it the same key"}}}}
 FEATURES = [
@@ -630,45 +625,40 @@ def key():
     with lock:
         if not cfg.get("pub"):
             with tempfile.TemporaryDirectory(dir=RAM) as d:
-                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "tachles-dev", "-f", d + "/key"], stdin=subprocess.DEVNULL, check=True)
+                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "tachles", "-f", d + "/key"], stdin=subprocess.DEVNULL, check=True)
                 with open(d + "/key") as f, open(d + "/key.pub") as p:
                     save(key=f.read(), pub=p.read().strip())
         return cfg["pub"]
 
 
 def setup():
-    """What the owner runs once as root; authorized keys outside the user's reach, so it can't let others in"""
-    return f"""The machine isn't connected. Once, as root on it, run this, then tap Connect:
+    return f"""No machine is connected. Choose a user on it: what that user may do there, your assistant may do. Add this line to the user's ~/.ssh/authorized_keys, then tap Connect:
 
-useradd -m -s /bin/bash {USER}
-chmod 700 /home/{USER}
-echo 'restrict {key()}' > /etc/ssh/{USER}.keys
-chmod 644 /etc/ssh/{USER}.keys
-printf 'Match User {USER}\\n  AuthorizedKeysFile /etc/ssh/{USER}.keys\\n  AuthenticationMethods publickey\\n  DisableForwarding yes\\n' > /etc/ssh/sshd_config.d/90-{USER}.conf
-sshd -t && systemctl reload sshd
-sshd -T -C user={USER},host=x,addr=127.0.0.1 | grep authorizedkeysfile
+restrict {key()}
 
-The last line must print /etc/ssh/{USER}.keys. If not, /etc/ssh/sshd_config lacks this as its first line: Include /etc/ssh/sshd_config.d/*.conf
-
-Only for demos with Docker, an own one without root:
-loginctl enable-linger {USER}
-runuser -l {USER} -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) dockerd-rootless-setuptool.sh install'"""
+If your bot runs on that machine too, take a separate user without root, sudo and Docker."""
 
 
-def connect():
+def connect(at, user):
+    at, user = str(at or "").strip(), str(user or "").strip()
+    if not re.fullmatch(r"\w[\w.-]*(:\d{1,5})?", at, re.A) or not re.fullmatch(r"\w[\w.-]{0,63}", user, re.A):
+        raise Refused("An address like dev.example.com or 10.0.0.7:2222, and a user's name")
+    at += ":22" * (":" not in at)
+    if cfg.get("host") and (at, user) != (cfg["at"], cfg["user"]):
+        raise Refused(f"This one is connected to {cfg['user']} at {cfg['at']}. Another machine or user is a copy of this service; or Forget all, then Connect.")
     key()
-    try:
-        p = subprocess.run(["ssh-keyscan", "-T", "10", "-t", "ed25519", machine()], capture_output=True, text=True, timeout=20, env={"PATH": os.environ["PATH"]})
-        kind, k = next(x.split()[1:3] for x in p.stdout.splitlines() if not x.startswith("#"))
-        if kind != "ssh-ed25519" or not re.fullmatch(r"[A-Za-z0-9+/=]{40,200}", k):
-            raise ValueError
-    except (subprocess.TimeoutExpired, StopIteration, ValueError):
-        raise Refused("The machine doesn't answer on its SSH port") from None
-    if cfg.get("host") == f"{kind} {k}":
+    with tempfile.TemporaryDirectory(dir=RAM) as d:
+        try:  # goes in without a key, only to see the machine's
+            subprocess.run(ssh_to(at, user, d + "/known", "StrictHostKeyChecking=accept-new", "PreferredAuthentications=none"), stdin=subprocess.DEVNULL, capture_output=True, timeout=30, env=ENV)
+            with open(d + "/known") as f:
+                k = re.fullmatch(r"machine ssh-ed25519 ([A-Za-z0-9+/=]{40,200})\s*", f.read())[1]
+        except (subprocess.TimeoutExpired, OSError, TypeError):
+            raise Refused(f"Nothing answers with SSH (and an ed25519 key) at {at}") from None
+    if cfg.get("host") == f"ssh-ed25519 {k}":
         return {"next": {"text": hello()}}
     if cfg.get("host"):
         raise Refused("THE MACHINE'S KEY IS ANOTHER ONE NOW. If you didn't set it up anew, something stands in its place. If you did: Forget all, then Connect.")
-    now_key["key"] = f"{kind} {k}"
+    now_key.update(host=f"ssh-ed25519 {k}", at=at, user=user)
     print_ = base64.b64encode(hashlib.sha256(base64.b64decode(k)).digest()).decode().rstrip("=")
     return {"next": {"text": f"The machine's key is SHA256:{print_}\nCompare it with what this prints there:\nssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", "action": TRUST}}
 
@@ -677,11 +667,12 @@ now_key = {}  # what Connect saw, until the owner says it is theirs
 
 
 def trust(same):
-    k = now_key.pop("key", None)
+    k = dict(now_key)
+    now_key.clear()
     if same != "Yes, the same" or not k:
         return {"next": {"text": "Not connected."}}
     try:
-        save(host=k)
+        save(**k)
         return {"next": {"text": hello()}}
     except Exception:
         save(host=None)
@@ -700,16 +691,17 @@ def owners(does, *args):
     except (TypeError, ValueError, LookupError, AttributeError, ArithmeticError, OSError, subprocess.SubprocessError) as e:
         print(f"an owner's action: {type(e).__name__}")
         text = "Not done: an answer that wasn't expected"
-    return {"next": {"text": text}}
+    return {"error": text, "next": {"text": text}}
 
 
 def hello():
     r = ssh({"do": "hello"}, timeout=30)
-    if r["root"]:
-        save(host=None)
-        raise Refused(f"Not connected: {USER} has root there (itself, by sudo, or by a group like docker). This service works only without it.")
     lacks = [x for x in ("git", "docker", "node", "go", "npx") if not r["tools"].get(x)]
-    return f"Connected as {USER}, without root. {int(r['free']) // 10 ** 9} GB free." + (f" Not installed there: {', '.join(lacks)}." if lacks else "")
+    with open("/proc/sys/kernel/random/boot_id") as f:
+        here = f.read() == r["boot"]
+    return f"Connected as {cfg['user']} at {cfg['at']}, {'WITH' if r['root'] else 'without'} root. {int(r['free']) // 10 ** 9} GB free." + (f" Not installed there: {', '.join(lacks)}." if lacks else "") + (
+        "\nWARNING: your bot runs on this machine too. With root there, your assistant can read every service's sign-ins and go around your taps." if here and r["root"] else
+        "\nYour bot runs on this machine too: what listens only locally there (databases, admin pages) is open to your assistant." if here else "")
 
 
 def status():
@@ -717,7 +709,7 @@ def status():
     if not cfg.get("host"):
         return {"next": {"text": setup(), "action": CONNECT}}
     r = owners(lambda: {"status": hello()})
-    if "next" in r:
+    if "error" in r:
         return {"next": {**r["next"], "action": CONNECT}}
     return {**r, "Git sign-ins": owners_}
 
@@ -736,11 +728,12 @@ def git_sign_in(repo, token):
 
 def forget():
     with lock:
+        user = cfg.get("user", "you chose")
         cfg.forget()
         for x in os.listdir(RAM):
             os.remove(f"{RAM}/{x}")
         shutil.rmtree(DATA + "/git", ignore_errors=True)
-    return {"next": {"text": f"All forgotten here. The user {USER} and its files are still on the machine, and the tokens still exist at the Git host: delete them there. Status shows a new key to set up."}}
+    return {"next": {"text": f"All forgotten here. The user {user}, its files and the line with this key are still on the machine, and the tokens still exist at the Git host: delete them there. Status shows a new key to set up."}}
 
 
 class H(BaseHTTPRequestHandler):
@@ -771,7 +764,7 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, {"jsonrpc": "2.0", "id": body["id"], **({"error": {"code": -32601, "message": "no such method"}} if r is None else {"result": r})})
         if not self.may("ADMIN_TOKEN"):
             return self.reply(401)
-        does = {("/features", False): lambda: {"features": FEATURES}, ("/status", False): status, ("/connect", False): connect, ("/trust", True): lambda: trust(body.get("same")),
+        does = {("/features", False): lambda: {"features": FEATURES}, ("/status", False): status, ("/connect", True): lambda: connect(body.get("address"), body.get("user")), ("/trust", True): lambda: trust(body.get("same")),
                 ("/git", True): lambda: git_sign_in(body.get("repo"), body.get("token")), ("/forget", True): forget}.get((path, body is not None))
         if not does:
             return self.reply(404)
@@ -779,7 +772,8 @@ class H(BaseHTTPRequestHandler):
             if path not in ("/features", "/forget"):
                 cfg.load()
             return does()
-        self.reply(200, owners(go))
+        r = owners(go)
+        self.reply(400 if path == "/connect" and "error" in r else 200, r)  # an error: the keeper leaves the address as it was
 
     def do_GET(self):
         self.answer(None)
