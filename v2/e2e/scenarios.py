@@ -883,7 +883,7 @@ def files_in_the_chat():
 
 
 DEV_TOKEN = "github_pat_E2E_SECRET_COOKIE_VALUE_0000"  # the fake Git host's
-dev = lambda tool, **a: mcp_text("dev", tool, {"task": "fix-login", **a} if tool != "job" else a)
+dev = lambda tool, **a: mcp_text("dev", tool, a)  # as the main chat
 
 
 def dev_connected():
@@ -917,7 +917,7 @@ def dev_runs():
     j = re.search(r"job ([0-9a-f]{16})", dev("run", command="sleep 777 & sleep 778", wait=0))[1]
     assert "stopped" in dev("job", job=j, stop=True) and "sleep77" not in docker("exec", f"{P}-dev-fakemachine-1", "sh", "-c", "cat /proc/[0-9]*/cmdline | tr -d '\\0'")
     assert "written" in dev("file_write", path="src/x.py", text="a = 1\n") and "written" in dev("file_write", path="src/x.py", old="1", new="2") and "a = 2" in dev("file_read", path="src/x.py")
-    assert "task: small letters" in dev("run", task="../..", command="id")
+    assert "Wrong arguments" in dev("run", task="website", command="id") and "/work/main\n" in dev("run", command="pwd")
     docker("exec", f"{P}-dev-fakemachine-1", "sh", "-c", "rm /etc/ssh/ssh_host_*; ssh-keygen -qA; kill -HUP $(pgrep -o sshd || echo 7)")  # another machine in its place
     assert "HOST IDENTIFICATION HAS CHANGED" in (r := dev("run", command="echo in")) or "Host key verification failed" in r, r
 
@@ -947,7 +947,7 @@ def dev_git():
     assert "branch of its own" in dev("git_push", repo="team/app", branch="main")
     for choice, answer in (("^No$", "said no"), ("^Push$", "Pushed")):
         start_over()
-        done = in_background("git_push", service="dev", task="fix-login", repo="team/app", branch="fix-login")
+        done = in_background("git_push", service="dev", repo="team/app", branch="fix-login")
         q = said("Push fix-login to team/app.*olga <olga@example.com>.*Fix the login.*│ .two")
         assert not there()
         tap(q, choice)
@@ -956,11 +956,35 @@ def dev_git():
     assert "Nothing to push" in dev("git_push", repo="team/app", branch="fix-login")
 
 
+def dev_locked():
+    """The passphrase: what it keeps is encrypted; locked after everything restarts, and nothing is lost by a call meanwhile."""
+    kept = lambda: docker("exec", f"{P}-dev-dev-1", "cat", "/data/dev.json")
+    assert "PRIVATE KEY" in kept() and DEV_TOKEN in kept()
+    send("/passphrase")
+    for q in ("Choose a passphrase", "once more"):
+        said(q)
+        send("e2e long passphrase")
+    said("^Passphrase set")
+    docker("restart", f"{P}-dev-dev-1")
+    works = lambda: "exit code 0" in (dev("run", command="true") or "")
+    assert next((True for _ in range(30) if time.sleep(1) or answers(works)), False), "not after its restart"
+    was = kept()
+    assert was.startswith("gAAAA"), was[:20]
+    docker("stop", f"{P}-keeper-1", f"{P}-installer-1", f"{P}-dev-dev-1")
+    docker("start", f"{P}-installer-1", f"{P}-keeper-1", f"{P}-dev-dev-1")
+    said("Locked since the restart")
+    assert next((True for _ in range(30) if time.sleep(1) or answers(lambda: "Locked: type your passphrase" in dev("run", command="true"))), False), "not locked"
+    assert kept() == was
+    send("e2e long passphrase")
+    said("^Unlocked\\.")
+    assert works() and "Fetched" in dev("git_get", repo="team/app") and kept() == was
+
+
 def dev_forgets():
     tap(menu("Development"), "^Forget all$")
     tap(said("Sure"), "^Yes")
     said("All forgotten here")
-    assert docker("exec", f"{P}-dev-dev-1", "sh", "-c", "ls /data; cat /data/dev.json") == "dev.json\n{}"
+    assert docker("exec", f"{P}-dev-dev-1", "sh", "-c", "ls /data") == ""
     assert DEV_TOKEN not in docker("logs", f"{P}-dev-dev-1") + docker("logs", f"{P}-dev-fakemachine-1")
 
 
@@ -968,10 +992,10 @@ def dev_files():
     """The owner's file to the machine, and one from there back to the chat's session."""
     ctl("file", token=AT, name="list.txt", content="milk and eggs", more={"caption": "keep this"})
     i = re.search(r"\[file (\d+)", ai_said("document «list.txt»")["params"]["text"])[1]
-    send(f"e2e: use dev file_take {json.dumps({'task': 'shop', 'file': int(i)})}", token=AT)
+    send(f"e2e: use dev file_take {json.dumps({'file': int(i)})}", token=AT)
     ai_result("list.txt: 13 bytes")
-    assert "gnp.sgge" in dev("run", task="shop", command="cat list.txt; head -c 3000000 /dev/zero > shot.png; echo eggs.png | rev")
-    send(f"e2e: use dev file_give {json.dumps({'task': 'shop', 'path': 'shot.png'})}", token=AT)
+    assert "gnp.sgge" in dev("run", command="cat list.txt; head -c 3000000 /dev/zero > shot.png; echo eggs.png | rev")
+    send(f"e2e: use dev file_give {json.dumps({'path': 'shot.png'})}", token=AT)
     n = re.search(r"file (\d+): shot.png", ai_result("file \\d+: shot.png")["params"]["text"])[1]
     send(f"e2e: run mailfile get {n}", token=AT)
     ai_result(f"RESULT: files/{n}-shot.png")
@@ -979,7 +1003,7 @@ def dev_files():
     git_signs_in(DEV_TOKEN, "Git is signed in")  # a push too big for one question: all of it as a file with it
     dev("git_get", repo="team/app")
     dev("run", command="cd app && git checkout -qb big && seq 100000 120000 > big.txt && git add . && git -c user.name=olga -c user.email=olga@example.com commit -qm 'A big one'")
-    push = {"task": "fix-login", "repo": "team/app", "branch": "big"}
+    push = {"repo": "team/app", "branch": "big"}
     send(f"e2e: use dev git_push {json.dumps(push)}", token=AT)
     push["file"] = int(re.search(r'"file": (\d+)', ai_result("Not pushed yet")["params"]["text"])[1])
     n = len(calls(0))
@@ -996,6 +1020,8 @@ def dev_files():
             break
         time.sleep(1)
     assert r and docker("exec", f"{P}-dev-fakegit-1", "git", "-C", "/srv/team/app.git", "log", "-1", "--format=%s", "big") == "A big one\n"
+
+
 def passphrase_locks():
     """The services' keys: in memory only, there after the keeper alone restarts, not after everything does, nor in a backup."""
     port = docker("port", f"{P}-fakemail-fakemail-1", "8000").split()[-1]
@@ -1769,6 +1795,7 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
     "dev": [
         ("Development turned on: the owner's commands with its key; connected only with the machine's key confirmed and ours let in", dev_connected),
         ("Development, Git: clone, a pull request, a push that asks (No, then Push); the token never reaches the machine", dev_git),
+        ("Development, the passphrase: what it keeps is encrypted, locked after a restart, nothing lost", dev_locked),
         ("Development, commands: output, a long job, stopping it, files; another machine in its place is refused", dev_runs),
         ("Development, Forget all: keys and tokens are gone", dev_forgets),
     ],

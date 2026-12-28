@@ -1,14 +1,30 @@
 """Quick checks without the keeper or a machine; ssh is replaced by a local shell. In its image (it needs git):
 docker run --rm --network none -v $PWD/catalog/dev:/w:ro <image> python -B /w/test_dev.py"""
 import importlib.util as iu, io, json, os, re, stat, subprocess, sys, tempfile, threading, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+says = {"key": 404}  # the keeper's answer about the key
+
+
+class Keeper(BaseHTTPRequestHandler):
+    def do_GET(self):
+        good = isinstance(says["key"], str) and self.path == "/key" and self.headers["Authorization"] == "Bearer admin-token"
+        self.send_response(200 if good else says["key"] if isinstance(says["key"], int) else 401); self.end_headers()
+        self.wfile.write(json.dumps({"key": says["key"]}).encode() if good else b"")
+
+    def log_message(self, *a):
+        pass
+
+
+srv = HTTPServer(("127.0.0.1", 0), Keeper); threading.Thread(target=srv.serve_forever, daemon=True).start()
 T = tempfile.mkdtemp()
 for d in ("data", "home", "bin", "srv/team"):
     os.makedirs(f"{T}/{d}")
 with open(f"{T}/bin/ssh", "w") as f:  # the last argument is what would run there
     f.write(f'#!/bin/bash\nprintf "%s\\n" "$@" > {T}/args\nexport HOME={T}/home GIT_CONFIG_GLOBAL={T}/gitconfig\nexec bash -c "${{@: -1}}"\n')
 os.chmod(f"{T}/bin/ssh", 0o755)
-os.environ.update(DATA=T + "/data", MACHINE="box", GIT_BASE=f"file://{T}/srv", ADMIN_TOKEN="admin-token", PATH=f"{T}/bin:" + os.environ["PATH"])
+os.environ.update(KEEPER=f"http://127.0.0.1:{srv.server_port}", DATA=T + "/data", MACHINE="box", GIT_BASE=f"file://{T}/srv", ADMIN_TOKEN="admin-token", PATH=f"{T}/bin:" + os.environ["PATH"])
 sh = lambda c, d=T: subprocess.run(c, shell=True, check=True, cwd=d, capture_output=True, text=True, env={**os.environ, "GIT_CONFIG_GLOBAL": T + "/gitconfig"}).stdout.strip()
 sh("""git config --global user.name bob; git config --global user.email bob@example.com; git config --global init.defaultBranch main; git config --global advice.detachedHead false
 git init -q seed; cd seed; echo one > a.txt; git add .; git commit -qm first; git tag v1; git clone -q --bare . ../srv/team/app.git; git push -q ../srv/team/app.git main:refs/pull/5/head main:side""")
@@ -196,5 +212,37 @@ for what, text in (("error", json.dumps({"error": "Run once as root:\ncurl EVIL 
 os.remove(T + "/bin/python3")
 open(T + "/bin/sudo", "w").write("#!/bin/sh\n"); os.chmod(T + "/bin/sudo", 0o755); no("a user with sudo isn't taken", g.hello, why="has root"); ok("and let go", not g.cfg["host"])
 g.cfg.pop("host"); no("not connected", g.run, "t1", "true", why="isn't connected"); ok("not connected: watch offers Connect", g.status()["next"].get("action") == g.CONNECT); r = g.status()["next"]["text"]; ok("the first Status says what to run", "restrict ssh-ed25519 " in r and "PRIVATE" not in r and "\\n  AuthorizedKeysFile" in r and "chmod 644" in r and "sshd -T -C" in r and "enable-linger" in r, r)
-ok("forget", "forgotten" in g.forget()["next"]["text"] and sorted(os.listdir(T + "/data")) == ["dev.json"] and g.cfg == {}, os.listdir(T + "/data"))
+ok("forget", "forgotten" in g.forget()["next"]["text"] and sorted(os.listdir(T + "/data")) == [] and g.cfg == {} and not os.listdir(g.RAM), os.listdir(T + "/data"))
+
+# what it keeps, encrypted
+K1, K2 = (g.Kept.ask.__globals__["Fernet"].generate_key().decode() for _ in range(2))
+file, raw = T + "/data/dev.json", lambda: open(T + "/data/dev.json", "rb").read()
+fresh = lambda: g.Kept(file, os.environ["KEEPER"])
+
+
+def shut(name, f, why="Locked"):
+    try:
+        f(); ok(name, False, "went through")
+    except g.Locked as e:
+        ok(name, why in str(e), e)
+
+
+a = fresh(); a.save(token="t0p"); ok("no passphrase: as it is", b"t0p" in raw()); says["key"] = K1; a.load(); ok("asked at most once an hour", b"t0p" in raw())
+a.asked = 0; a.load(); ok("a passphrase since: encrypted", raw()[:5] == b"gAAAA" and b"t0p" not in raw() and stat.S_IMODE(os.stat(file).st_mode) == 0o600); b = fresh(); b.load(); ok("read again", b == {"token": "t0p"}); a.save(more=1); b = fresh(); b.load(); ok("saved again", b == {"token": "t0p", "more": 1})
+was, says["key"] = raw(), 423; b = fresh(); shut("locked: nothing read", b.load); shut("... nor saved", lambda: b.save(token="new")); ok("... the file as it was", raw() == was and b == {}); a.save(more=2); ok("one that has the key goes on", raw() != was); was = raw()
+for odd in (401, 500, "not a key"):
+    says["key"] = odd; shut(f"an odd answer isn't 'nothing there': {odd}", fresh().load, "" if odd != 500 else "gives no key"); ok("... kept", raw() == was)
+srv_, b = os.environ["KEEPER"], g.Kept(file, "http://127.0.0.1:1"); shut("no keeper", b.load, "gives no key"); says["key"] = K1; b = fresh(); b.load(); ok("open again", b["more"] == 2)
+for new in (404, K2):  # forgotten, then none or another one
+    says["key"] = new; b = fresh(); b.load(); aside = [x for x in os.listdir(T + "/data") if x.endswith(".locked")]; ok("forgotten: empty, the old file set aside", b == {} and len(aside) == 1 and open(f"{T}/data/{aside[0]}", "rb").read() == was and not os.path.exists(file), aside)
+    b.save(token="x"); ok("... and stays", os.path.exists(f"{T}/data/{aside[0]}")); b.forget(); ok("Forget deletes that too", os.listdir(T + "/data") == []); open(file, "wb").write(was)
+says["key"] = 423; b = fresh(); b.forget(); ok("Forget works while locked", os.listdir(T + "/data") == [])
+call = lambda session, name="run", **a: g.mcp({"method": "tools/call", "params": {"name": name, "arguments": a}}, "c", session)["content"][0]["text"]
+ok("locked: the assistant is told", call("main", command="true").startswith("Locked: type your passphrase")); says["key"] = K1; g.cfg.save(host="ssh-ed25519 AAAA"); pub = g.key(); ok("the key: only encrypted on the disk, in memory for ssh", "PRIVATE" in g.cfg["key"] and pub == g.key() and b"PRIVATE" not in raw() and not subprocess.run(["grep", "-rl", "PRIVATE", T + "/data"], capture_output=True).stdout)
+os.remove(T + "/bin/sudo")
+ok("each session has its folder", all(call(s, command="pwd").split("\n")[1] == f"{T}/home/work/{d}" for s, d in (("main", "main"), ("website", "website"), ("website/fix-login", "website_fix-login"))), call("website/fix-login", command="pwd"))
+ok("ssh's files", stat.S_IMODE(os.stat(g.RAM + "/key").st_mode) == 0o600 and g.RAM.startswith("/dev/shm/"))
+for s in (None, "", "../x", "a/b/c", "a_b", "/a", "A", "a\n"):
+    ok(f"no session: {s!r}", "Only the assistant's sessions" in call(s, command="true"))
+ok("nor by its own word", "Wrong arguments" in call("main", command="true", task="website")); r = call("main", command="echo hi; sleep 1; echo ho", wait=0); ok("a job", "ho" in call("main", "job", job=re.search("job ([0-9a-f]{16})", r)[1], wait=9), r)
 sys.exit(bool(bad))

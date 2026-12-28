@@ -24,6 +24,8 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from kept import Kept, Locked
+
 USER = os.environ.get("MACHINE_USER", "tachles-dev")
 MACHINE = os.environ.get("MACHINE")  # end-to-end runs only; else the machine this runs on
 GIT = os.environ.get("GIT_BASE", "https://github.com")
@@ -50,19 +52,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 web = urllib.request.build_opener(NoRedirect)
 lock, asking, now_ = threading.RLock(), threading.Lock(), threading.local()  # now_.at, now_.call: when this tool call came, and its key for files
-try:
-    with open(FILE) as f:
-        cfg = json.load(f)
-except FileNotFoundError:
-    cfg = {}
-
-
-def save(**new):
-    with lock:
-        cfg.update(new)
-        with open(os.open(FILE + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump(cfg, f)
-        os.replace(FILE + ".new", FILE)
+cfg = Kept(FILE, KEEPER)  # the machine's key and ours, Git's tokens. Not in it, so not encrypted: the copies of repositories
+save = cfg.save
+RAM = tempfile.mkdtemp(dir="/dev/shm")  # ssh wants its key as a file: this one is only in memory
 
 
 def cut(text, start=0):
@@ -185,10 +177,11 @@ def ssh(ask, send=None, save=None, timeout=60):
         raise Refused("The machine isn't connected: the owner taps Connect in /extensions, Development")
     at = machine()
     with lock:  # written whole, then renamed: another call may be reading it
-        with open(DATA + "/known_hosts.new", "w") as f:
-            f.write(f"machine {cfg['host']}\n")
-        os.replace(DATA + "/known_hosts.new", DATA + "/known_hosts")
-    cmd = ["ssh", "-F", "none", "-T", "-i", DATA + "/key", *(x for o in ("IdentitiesOnly=yes", "BatchMode=yes", "StrictHostKeyChecking=yes", f"UserKnownHostsFile={DATA}/known_hosts", "GlobalKnownHostsFile=/dev/null", "HostKeyAlias=machine",
+        for name, text in (("known_hosts", f"machine {cfg['host']}\n"), ("key", cfg.get("key", ""))):
+            with open(os.open(f"{RAM}/{name}.new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                f.write(text)
+            os.replace(f"{RAM}/{name}.new", f"{RAM}/{name}")
+    cmd = ["ssh", "-F", "none", "-T", "-i", RAM + "/key", *(x for o in ("IdentitiesOnly=yes", "BatchMode=yes", "StrictHostKeyChecking=yes", f"UserKnownHostsFile={RAM}/known_hosts", "GlobalKnownHostsFile=/dev/null", "HostKeyAlias=machine",
            "ConnectTimeout=10", "ServerAliveInterval=15", "ForwardAgent=no", "ClearAllForwardings=yes", "UpdateHostKeys=no", "LogLevel=ERROR") for x in ("-o", o)), "--", f"{USER}@{at}", "python3 -c " + shlex.quote(THERE)]
     with tempfile.TemporaryFile(dir=DATA) as err:
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env={"PATH": os.environ["PATH"], "HOME": "/tmp"})
@@ -232,7 +225,7 @@ def ssh(ask, send=None, save=None, timeout=60):
         return r
 
 
-def name_of(x, what="task", pat=r"[a-z0-9][a-z0-9-]{0,63}"):
+def name_of(x, what="task", pat=r"[a-z0-9][a-z0-9_-]{0,128}"):
     if not isinstance(x, str) or not re.fullmatch(pat, x, re.A):
         raise Refused(f"{what}: small letters, digits and -, like fix-login")
     return x
@@ -571,10 +564,9 @@ def git_push(task, repo, branch, folder=None, file=None):
 
 
 S, N = {"type": "string"}, {"type": "integer"}
-TASK = {**S, "description": "Your task's short name, like fix-login: its folder there"}
-PATH = {**S, "description": "From the task's folder"}
+PATH = {**S, "description": "From your folder"}
 REPO = {**S, "description": "owner/repo"}
-FOLDER = {**S, "description": "The clone's folder in the task's (default: the repo's name)"}
+FOLDER = {**S, "description": "The clone's folder in yours (default: the repo's name)"}
 
 
 def tool(name, description, f, required, /, **props):
@@ -582,18 +574,18 @@ def tool(name, description, f, required, /, **props):
 
 
 TOOLS = {n: (f, spec) for n, f, spec in [
-    tool("run", "Run a shell command or script in your task's folder on the owner's development machine, as a user without root: builds, tests, demos in its own Docker, a headless browser (Playwright). It runs on when it takes longer than wait: you get a job number.", run, ["task", "command"],
-         task=TASK, command=S, wait={**N, "description": "Seconds to wait for its end (default 100, at most 200)"}),
-    tool("job", "A job's output so far and whether it ended; or stop it.", job, ["job"], job=S, start={**N, "description": "From this byte (default: the end of it)"}, stop={"type": "boolean"}, wait={**N, "description": "Wait up to so many seconds for its end"}),
-    tool("file_read", "Read a text file there.", file_read, ["task", "path"], task=TASK, path=PATH, start={**N, "description": "Go on from this character of a cut answer"}),
-    tool("file_write", "Write a text file there: all of it (text), or change one place (old -> new; old must be there exactly once).", file_write, ["task", "path"], task=TASK, path=PATH, text=S, old=S, new=S),
-    tool("file_take", "Put one of your files (its number) there.", file_take, ["task", "file"], task=TASK, file=N, path=PATH),
-    tool("file_give", "Get a file from there (a screenshot, a report): it becomes one of yours, with a number.", file_give, ["task", "path"], task=TASK, path=PATH),
-    tool("git_get", "Clone a repository into your task's folder, or fetch its news into origin/* (never touches your branches or files). Use this, not git clone or git fetch: the machine has no sign-in.", git_get, ["task", "repo"], task=TASK, repo=REPO, folder=FOLDER, pr={**N, "description": "Also this pull request, as origin/pull/<number>"}),
-    tool("git_push", "Push a branch you committed there, under the same name. Never the default branch, no force. The owner is shown the commits and the change and taps; don't ask them yourself first.", git_push, ["task", "repo", "branch"], task=TASK, repo=REPO, branch=S, folder=FOLDER, file={**N, "description": "Only when an earlier answer said so"})]}
+    tool("run", "Run a shell command or script in your folder (each session of yours has its own) on the owner's development machine, as a user without root: builds, tests, demos in its own Docker, a headless browser (Playwright). It runs on when it takes longer than wait: you get a job number.", run, ["command"],
+         command=S, wait={**N, "description": "Seconds to wait for its end (default 100, at most 200)"}),
+    tool("job", "A job's output so far and whether it ended; or stop it.", lambda _, **a: job(**a), ["job"], job=S, start={**N, "description": "From this byte (default: the end of it)"}, stop={"type": "boolean"}, wait={**N, "description": "Wait up to so many seconds for its end"}),
+    tool("file_read", "Read a text file there.", file_read, ["path"], path=PATH, start={**N, "description": "Go on from this character of a cut answer"}),
+    tool("file_write", "Write a text file there: all of it (text), or change one place (old -> new; old must be there exactly once).", file_write, ["path"], path=PATH, text=S, old=S, new=S),
+    tool("file_take", "Put one of your files (its number) there.", file_take, ["file"], file=N, path=PATH),
+    tool("file_give", "Get a file from there (a screenshot, a report): it becomes one of yours, with a number.", file_give, ["path"], path=PATH),
+    tool("git_get", "Clone a repository into your folder, or fetch its news into origin/* (never touches your branches or files). Use this, not git clone or git fetch: the machine has no sign-in.", git_get, ["repo"], repo=REPO, folder=FOLDER, pr={**N, "description": "Also this pull request, as origin/pull/<number>"}),
+    tool("git_push", "Push a branch you committed there, under the same name. Never the default branch, no force. The owner is shown the commits and the change and taps; don't ask them yourself first.", git_push, ["repo", "branch"], repo=REPO, branch=S, folder=FOLDER, file={**N, "description": "Only when an earlier answer said so"})]}
 
 
-def mcp(msg, call=None):
+def mcp(msg, call=None, session=None):
     method, params = msg.get("method"), msg.get("params") or {}
     if method == "initialize":
         return {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}}, "serverInfo": {"name": "dev", "version": "1"}}
@@ -607,8 +599,11 @@ def mcp(msg, call=None):
     try:
         if params.get("name") not in TOOLS:
             raise Refused("Unknown tool")
-        return {"content": [{"type": "text", "text": TOOLS[params["name"]][0](**args)}]}
-    except Refused as e:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*(/[a-z0-9][a-z0-9-]*)?", session or ""):
+            raise Refused("Only the assistant's sessions have a folder there")
+        cfg.load()
+        return {"content": [{"type": "text", "text": TOOLS[params["name"]][0](session.replace("/", "_"), **args)}]}
+    except (Refused, Locked) as e:
         text = str(e)
     except (TypeError, ValueError, LookupError, AttributeError, ArithmeticError, OSError, subprocess.SubprocessError) as e:
         print(f"{params.get('name')}: {type(e).__name__}")
@@ -633,10 +628,12 @@ FEATURES = [
 def key():
     """This service's own key, made here: the private half never leaves -> the public half"""
     with lock:
-        if not os.path.exists(DATA + "/key.pub"):
-            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "tachles-dev", "-f", DATA + "/key"], stdin=subprocess.DEVNULL, check=True)
-        with open(DATA + "/key.pub") as f:
-            return f.read().strip()
+        if not cfg.get("pub"):
+            with tempfile.TemporaryDirectory(dir=RAM) as d:
+                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "tachles-dev", "-f", d + "/key"], stdin=subprocess.DEVNULL, check=True)
+                with open(d + "/key") as f, open(d + "/key.pub") as p:
+                    save(key=f.read(), pub=p.read().strip())
+        return cfg["pub"]
 
 
 def setup():
@@ -698,7 +695,7 @@ def owners(does, *args):
     except Theirs as e:
         text = next((v for k, v in (("Permission denied", "The machine doesn't let this service in: do what Status shows, then tap Connect."), ("verification failed", "THE MACHINE'S KEY IS ANOTHER ONE NOW: tap Connect."),
             ("Git: ", "The Git host didn't take that token for that repository.")) if k in str(e)), "The machine doesn't answer as it should.")
-    except Refused as e:
+    except (Refused, Locked) as e:
         text = str(e)
     except (TypeError, ValueError, LookupError, AttributeError, ArithmeticError, OSError, subprocess.SubprocessError) as e:
         print(f"an owner's action: {type(e).__name__}")
@@ -739,11 +736,9 @@ def git_sign_in(repo, token):
 
 def forget():
     with lock:
-        cfg.clear()
-        save()
-        for x in ("key", "key.pub", "known_hosts"):
-            if os.path.exists(f"{DATA}/{x}"):
-                os.remove(f"{DATA}/{x}")
+        cfg.forget()
+        for x in os.listdir(RAM):
+            os.remove(f"{RAM}/{x}")
         shutil.rmtree(DATA + "/git", ignore_errors=True)
     return {"next": {"text": f"All forgotten here. The user {USER} and its files are still on the machine, and the tokens still exist at the Git host: delete them there. Status shows a new key to set up."}}
 
@@ -772,7 +767,7 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(401)
             if "id" not in body:
                 return self.reply(202)
-            r = mcp(body, self.headers.get("X-Call"))
+            r = mcp(body, self.headers.get("X-Call"), self.headers.get("X-Session"))
             return self.reply(200, {"jsonrpc": "2.0", "id": body["id"], **({"error": {"code": -32601, "message": "no such method"}} if r is None else {"result": r})})
         if not self.may("ADMIN_TOKEN"):
             return self.reply(401)
@@ -780,7 +775,11 @@ class H(BaseHTTPRequestHandler):
                 ("/git", True): lambda: git_sign_in(body.get("repo"), body.get("token")), ("/forget", True): forget}.get((path, body is not None))
         if not does:
             return self.reply(404)
-        self.reply(200, owners(does))
+        def go():
+            if path not in ("/features", "/forget"):
+                cfg.load()
+            return does()
+        self.reply(200, owners(go))
 
     def do_GET(self):
         self.answer(None)

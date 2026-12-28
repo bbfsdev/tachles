@@ -1,5 +1,5 @@
 # Code and demos: over SSH, as one user without root on the machine this runs on. The key is made here and stays on this
-# service's volume, as do Git's tokens; each push waits for the owner's tap. What the owner runs once on the machine: Status shows it.
+# service's volume, encrypted, as do Git's tokens; each push waits for the owner's tap. What the owner runs once on the machine: Status shows it.
 name: ${PROJECT:-tachles-v2}-dev
 services:
   dev:
