@@ -61,6 +61,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True, "result": {"file_id": a["file_id"], "file_path": f"documents/{a['file_id']}"}})
         if method not in METHODS:
             return self.reply(404, {"ok": False, "description": "Not Found"})
+        if isinstance(a.get("reply_parameters", {}), str) and not a["reply_parameters"].startswith('{"'):  # in a form it must be JSON
+            return self.reply(400, {"ok": False, "description": "Bad Request: can't parse reply parameters JSON object"})
         if a.get("message_thread_id") in gone:
             return self.reply(400, {"ok": False, "description": "Bad Request: " + ("TOPIC_ID_INVALID" if method.endswith("ForumTopic") else "message thread not found")})
         if method == "deleteForumTopic":

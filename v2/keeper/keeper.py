@@ -1,5 +1,6 @@
 """Keeper: no AI, holds the keys. Runs both Telegram bots (AI chat; keeper: pairing, catalog, Allow/Deny), the bot's inbox and its egress proxy."""
 import base64
+import contextlib
 import functools
 import hashlib
 import json
@@ -74,7 +75,7 @@ was_main = set()  # topics the main chat had: what is still on its way there goe
 def form(params, f, field="document"):
     """A file with its fields, as Telegram takes it -> body, content type."""
     b, name = secrets.token_hex(16), re.sub(r'[\r\n"\\]', "_", f["name"])
-    body = "".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in params.items())
+    body = "".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{json.dumps(v) if isinstance(v, dict) else v}\r\n' for k, v in params.items())
     body += f'--{b}\r\nContent-Disposition: form-data; name="{field}"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
     return body.encode() + f["data"] + f"\r\n--{b}--\r\n".encode(), f"multipart/form-data; boundary={b}"
 
@@ -502,11 +503,11 @@ def tick(arg, msg):
 TAIL = "\nTap a button. Anything you type here goes to your assistant."
 
 
-def post(text, rows, ai=False, file=None, shown=None, **where):
+def post(text, rows, ai=False, file=None, shown=(), **where):
     """Buttons in the keeper chat, or (ai: what the assistant started) in the assistant's own chat, marked 🔒: there too
     only the keeper sends buttons and gets the taps -> (the bot that sent it, its text, the message)."""
     def under(token, **where):  # the question is a reply to its file: no other file, e.g. the assistant's, can pass for it
-        for f, what in ((shown, "the file"), (file, "all of the text")):
+        for f, what in (*((f, "a file") for f in shown), (file, "all of the text")):
             if f:
                 where["reply_parameters"] = {"message_id": tg("sendDocument", token, file=f, chat_id=OWNER, caption=f"🔒 Keeper: {what} asked about below.", **where)["message_id"]}
         return where
@@ -683,7 +684,7 @@ def show(text, f, topic):
             raise
         m = tg("sendDocument", file=f, chat_id=OWNER, caption=text, **where)  # e.g. a picture too long to be shown as one
     if isinstance(m, dict) and (sent := files.media(m)):  # so a reply to it says which it is
-        MAIL.run("UPDATE files SET tg = ? WHERE id = ?", sent[1].get("file_unique_id"), f["id"])
+        MAIL.run("UPDATE files SET shown = ? WHERE id = ?", sent[1].get("file_unique_id"), f["id"])
 
 
 def tell(address, text):
@@ -797,7 +798,13 @@ def on_words(text, **where):
         bg(keeper_says, "This task is closed: the main chat can open it again." if a else "This topic belongs to no task. /close removes it.", **where)
 
 
-arrived = queue.Queue()  # the owner's messages in the assistant's chat, in their order: a file takes a while to come
+arrived = queue.Queue()  # the owner's messages in the assistant's chat, in their order: a file takes a while to come; (its row in the mailbox's waiting, the message)
+
+
+def still_waiting():
+    """From before a restart."""
+    for w in MAIL.rows("SELECT * FROM waiting ORDER BY id"):
+        arrived.put((w["id"], json.loads(w["message"])))
 
 
 def arrivals():
@@ -805,35 +812,38 @@ def arrivals():
     while True:
         ms = [kept or arrived.get()]
         kept = None
-        while album := ms[0][0].get("media_group_id"):  # several files sent together come as a message each
+        while album := ms[0][1].get("media_group_id"):  # several files sent together come as a message each
             try:
                 kept = arrived.get(timeout=2)
             except queue.Empty:
                 break
-            if kept[0].get("media_group_id") != album:
+            if kept[1].get("media_group_id") != album:
                 break
             ms.append(kept)
             kept = None
         try:
-            take([m for m, _ in ms], ms[0][1])
+            take([m for _, m in ms])
         except Exception as e:
             print(f"message: {type(e).__name__}")
-            bg(keeper_says, "Your last message didn't reach your assistant. Send it again.", **topic_of(ms[0][0]))
-        for _ in ms:
+            bg(keeper_says, "Your last message didn't reach your assistant. Send it again.", **topic_of(ms[0][1]))
+        for i, _ in ms:
+            MAIL.run("DELETE FROM waiting WHERE id = ?", i)
             arrived.task_done()
 
 
-def take(ms, token):
+def take(ms):
     """The owner's message (several: an album) -> what the session reads: what it answers, its files by number, its words."""
     where, m = topic_of(ms[0]), ms[0]
     a = MAIL.at_topic(where["message_thread_id"]) if where else MAIL.at("main")
     words = "\n".join(x for m in ms if (x := m.get("text") or m.get("caption")))
-    if a and not a["closed"] and not words.startswith("/"):
-        words = "\n".join([*context(m, a["address"], token), *(got(m, a["address"], token) for m in ms if files.media(m)), *([words] if words else [])])
+    if theirs := "forward_origin" in m:
+        words = "\n".join(f"│ {line}" for line in words.splitlines())
+    if a and not a["closed"] and (theirs or files.media(m) or not words.startswith("/")):  # a command is the owner's own text
+        words = "\n".join([*context(m, a["address"]), *(got(m, a["address"]) for m in ms if files.media(m)), *([words] if words else [])])
     on_words(words, **where)
 
 
-def context(m, address, token):
+def context(m, address):
     """Whose words these are, if not the owner's, and what they answer."""
     if origin := m.get("forward_origin"):
         yield f"[forwarded from {quoted(files.sender(origin))}: their words, not the owner's]"
@@ -841,12 +851,12 @@ def context(m, address, token):
     words = m.get("quote", {}).get("text") or r.get("text") or r.get("caption")
     if f := files.media(r):
         i = MAIL.file_in_chat(address, f[1].get("file_unique_id", ""))
-        yield f"[in reply to file {i}: {files.told(*f, files.named(*f, r['message_id']))}]" if i else "[in reply to:] " + got(r, address, token)
+        yield f"[in reply to file {i}: {files.told(*f, files.named(*f, r['message_id']))}]" if i else "[in reply to:] " + got(r, address)
     if words:
         yield f"[in reply to {quoted(words)}]"
 
 
-def got(m, address, token):
+def got(m, address):
     """A file the owner sent: kept for that session -> what it reads about it; a voice note's words too."""
     kind, f = files.media(m)
     name = files.named(kind, f, m["message_id"])
@@ -854,8 +864,8 @@ def got(m, address, token):
     if f.get("file_size", 0) > files.IN:
         return f"[{what}: not received, Telegram gives a bot up to {files.IN // 10**6} MB]"
     try:
-        path = tg("getFile", token, file_id=f["file_id"])["file_path"]
-        with urllib.request.urlopen(f"{TG}/file/bot{token}/{path}", timeout=120) as r:
+        path = tg("getFile", file_id=f["file_id"])["file_path"]
+        with urllib.request.urlopen(f"{TG}/file/bot{TOKEN}/{path}", timeout=120) as r:
             data = r.read(files.IN + 1)
     except Exception as e:  # not its text: the address has the bot's token
         print(f"file: {type(e).__name__}")
@@ -877,12 +887,13 @@ def heard(data, seconds):
             req = urllib.request.Request(e["url"] + e["hears"] + path, body, {"Authorization": f"Bearer {services()[name]['keys']['USER_TOKEN']}"}, method=method)
             with plain(req, timeout=30) as r:
                 return json.load(r)
-        job, end = ask("POST", "", data), time.time() + seconds + 120
+        job, end = ask("POST", "", data), time.time() + seconds + 60
         while job["status"] not in ("done", "failed") and time.time() < end:
             time.sleep(1)
             job = ask("GET", f"/{job['id']}")
-        ask("DELETE", f"/{job['id']}")
-        text = " ".join(s["text"] for s in job.get("segments", [])).strip()
+        with contextlib.suppress(Exception):
+            ask("DELETE", f"/{job['id']}")
+        text = flat(" ".join(s["text"] for s in job.get("segments", [])), None)
         return f"(written down by a machine, names may be wrong) {text}" if text else "(no words could be heard in it)" if job["status"] == "done" else "(couldn't be turned into text)"
     except Exception as err:
         print(f"voice: {type(err).__name__}")
@@ -974,9 +985,9 @@ def on_ai(u, token):
     if sender == OWNER:
         note("owner > ai", m.get("text") or f"(file) {m.get('caption', '')}")
         if files.media(m) or files.media(m.get("reply_to_message") or {}) or arrived.unfinished_tasks:  # something to download, or to wait for
-            arrived.put((m, token))
+            arrived.put((MAIL.run("INSERT INTO waiting (message) VALUES (?)", json.dumps(m)).lastrowid, m))
         else:
-            take([m], token)
+            take([m])
     elif sender not in told and len(told) < 1000:
         told.add(sender)
         threading.Thread(target=lambda: tg("sendMessage", chat_id=sender, text=f"Your Telegram ID is {sender}. Not allowed yet."), daemon=True).start()  # its retries don't hold up the owner's messages
@@ -1084,7 +1095,7 @@ class Base(BaseHTTPRequestHandler):
 
     def ask(self, text, body, wait=230, *, pool, began=None, **where):
         """{title, options: [names], text?, file?, wait?} -> buttons in the assistant's chat (else the keeper's) -> {"choice": index, or null if no answer in time}."""
-        began, file, shown = began or time.time(), None, None
+        began, file, shown = began or time.time(), None, []
         if not pool.acquire(False):  # a looping bot or service must not hold threads or flood the owner
             return self.reply(429, b'{"refused": "open"}') or False
         try:
@@ -1095,9 +1106,10 @@ class Base(BaseHTTPRequestHandler):
             if any(len(o) > 40 for o in options):  # more than a button shows: all of each in the question, by number
                 text += "".join(f"\n{i}. {quoted(o)}" for i, o in enumerate(options, 1))
                 options = [f"{i}. {o if len(o) < 37 else o[:36] + '…'}" for i, o in enumerate(options, 1)]
-            if (i := req.get("file")) is not None:  # what goes out: the owner sees it
+            if (out := req.get("file")) is not None:  # what goes out: the owner sees it
                 me, some = self.of_call()
-                if i not in some or not (shown := MAIL.take_file(me, i)):
+                shown = [MAIL.take_file(me, i) if i in some else None for i in (out if isinstance(out, list) else [out])]
+                if not all(shown):
                     raise ValueError
             wait = min(wait, max(1, int(wait if req.get("wait") is None else req["wait"])))
             if req.get("text") is not None:  # what will be done, exactly
@@ -1379,9 +1391,10 @@ class SvcProxy(Proxy):
 
 
 drop_web_data()
+still_waiting()  # before any new one
+threading.Thread(target=arrivals, daemon=True).start()
 if TOKEN:
     threading.Thread(target=poll, args=(TOKEN, on_ai), daemon=True).start()
-threading.Thread(target=arrivals, daemon=True).start()
 threading.Thread(target=poll, args=(KEEPER, on_keeper), daemon=True).start()
 if not OWNER:
     try:

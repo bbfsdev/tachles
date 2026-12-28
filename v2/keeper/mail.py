@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sende
 CREATE TABLE IF NOT EXISTS statuses (id INTEGER PRIMARY KEY AUTOINCREMENT, message INTEGER, status TEXT, who TEXT, time REAL);
 CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, name TEXT, data BLOB, time REAL, fetched REAL);
 CREATE TABLE IF NOT EXISTS updates (id INTEGER PRIMARY KEY AUTOINCREMENT, address TEXT, time REAL, who TEXT, text TEXT);
+CREATE TABLE IF NOT EXISTS waiting (id INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT);  -- the owner's, from Telegram, while its file or one before it is fetched
 CREATE TABLE IF NOT EXISTS times (name TEXT PRIMARY KEY, time REAL);
 CREATE INDEX IF NOT EXISTS by_message ON statuses (message);
 CREATE INDEX IF NOT EXISTS by_pair ON messages (pair);
@@ -64,10 +65,12 @@ class Mailbox:
             self.run("UPDATE addresses SET done_when = nullif(trim(done_when), '')")  # it is compared word for word
             if "size" not in {c["name"] for c in self.rows("SELECT name FROM pragma_table_info('files')")}:
                 self.run("ALTER TABLE files ADD COLUMN size INTEGER")
-                self.run("ALTER TABLE files ADD COLUMN tg TEXT")  # Telegram's own name of it, if it was in a chat
-                for f in self.rows("SELECT * FROM files"):  # they were in here
-                    self.store(f["id"], f["data"])
+                self.run("ALTER TABLE files ADD COLUMN tg TEXT")  # Telegram's own name of it, if the owner sent it
+                self.run("ALTER TABLE files ADD COLUMN shown TEXT")  # ... of its copy, if it was shown to them
+                for f in self.rows("SELECT id FROM files"):  # they were in here
+                    self.store(f["id"], self.row("SELECT data FROM files WHERE id = ?", f["id"])["data"])
                 self.run("UPDATE files SET size = length(data), data = NULL")
+            self.forget([f for f in self.rows("SELECT id FROM files") if not os.path.exists(f"{self.files}/{f['id']}")])  # not in a backup
             if "pri" not in have:
                 self.run("UPDATE addresses SET pri = 'P2', status = 'new', since = date(opened, 'unixepoch') WHERE type = 'task'")
         self.tell = lambda address, text: None  # the keeper's word in that topic
@@ -277,7 +280,7 @@ class Mailbox:
 
     def file_in_chat(self, who, tg):
         """The number of a file that was in this session's chat, by Telegram's name of it."""
-        return next((f["id"] for f in self.rows("SELECT id FROM files WHERE tg = ? AND owner = ? ORDER BY id DESC", tg, who) if os.path.exists(f"{self.files}/{f['id']}")), None)
+        return (self.row("SELECT id FROM files WHERE ? IN (tg, shown) AND owner = ? ORDER BY id DESC", tg, who) or {"id": None})["id"]
 
     def take_file(self, who, i):
         """Only its owner or the receiver of a message that carries it (not one still held) gets a file."""

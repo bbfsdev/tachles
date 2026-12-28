@@ -74,7 +74,7 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
 - **Files:** a tool that takes files has an input `file` (a number) or `files` (a list); one that makes a file answers with its number. While the
   call runs, with its own `ADMIN_TOKEN` and the call's `X-Call` header passed on: `GET http://tachles_keeper:8082/file/<number>` gives one the call
   names (its name is in the Content-Type), `POST .../file?name=<name>` keeps one for the session that called → its number (50 MB at most). Nothing else, and nothing after the call.
-  Before a file leaves the owner's hands: `/ask` with `"file": <number>` and the `X-Call` header shows it with the question.
+  Before a file leaves the owner's hands: `/ask` with `"file": <number>` (or a list) and the `X-Call` header shows them with the question.
 - **Offering an action: `POST http://tachles_keeper:8082/offer`** with its own `ADMIN_TOKEN`, `{"title", "action": {"name",
   "title", "args"}}` (one of its listed actions, as in an answer's buttons) → 200 without waiting for the owner (the keeper reads the action list meanwhile, so the service must be able to answer).
   The offer shows in the assistant's chat; a tap runs the action in the keeper chat, so what it asks (a file, a
