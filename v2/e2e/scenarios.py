@@ -886,30 +886,40 @@ DEV_TOKEN = "github_pat_E2E_SECRET_COOKIE_VALUE_0000"  # the fake Git host's
 dev = lambda tool, **a: mcp_text("dev", tool, a)  # as the main chat
 
 
+def dev_connect(answer, user="bob", at=None):
+    tap(menu("Development"), "^Connect$")
+    said("^Connect: The machine's address")
+    send(at or docker("port", f"{P}-dev-fakemachine-1", "22").split()[0])
+    said("^Connect: The user there")
+    send(user)
+    return said(answer)
+
+
 def dev_connected():
     send("/extensions")
     tap(said("Tap to turn on"), "^Development$")
-    key = re.search(r"ssh-ed25519 [\w+/=]+", said("The machine isn't connected. Once, as root on it", timeout=300)["params"]["text"])[0]
+    key = re.search(r"restrict ssh-ed25519 [\w+/=]+", said("No machine is connected", timeout=300)["params"]["text"])[0]
     assert "isn't connected" in dev("run", command="id")
     machine = f"{P}-dev-fakemachine-1"
-    tap(menu("Development"), "^Connect$")
-    said("The machine's key is SHA256:")
+    dev_connect("Nothing answers with SSH", at=os.environ["BRIDGE"] + ":9")
+    dev_connect("The machine's key is SHA256:")
     tap(said("Is it the same key"), "^No$")
     said("Not connected")
-    for allowed in (False, True):  # before and after the owner's commands there
+    for allowed in (False, True):  # before and after its key is there
         if allowed:
-            docker("exec", machine, "sh", "-c", f"echo 'restrict {key}' > /etc/ssh/tachles-dev.keys")
-        tap(menu("Development"), "^Connect$")
-        q = said("The machine's key is SHA256:")
+            docker("exec", "-u", "bob", machine, "sh", "-c", f"mkdir -m 700 ~/.ssh && echo '{key}' > ~/.ssh/authorized_keys")
+        q = dev_connect("The machine's key is SHA256:")
         real = docker("exec", machine, "ssh-keygen", "-lf", "/etc/ssh/ssh_host_ed25519_key.pub").split()[1]
         assert real in q["params"]["text"], real
         tap(said("Is it the same key"), "^Yes, the same$")
-        said("without root" if allowed else "doesn't let this service in")
+        said("without root(.|\\n)*runs on this machine too" if allowed else "doesn't let this service in")
+    dev_connect("Another machine or user is a copy", at=os.environ["BRIDGE"] + ":9")
+    assert "bob" in dev("run", command="id -un")  # the refused address didn't take the place of this one
 
 
 def dev_runs():
     r = dev("run", command="id -un; cd ~ && pwd; echo \"«it's»\" > a; cat a; exit 4")
-    assert "tachles-dev\n/home/tachles-dev\n«it's»" in r and "[exit code 4]" in r, r
+    assert "bob\n/home/bob\n«it's»" in r and "[exit code 4]" in r, r
     r = dev("run", command="for i in 1 2 3 4 5 6 7 8 9; do echo step $i; sleep 1; done", wait=1)
     j = re.search(r"job ([0-9a-f]{16})", r)[1]
     assert "step 1" in r and "step 9" not in r and "still running" in r, r
@@ -1823,14 +1833,14 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("Grafana alerts: start and end as events; the token ends: the owner is told; Disconnect deletes it", grafana_alerts),
     ],
     "dev": [
-        ("Development turned on: the owner's commands with its key; connected only with the machine's key confirmed and ours let in", dev_connected),
+        ("Development turned on, connected to the address the owner types, only with the machine's key confirmed and ours let in; not to another", dev_connected),
         ("Development, Git: clone, a pull request, a push that asks (No, then Push); the token never reaches the machine", dev_git),
         ("Development, the passphrase: what it keeps is encrypted, locked after a restart, nothing lost", dev_locked),
         ("Development, commands: output, a long job, stopping it, files; another machine in its place is refused", dev_runs),
         ("Development, Forget all: keys and tokens are gone", dev_forgets),
     ],
     "dev-files": [
-        ("Development turned on: the owner's commands with its key; connected only with the machine's key confirmed and ours let in", dev_connected),
+        ("Development turned on, connected to the address the owner types, only with the machine's key confirmed and ours let in; not to another", dev_connected),
         ("Claude turned on: the real bot built and started", claude_on),
         ("Development, files: the owner's to the machine, one from there back; a big push shown as a file", dev_files),
     ],

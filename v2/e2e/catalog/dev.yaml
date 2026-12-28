@@ -1,12 +1,12 @@
 # End-to-end runs only: a container with SSH in place of the owner's machine, and a fake Git host. The service itself is the real one.
 services:
   dev:
-    environment: { MACHINE: fakemachine, GIT_BASE: "http://fakegit:8000" }
+    environment: { GIT_BASE: "http://fakegit:8000" }
     networks: { default: {} }
   fakemachine:
     build: { context: /v2/e2e/fakemachine }
     init: true
-    networks: { machine: {} }
+    ports: ["${BRIDGE:?}::22"]   # on Docker's own bridge: the keeper gets there as to any machine, the network around here doesn't
   fakegit:
     build: { context: /v2/e2e/fakegit }
     init: true
