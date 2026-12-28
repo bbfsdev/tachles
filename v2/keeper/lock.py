@@ -8,6 +8,7 @@ import hmac
 import json
 import os
 import threading
+import unicodedata
 
 FILE = "/home/keeper/lock.json"
 RAM = "/ram/key"
@@ -34,21 +35,23 @@ def state():
     return "open" if main else "locked" if os.path.exists(FILE) else "off"
 
 
-def unlock(passphrase):
-    """The first time: sets it. -> is it the right one?"""
+def unlock(passphrase, new=False):
+    """new: sets it, if there is none. -> is it the right one?"""
     global main
     with busy:
-        new = not os.path.exists(FILE)
-        if new:
+        there = os.path.exists(FILE)
+        if not there and not new:  # forgotten meanwhile: a guess doesn't become the new one
+            return False
+        if not there:
             kept = {"salt": os.urandom(16).hex()}
         else:
             with open(FILE) as f:
                 kept = json.load(f)
-        key = hashlib.scrypt(passphrase.encode(), salt=bytes.fromhex(kept["salt"]), n=2**17, r=8, p=1, maxmem=2**28, dklen=32)  # 128 MB, about half a second: slow to guess
+        key = hashlib.scrypt(unicodedata.normalize("NFKC", passphrase).encode(), salt=bytes.fromhex(kept["salt"]), n=2**17, r=8, p=1, maxmem=2**28, dklen=32)  # 128 MB, about half a second: slow to guess; NFKC: an é is the same from every keyboard
         check = made(key, "check").hex()
         if not hmac.compare_digest(kept.setdefault("check", check), check):
             return False
-        if new:
+        if not there:
             with open(FILE + ".tmp", "w") as f:
                 json.dump(kept, f)
                 f.flush()

@@ -400,7 +400,7 @@ def run_action(name, f, args=None, asked=False, host=None):
             return locked(ticks, q, gw(name, p["x-options"]), more)
         if p.get("x-host"):
             q = f"{seen(q)}\nThe address you type is opened for {bot_catalog()[name]['title']}, and no other."
-        for w in [w for w in want if w != "passphrase"]:  # a slow action may ask only now: what is typed is still the passphrase
+        for w in [w for w in want if w != "passphrase"]:  # a slow action may ask only now: what is typed is still the new passphrase
             want.pop(w, None)
         want["action"] = {"name": name, "f": f, "args": args, "key": k, "hide": hide, "host": host}
         return say(q + {"file": " Send the file; it is deleted from this chat right away.", "secret": " It is deleted from this chat right away."}.get(hide, ""))
@@ -669,40 +669,41 @@ def timezone(text):
 
 
 def passphrase(text="", send=lambda text: bg(say, text)):
-    """/passphrase: sets the one that locks what the services keep, or says how it is; "forget" when it is lost. What it waits
-    for is set here, not in a thread: the next message may be right behind."""
+    """/passphrase: sets the one that locks what the services keep, or says how it is; "forget" when it is lost. That it waits
+    for a new one is set here, not in a thread: the next message may be right behind."""
     now = lock.state()
     if text.split()[1:] == ["forget"] and lock.forget():
         return send("Forgotten. Connect each service that was locked again, in /extensions. For a new one: /passphrase")
-    if now != "open":
-        want["passphrase"] = None if now == "locked" else ""
+    if now == "off":
+        want["passphrase"] = ""
     send("Unlocked. The passphrase is needed again only after the machine restarts." if now == "open" else
        "Locked since the restart. Type your passphrase here; it is deleted from the chat.\nLost it? /passphrase forget, then connect each service again." if now == "locked" else
        "Choose a passphrase, 12 characters or more. Each service that supports it encrypts its keys with it, on this machine and in the backups from then on. "
        "You type it again only after the machine restarts.\nSave it in your password manager first: if it is lost, every such service has to be connected again.")
 
 
-def until_sent(text):
-    """After a restart of the machine its network may come later than the keeper."""
-    while True:
+def ask_to_unlock():
+    """At start. After a restart of the machine its network may come later than the keeper."""
+    while lock.state() == "locked":
         try:
-            return say(text)
-        except Exception:
+            return passphrase(send=say)
+        except Exception as e:
+            print(f"lock: {e}")
             time.sleep(10)
 
 
-def typed_passphrase(text, first):
-    """The owner's answer. `first`: None = to unlock, "" = a new one, else that new one, typed before."""
+def typed_passphrase(text):
+    """The owner's answer: to unlock, or a new one, typed twice."""
+    first = want.get("passphrase")  # None: to unlock; "": none typed yet
     if first is None or first == text:
         def go():
-            if right := lock.unlock(text):
+            if right := lock.unlock(text, new=first is not None):
                 want.pop("passphrase", None)
-            say(("Unlocked." if first is None else "Set.") if right else "That isn't the passphrase. Type it again.")
-        want["passphrase"] = first  # until it is the right one: no other question gets what is typed meanwhile
+            say(("Unlocked." if first is None else "Passphrase set.") if right else "That isn't the passphrase. Type it again.")
         return bg(go)
     good = not first and len(text) >= 12 and text[0] != "/"
     want["passphrase"] = text if good else ""
-    bg(say, "Type it once more." if good else "The two differ. Choose it again." if first else "12 characters or more, not starting with /. Choose another.")
+    bg(say, "Type the new passphrase once more." if good else "The two differ. Choose it again." if first else "12 characters or more, not starting with /. Choose another.")
 
 
 def clock():
@@ -1124,8 +1125,8 @@ def on_keeper(u, _=None):
             if ok := q["message"]["message_id"] not in tapped:
                 tapped.add(q["message"]["message_id"])
                 want.pop("action", None)  # another tap ends a wait for an answer
-                if want.get("passphrase") is not None:  # and the choice of a passphrase, not the wait to unlock
-                    want.pop("passphrase")
+                if act != "no":  # and the choice of a passphrase
+                    want.pop("passphrase", None)
                 if f := {"on": turn_on, "off": turn_off, "menu": menu, "add": add}.get(act):
                     bg(f, name)  # an old button of a removed act does nothing
             show_choice(q, ok, KEEPER)
@@ -1153,9 +1154,9 @@ def on_keeper(u, _=None):
             passphrase(m["text"])
         elif m["text"] == "/sessions" or m["text"].startswith("/limit"):
             bg(sessions) if m["text"] == "/sessions" else bg(limit, m["text"])
-        elif "document" not in m and ("passphrase" in want or not want and lock.state() == "locked" and not m["text"].startswith("/")):
+        elif "document" not in m and ("passphrase" in want or lock.state() == "locked"):  # while locked no other question gets what is typed
             bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])
-            typed_passphrase(m["text"].strip(), want.get("passphrase"))
+            typed_passphrase(m["text"].strip())
         elif (asked := want.get("action", {}).get("hide")) != "file" and ("document" in m or not asked and re.match(r"\s*(\[\s*\{|# Netscape)|.*\t", m["text"])):
             bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])  # a file or pasted cookies, unasked: it may hold secrets
             bg(say, "Deleted: answer the question above first; files and cookies are read only when a question asks for them." if "action" in want
@@ -1460,7 +1461,7 @@ class Svc(Base):
     def do_GET(self):
         if self.path == "/key":  # to encrypt what it keeps
             name, now = service_of(self.key().encode()), lock.state()
-            return self.reply(200, json.dumps({"key": lock.key(name)}).encode()) if name and now == "open" else self.reply(423 if name and now == "locked" else 404)
+            return self.reply(200, json.dumps({"key": lock.key(name)}).encode()) if name and now == "open" else self.reply({"off": 404}.get(now, 423) if name else 401)
         me, some = self.of_call()
         return self.file(me, mail.BIG, some) if me and self.path.startswith("/file/") else self.reply(404)
 
@@ -1559,6 +1560,7 @@ class SvcProxy(Proxy):
 
 
 drop_web_data()
+lock.load()
 still_waiting()  # before any new one
 threading.Thread(target=arrivals, daemon=True).start()
 if TOKEN:
@@ -1573,9 +1575,7 @@ if not OWNER:
 else:  # after a restart, ask only for what is missing
     bg(setup)
     bg(main_topic)
-    lock.load()
-    if lock.state() == "locked":
-        passphrase(send=lambda text: bg(until_sent, text))
+    bg(ask_to_unlock)
 threading.Thread(target=watch, daemon=True).start()
 threading.Thread(target=clock, daemon=True).start()
 threading.Thread(target=collect, daemon=True).start()

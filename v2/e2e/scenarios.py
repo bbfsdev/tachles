@@ -891,7 +891,7 @@ def passphrase_locks():
     send("e2e long passphrase")
     said("once more")
     send("e2e long passphrase")
-    said("^Set\\.")
+    said("^Passphrase set")
     k = key()
     assert len(k) == 44, k
     with tempfile.TemporaryDirectory() as d:
