@@ -551,13 +551,15 @@ def held(m):
 MAIL.on_hold = held
 
 
-def ask_done(i, address, evidence, done_when):
+def ask_done(i, address, evidence):
     """A task says it's done: the owner decides, in its topic or in the main chat. The buttons still work after a restart."""
-    post(f"{address} says it is done: {quoted(evidence)}" + (f" Done when: {quoted(done_when)}" if done_when else "") + " Close it?",
+    post(f"{address} says it is done: {quoted(evidence)} Close it?",
          [button("Done", f"d:1:{i}"), button("Not yet", f"d:0:{i}")], ai=True, **thread(address))
 
 
 MAIL.on_done = ask_done
+MAIL.on_closed = lambda address, title, done_when, evidence: keeper_says(f"Closed by itself: {address}, {quoted(title)}\nDone when: {quoted(done_when)}\nWhat shows it: {quoted(evidence)}\nNot right? Ask here to open it again, and say when it is done.",
+                                                                         disable_notification=True, **thread("main"))
 
 
 def decided(q, token):

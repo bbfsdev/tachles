@@ -48,13 +48,14 @@ told = []
 M.on_remind, M.on_recipe = keeper_said, lambda i, r, a: asked.append((i, r, a))
 skill = lambda n: open(f"{DIR}/{n}/SKILL.md").read()
 M.owner_spoke()
-check("the morning summary is there from the start, daily", M.timers("main")["timers"][0]["next"] == "Mon 2026-12-28 07:15" and M.recipes("main")[0]["when"] == "daily 07:15" and skill("morning-summary").startswith('---\nname: morning-summary\ndescription: "A short'))
+check("the check for finished tasks is there from the start, before the summary", M.timers("main")["timers"][0]["next"] == "Mon 2026-12-28 07:00" and "done tool" in skill("done-check") and M.timer("main", "done-check", ""))  # off: the rest is about one recipe
+check("the morning summary is there from the start, daily", M.timers("main")["timers"][0]["next"] == "Mon 2026-12-28 07:15" and M.recipes("main")[1]["when"] == "daily 07:15" and skill("morning-summary").startswith('---\nname: morning-summary\ndescription: "A short'))
 check("... and what the AI reads can be read by it, not changed", os.stat(f"{DIR}/morning-summary").st_mode & 0o777 == 0o755 and os.stat(f"{DIR}/morning-summary/SKILL.md").st_mode & 0o777 == 0o644)
 
 M.open("main", "task", "one", "One", "x")
 check("a task sets nothing by itself", all(refused(f, "main/one", *a) for f, a in ((M.timer, ("x", "daily 09:00", "x")), (M.recipe, ("x", "x", "x")))) and M.timers("main/one") and M.recipes("main/one"))
 M.recipe("main", "weekly", 'What I "wait" for', "List what I wait for.", "sun 09:00")
-check("a new recipe waits for the owner's tap", asked[-1][1]["when"] == "sun 09:00" and not os.path.exists(f"{DIR}/weekly") and len(M.recipes("main")) == 2 and len(M.timers("main")["timers"]) == 1 and refused(M.timer, "main", "weekly", "daily 09:00"))
+check("a new recipe waits for the owner's tap", asked[-1][1]["when"] == "sun 09:00" and not os.path.exists(f"{DIR}/weekly") and len(M.recipes("main")) == 3 and len(M.timers("main")["timers"]) == 1 and refused(M.timer, "main", "weekly", "daily 09:00"))
 i = asked[-1][0]
 check("Save: the skill and its timer; a second tap is too late", M.answer_recipe(i, True) and json.loads(skill("weekly").split("description: ")[1].split("\n")[0]) == 'What I "wait" for' and M.timers("main")["timers"][1]["recipe"] == "weekly" and not M.answer_recipe(i, True))
 M.recipe("main", "weekly", "Other", "Second text."); M.answer_recipe(asked[-1][0], False)
@@ -109,7 +110,7 @@ M.owner_spoke(); M.timer("main", "weekly", when := time.strftime("%Y-%m-%d %H:%M
 check("a one-time recipe at the limit waits for its turn", left == 2 and "weekly" in M.said("main") and len(M.timers("main")["timers"]) == 1)
 M.recipe("main", "tea", "d", "t"); M.timer("main", "tea", "daily 09:00", "Tea"); check("a recipe doesn't take a reminder's place", "reminder is called" in refused(M.answer_recipe, asked[-1][0], True) and M.timer("main", "tea", "") and M.answer_recipe(asked[-1][0], False))
 M.recipe("main", "weekly"); M.answer_recipe(asked[-1][0], True)
-check("removed: its skill and timer go, its versions stay", not os.path.exists(f"{DIR}/weekly") and [r["name"] for r in M.recipes("main")] == ["morning-summary", "sort-events"] and len(M.timers("main")["timers"]) == 1 and M.row("SELECT count(*) AS n FROM recipes WHERE name = 'weekly'")["n"] == 3 and M.recipes("main", "weekly")["versions"][0]["removed"] and M.recipes("main", M.recipes("main", "weekly")["versions"][1]["version"])["text"] == "Second text.")
+check("removed: its skill and timer go, its versions stay", not os.path.exists(f"{DIR}/weekly") and [r["name"] for r in M.recipes("main")] == ["done-check", "morning-summary", "sort-events"] and len(M.timers("main")["timers"]) == 1 and M.row("SELECT count(*) AS n FROM recipes WHERE name = 'weekly'")["n"] == 3 and M.recipes("main", "weekly")["versions"][0]["removed"] and M.recipes("main", M.recipes("main", "weekly")["versions"][1]["version"])["text"] == "Second text.")
 
 M.owner_spoke(); M.set_topic("main/one", 7); M.on_leave = lambda *a: None; M.on_topic = lambda a: None
 M.hear("main/one", "remind me"); M.turn("main/one", True); M.said("main/one"); reminded.clear()
@@ -139,7 +140,7 @@ M.recipe("main", "morning-summary", "Mine", "My own."); M.answer_recipe(asked[-1
 check("... but never over the owner's own", "My own." in skill("morning-summary"))
 M.on_recipe = lambda i, r, a: asked.append((i, r, a))
 M.recipe("main", "morning-summary"); M.answer_recipe(asked[-1][0], True); M = Assistant(path)
-check("... nor back after they removed it", [r["name"] for r in M.recipes("main")] == ["sort-events"] and M.timers("main")["timers"] == [] and os.listdir(DIR) == ["sort-events"])
+check("... nor back after they removed it", [r["name"] for r in M.recipes("main")] == ["done-check", "sort-events"] and M.timers("main")["timers"] == [] and sorted(os.listdir(DIR)) == ["done-check", "sort-events"])
 call = lambda **p: M.mcp("main", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": p}))["result"]
 check("mcp: wrong types are errors, not crashes", not call(name="timers", arguments={})["isError"] and all(call(name=n, arguments=a)["isError"] for n, a in (("timer", {"name": "x", "when": 5, "text": "x"}), ("timer", {"name": ["x"]}), ("timer", {"name": "x", "when": {"a": 1}, "text": "x"}), ("recipes", {"which": {"a": 1}}), ("recipe", {"name": 5}))))
 os.remove(path)

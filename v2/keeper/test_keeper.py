@@ -342,7 +342,7 @@ check("in view, made only by the keeper", ("setMySettings", {"has_topics_enabled
 owner("who are you", 999); check("a topic of no task: said so there", wait(lambda: any(p.get("message_thread_id") == 999 and "belongs to no task" in p["text"] for m, p in topics if m == "sendMessage")))
 K["TG"] = f"http://127.0.0.1:{T.server_port}"; codes.clear(); hits.clear(); K["tg"] = real_tg; MAIL.show("main/a", "the \"list\"", MAIL.put_file("main/a", 'a"b.txt', b"x")); check("a file for the owner", hits == ["/bott/sendDocument"]); K["tg"] = tg2
 MAIL.close("main", "main/a"); check("closed: its topic goes", MAIL.at("main/a")["topic"] is None and ("deleteForumTopic", {"chat_id": "1", "message_thread_id": 501}) in topics and not inmain("is closed", 0.1))
-REOPEN = lambda: MAIL.run("UPDATE addresses SET closed = NULL WHERE address = 'main/a'"); REOPEN(); MAIL.set_topic("main/a", 501); MAIL.hear("main/a", "close this task"); MAIL.said("main/a"); MAIL.close("main/a", "main/a")
+REOPEN = lambda: MAIL.run("UPDATE addresses SET closed = NULL, done_when = NULL WHERE address = 'main/a'"); REOPEN(); MAIL.set_topic("main/a", 501); MAIL.hear("main/a", "close this task"); MAIL.said("main/a"); MAIL.close("main/a", "main/a")
 check("closed in its topic: the main chat is told", inmain("main/a is closed") and MAIL.at("main/a")["topic"] is None); REOPEN()
 def gone(code, body):
     def f(*a, **k): raise urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(body))
@@ -361,6 +361,9 @@ check("closed just now: no topic made for it", no and not topics); REOPEN()
 MAIL.set_topic("main/a", 501); topics.clear(); MAIL.owner_spoke(); MAIL.done("main/a", "it works"); q = next(p for m, p in topics if "says it is done" in p.get("text", "")); b = [r[0] if isinstance(r, list) else r for r in q["reply_markup"]["inline_keyboard"]]
 check("done: the owner is asked in its topic", q["message_thread_id"] == 501 and "«it works»" in q["text"] and [x["text"] for x in b] == ["Done", "Not yet"])
 def dtap(i, who=1): K["on_ai"]({"callback_query": {"id": "q", "from": {"id": who}, "data": b[i]["callback_data"], "message": {"message_id": 5, "text": q["text"], "message_thread_id": 501, "is_topic_message": True, "reply_markup": q["reply_markup"]}}}, "t")
+MAIL.set_topic("main/a", None); MAIL.change("main", "main/a", done_when="«it» works"); topics.clear(); MAIL.done("main/a", "I\nran «it»", "«it» works")
+check("its condition is met: said in the main chat, quietly, their words quoted", (m := next(p for _, p in topics if "Closed by itself" in p.get("text", ""))) and m["disable_notification"] and "Done when: «it works»\nWhat shows it: «I ran it»" in m["text"] and MAIL.at("main/a")["closed"])
+REOPEN(); MAIL.set_topic("main/a", 501); topics.clear(); MAIL.owner_spoke(); MAIL.done("main/a", "it works"); q = next(p for m, p in topics if "says it is done" in p.get("text", "")); b = [r[0] if isinstance(r, list) else r for r in q["reply_markup"]["inline_keyboard"]]
 dtap(0, who=2); time.sleep(0.3); check("someone else's Done: nothing", not MAIL.at("main/a")["closed"])
 K["tg"] = lambda m, *a, **p: gone(403, b"")() if m == "deleteForumTopic" else tg2(m, *a, **p); topics.clear(); dtap(0); check("Done, but its topic couldn't be deleted: said there, the question stays", intopic("try again") and not MAIL.at("main/a")["closed"] and not any(m == "editMessageText" for m, _ in topics))
 K["tg"] = tg2; dtap(0); check("Done: closed, its topic goes, the main chat is told", inmain("main/a is closed") and MAIL.at("main/a")["ended"] == "done: it works" and MAIL.at("main/a")["topic"] is None); REOPEN()

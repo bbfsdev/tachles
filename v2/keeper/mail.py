@@ -61,7 +61,8 @@ class Mailbox:
         self.tell = lambda address, text: None  # the keeper's word in that topic
         self.on_show = lambda text, file, topic: None  # a session shows the owner something
         self.on_topic = lambda address: None  # the owner wants to talk to it directly
-        self.on_done = lambda message, address, text, done_when: None  # ask the owner whether it is done
+        self.on_done = lambda message, address, text: None  # ask the owner whether it is done
+        self.on_closed = lambda address, title, done_when, text: None  # it closed by itself: tell the owner
         self.on_leave = lambda address, text: None  # its topic goes; text: for the owner, in the main chat
         self.on_hold = on_hold  # a conversation reached its limit: ask the owner about this message
         self.asked = set()  # conversations the owner was asked about
@@ -326,7 +327,7 @@ class Mailbox:
             """SELECT * FROM addresses WHERE closed IS NULL AND (? IN ('open', status, pri) OR ? = parent AND ? != 'main') ORDER BY address != 'main', ifnull(pri, ''), ifnull("order", 999) + 0, since, address""", which, which, which)
         brief = lambda a: {k: v for k, v in {
             "address": a["address"], "title": a["title"], "pri": a["pri"], "order": a["order"], "status": a["ended"] or "done" if a["closed"] else a["status"], "since": a["since"], "asker": a["asker"], "size": a["size"], "blocked_by": a["blocked_by"],
-            "state": "closed" if a["closed"] else "working" if a["busy"] else "idle", "you": a["address"] == me, "has_topic": bool(a["topic"]), "asks_if_done": bool(a["proof"])}.items() if v}
+            "state": "closed" if a["closed"] else "working" if a["busy"] else "idle", "you": a["address"] == me, "closed": a["closed"] and time.strftime("%Y-%m-%d %H:%M", time.localtime(a["closed"])), "has_topic": bool(a["topic"]), "asks_if_done": bool(a["proof"])}.items() if v}
         if not one:
             return [brief(a) for a in found]
         news = self.rows("SELECT * FROM updates WHERE address = ? ORDER BY id DESC LIMIT 30", which)[::-1]
@@ -361,23 +362,33 @@ class Mailbox:
                 self.log(address, me, update)
         return "ok"
 
-    def done(self, me, evidence, address=None):
-        """It says a task is done, and why; the owner decides (answer_done)."""
+    def done(self, me, evidence, done_when=None, address=None):
+        """It says a task is done, and why. Its done_when is met: closed, and the owner is told. It has none: they decide (answer_done)."""
         a = self.at(address := address or me)
         if a["type"] == "main" or a["closed"] or me not in (address, "main", a["parent"]):
             raise Refused("an open project or task: main's, its project's, or your own")
         if not 0 < len(evidence := str(evidence).strip()) <= 1000:
             raise Refused("evidence: what shows that it is done, up to 1000 characters")
+        if a["done_when"] and done_when != a["done_when"]:  # the owner may have changed it since the session looked
+            raise Refused(f"its done_when is: {a['done_when']}. Check exactly that; if all of it is met, pass it as done_when")
         self.none_under(address)
+        if a["done_when"]:
+            self.shown(me, f"{address} is done: {evidence}")
+            self.close(me, address, why=evidence, met=done_when)
+            try:
+                self.on_closed(address, a["title"], done_when, evidence)
+            except Exception as e:  # Telegram's answer: it's in the closed list, and in the morning summary
+                print(f"closed: {type(e).__name__}")
+            return "closed: its done_when is met. The keeper tells the owner in the main chat, don't repeat it. If it is you, stop here: what you write now reaches nobody."
         with self.together():
             i = self.shown(me, f"{address} is done: {evidence}")
             self.run("UPDATE addresses SET proof = ?, status = 'ready-for-review' WHERE address = ?", i, address)
         try:
-            self.on_done(i, address, evidence, a["done_when"])
+            self.on_done(i, address, evidence)
         except Exception as e:  # Telegram's answer
             self.run("UPDATE addresses SET proof = ?, status = ? WHERE address = ? AND proof = ?", a["proof"], a["status"], address, i)
             raise Refused(f"the owner couldn't be asked: {type(e).__name__}")
-        return f"The owner is asked, with Done / Not yet buttons in {'its topic' if a['topic'] else 'the main chat'}, not in the keeper bot. It is closed only when they tap Done; if they tap Not yet, it is told. Don't wait."
+        return f"It has no done_when, so the owner is asked, with Done / Not yet buttons in {'its topic' if a['topic'] else 'the main chat'}, not in the keeper bot. It is closed only when they tap Done; if they tap Not yet, it is told. Don't wait."
 
     def answer_done(self, message, yes):
         """The owner's tap -> was it still a question?"""
@@ -412,13 +423,14 @@ class Mailbox:
             if self.row("SELECT count(*) AS n FROM addresses WHERE opened > ? AND address != 'main'", self.since(me))["n"] >= OPENS:
                 raise Refused(f"{OPENS} opened since the owner last wrote: ask them first")
             self.check_stopped(self.pair(me, address))
-            if old:
-                self.run("UPDATE addresses SET closed = NULL, ended = NULL, proof = NULL, opened = ?, title = ? WHERE address = ?", time.time(), str(title)[:100], address)
+            if old:  # what it was done by is over: else it would close again at once
+                self.run("UPDATE addresses SET closed = NULL, ended = NULL, proof = NULL, done_when = NULL, opened = ?, title = ? WHERE address = ?", time.time(), str(title)[:100], address)
             else:
                 self.run("INSERT INTO addresses (address, type, title, parent, ai, max, key, opened) VALUES (?, ?, ?, ?, 'claude', 4, ?, ?)", address, type, str(title)[:100], parent, secrets.token_urlsafe(32), time.time())
             if type == "task":
-                self.change(me, address, "opened again" if old else "opened", **{"pri": old and old["pri"] or "P2", "since": time.strftime("%Y-%m-%d", time.gmtime(time.time())), **fields, "status": "new"})
-            return {"address": address, **self.send(me, address, "task", text)}
+                self.change(me, address, "opened again" + f" (it was done when: {old['done_when']})" * bool(old["done_when"]) if old else "opened", **{"pri": old and old["pri"] or "P2", "since": time.strftime("%Y-%m-%d", time.gmtime(time.time())), **fields, "status": "new"})
+            ask = {"note": "It has no done_when now, the one before is over: ask the owner what it is this time, and set it with change."} if old and type == "task" and not fields.get("done_when") else {}
+            return {"address": address, **self.send(me, address, "task", text), **ask}
 
     def may_leave(self, me, address):
         """Who may hide or close it: the owner and main, always (main is only told to wait for the owner's word); its project,
@@ -429,14 +441,14 @@ class Mailbox:
             raise Refused("only main or its project does that; you yourself, or with a topic open, only when the owner asks you to")
         return a
 
-    def leave(self, me, a, text):
+    def leave(self, me, a, text, quiet=False):
         """Its topic goes; main tells the owner itself."""
         if not a["topic"]:
             return
         lost = self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND (status IN ('new', 'unread') OR status = 'taken' AND ?)", a["address"], me != a["address"])
         text = f"{a['address']} {text}" + " What you wrote there last was not answered." * bool(lost)
         try:
-            self.on_leave(a["address"], text if lost or me != "main" else "")
+            self.on_leave(a["address"], text if lost or me != "main" and not quiet else "")
         except Exception as e:  # Telegram's answer
             self.run("UPDATE addresses SET closed = ?, ended = ? WHERE address = ?", a["closed"], a["ended"], a["address"])
             raise Refused(f"its topic couldn't be deleted ({type(e).__name__}), so nothing changed: try again")
@@ -455,18 +467,21 @@ class Mailbox:
         if still := self.rows("SELECT address FROM addresses WHERE parent = ? AND closed IS NULL", address):
             raise Refused("still open under it: " + ", ".join(a["address"] for a in still))
 
-    def close(self, me, address, how="done", why=""):
+    def close(self, me, address, how="done", why="", met=None):
+        """met (not from the tool): its done_when, which is met; then anyone who may say so closes it, with a topic too."""
         if how not in ("done", "canceled", "merged-into") or how != "done" and not str(why).strip() or len(str(why)) > 1000:
             raise Refused("how: done, canceled (why: the reason) or merged-into (why: the other's address)")
         if how == "merged-into" and (why == address or why == "main" or self.at(why)["closed"]):
             raise Refused("merged-into: another open one")
         with self.leaving:
             with self.together():
-                a = self.may_leave(me, address)
+                a = self.at(address) if met else self.may_leave(me, address)
+                if met and (a["closed"] or a["done_when"] != met):
+                    raise Refused("it was closed or its done_when changed just now: look again")
                 self.none_under(address)
                 ended = f"{how} {why}" if how == "merged-into" else f"{how}: {why}" if why else f"{how} (said by {me})"
                 self.run("UPDATE addresses SET closed = ?, ended = ? WHERE address = ? AND closed IS NULL", time.time(), ended, address)
-            self.leave(me, a, "is closed. Ask here to open it again.")
+            self.leave(me, a, "is closed. Ask here to open it again.", quiet=met)
             self.turn(address, False)
             if not a["closed"]:
                 self.run("UPDATE addresses SET proof = NULL WHERE address = ?", address)
@@ -546,13 +561,14 @@ def tool(name, description, required=(), /, **properties):
 TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
 GOAL = {"pri": {"type": "string", "enum": ["P0", "P1", "P2", "P3"], "description": "P0 broken now, P1 someone waits on the owner today, P2 this week (default), P3 someday"},
         "since": {**TEXT, "description": "YYYY-MM-DD: when who asked started to wait"}, "asker": {**TEXT, "description": "who waits for it"}, "source": {**TEXT, "description": "a link to where it came from"},
-        "done_when": {**TEXT, "description": "what must be true for it to be done"}}
+        "done_when": {**TEXT, "description": "what must be true for it to be done, so that it can be seen from outside, e.g. PR 12 is merged and deployed; Dana has the answer. When all of it is met the task closes by itself"}}
 TOOLS = [
     tool("who", "The sessions of this assistant: main (the owner's chat), projects and tasks, the most urgent first. status is the task's, state its session's. An address: all about that one, with its updates, and its tasks.",
          which={**TEXT, "description": f"open (default), closed, {', '.join(STATUSES)}, P0 to P3, or an address"}),
     tool("change", "Change a task: its fields (an empty text clears one) and update, a line of news for its log. A task itself: only status, size, blocked_by and update.", (), address={**TEXT, "description": "default: you"}, update=TEXT, title=TEXT, **GOAL,
          status={"type": "string", "enum": list(STATUSES)}, size={**TEXT, "description": "the owner's effort: XS under 15 minutes, S under 1 hour, M half a day, L 1-2 days, XL more; and what it is"}, blocked_by=TEXT, order={**TEXT, "description": "the place among equals, e.g. 1"}),
-    tool("done", "Say that a task is done, with what shows it (checked now, not from memory). The owner gets Done / Not yet buttons; Done closes it.", ("evidence",), evidence=TEXT, address={**TEXT, "description": "default: you"}),
+    tool("done", "Say that a task is done, with what shows it (checked now at the source, not from memory; someone's word that it's done isn't enough). All of its done_when is met: it closes at once and the owner is told. It has none: the owner gets Done / Not yet buttons.", ("evidence",), evidence={**TEXT, "description": "what you saw, with the link"},
+         done_when={**TEXT, "description": "the task's done_when that you checked, word for word as who shows it; leave out if it has none"}, address={**TEXT, "description": "default: you"}),
     tool("send", "Send a message to another session. It wakes up, reads it and may answer; you are told when it does, so don't wait or ask again.",
          ("to", "kind", "text"), to=TEXT, kind={"type": "string", "enum": list(KINDS)}, text=TEXT, re={**NUMBER, "description": "the message this answers"},
          file={**NUMBER, "description": "a file's number from: mailfile put <path>"}),
@@ -560,7 +576,7 @@ TOOLS = [
          which={"type": ["string", "integer"], "description": "new, open, or a number"}),
     tool("mark", "Say what happens with a message you got: taken, declined or done. Answering it with re marks it done.",
          ("id", "status"), id=NUMBER, status={"type": "string", "enum": ["taken", "declined", "done"]}),
-    tool("open", "Open a project or a task with its own session, or a closed one again. text: its first message, everything it needs to start.",
+    tool("open", "Open a project or a task with its own session, or a closed one again (with a new done_when: the one before is over). text: its first message, everything it needs to start.",
          ("type", "name", "title", "text"), type={"type": "string", "enum": ["project", "task"]}, name={**TEXT, "description": "short-name-like-this"}, title=TEXT, text=TEXT,
          parent={**TEXT, "description": "a task's project, e.g. website"}, **GOAL),
     tool("close", "Close a project or a task that is done (you yourself, when the owner says so in your topic: then this is the last you do). Its files and mail stay and it can be opened again; its topic is deleted, with what is written there.", ("address",), address=TEXT,

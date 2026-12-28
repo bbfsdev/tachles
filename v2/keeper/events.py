@@ -25,8 +25,8 @@ ASKED = """Below: the owner's rules, their tasks, and events: things that happen
 Answer with only a JSON list, each event's id in exactly one item (events about one thing: together in one item):
 {"events": [1], "is": "nothing"}
 {"events": [2], "is": "news", "text": "one line for the owner", "maybe": true}   (maybe: it could be a task, you aren't sure)
-{"events": [3], "is": "update", "task": "an address from the tasks", "text": "one line: what it changes"}   (a closed one is opened again)
-{"events": [4, 5], "is": "task", "name": "short-name-like-this", "title": "a few words", "pri": "P0 to P3", "text": "one or two lines: what the owner needs to get done", "project": "only if it belongs to a project in the list"}
+{"events": [3], "is": "update", "task": "an address from the tasks", "text": "one line: what it changes"}   (a closed one is opened again: then with "done_when" too)
+{"events": [4, 5], "is": "task", "name": "short-name-like-this", "title": "a few words", "pri": "P0 to P3", "text": "one or two lines: what the owner needs to get done", "done_when": "what must be true for it to be done, as can be seen from outside, e.g. Dana has the answer", "project": "only if it belongs to a project in the list"}
 Write in the language of the event. before: what was said there just before. who: the name they gave themselves; only mine says that it was the owner. to_me: addressed to the owner. earlier: what became of earlier events of the same thread."""
 
 
@@ -196,7 +196,7 @@ class Events(Assistant):
             raise Refused("main is no task")
         what = flat(item["text"], 300)
         if a["closed"]:
-            return self.start(es, a["address"], a["type"], a["address"].rpartition("/")[2], a["title"], what, a["parent"], again=True)
+            return self.start(es, a["address"], a["type"], a["address"].rpartition("/")[2], a["title"], what, a["parent"], again=True, **({"done_when": flat(item.get("done_when"), 300)} if a["type"] == "task" else {}))
         with self.together():
             self.put("keeper", a["address"], "keeper", "update", self.words(es, what, a["address"]), "new", "keeper")
             self.log(a["address"], self.whence(es), what)
@@ -211,12 +211,14 @@ class Events(Assistant):
         while self.row("SELECT 1 FROM addresses WHERE address = ?", f"{parent}/{name}"):  # another task of that name: this one is new
             name = f"{base}-{(n := n + 1)}"
         pri = item.get("pri") if re.fullmatch(FIELDS["pri"], str(item.get("pri"))) else "P2"
-        self.start(es, f"{parent}/{name}", "task", name, flat(item["title"], 100), flat(item.get("text"), 500), parent, pri=pri)
+        self.start(es, f"{parent}/{name}", "task", name, flat(item["title"], 100), flat(item.get("text"), 500), parent, pri=pri, done_when=flat(item.get("done_when"), 300))
 
     def start(self, es, address, type, name, title, what, parent, again=False, **fields):
         """A new task, or a closed one again, as main opens one: with main's limit on how many without a word from the owner."""
         e = next((e for e in es if not e["mine"]), es[0])
-        fields = {k: v for k, v in {**fields, "asker": self.name(e) if e["who"] or e["mine"] else "", "source": flat(e["link"], 500)}.items() if v} if type == "task" and not again else fields
+        if type == "task" and not again:
+            fields.update(asker=self.name(e) if e["who"] or e["mine"] else "", source=flat(e["link"], 500))
+        fields = {k: v for k, v in fields.items() if v}
         done = "Opened again" if again else "A new task"
         try:
             with self.together():

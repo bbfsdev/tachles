@@ -747,7 +747,8 @@ def topic_of_a_task():
 
 
 def a_task_says_it_is_done():
-    """The owner decides, in its topic: Not yet, it hears so and asks again; Done, it is closed."""
+    """No condition: the owner decides, in its topic: Not yet, it hears so and asks again; Done, it is closed. With a condition that is
+    met it closes by itself, and the owner is told."""
     send("e2e: open task fin job: fin", token=AT)
     ai_result("RESULT: .*main/fin")
     for _ in range(60):
@@ -771,6 +772,13 @@ def a_task_says_it_is_done():
     said("so its timers stopped: «fin»")
     send("e2e: closed", token=AT)
     ai_result("RESULT: .*main/fin")
+    tool("open", type="task", name="fin", title="fin again", text="job: more", done_when="Dana has it")
+    ai_result("RESULT: .*main/fin")
+    start_over()
+    tool("done", address="main/fin", evidence="old news", done_when="tests pass")
+    ai_result("RESULT: its done_when is: Dana has it")
+    tool("done", address="main/fin", evidence="Dana wrote thanks", done_when="Dana has it")
+    said("Closed by itself: main/fin, «fin again»\\nDone when: «Dana has it»\\nWhat shows it: «Dana wrote thanks»")
 
 
 def tool(tool_, **args):
@@ -976,7 +984,7 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("two sessions in a loop: stopped at the limit, the owner decides", two_sessions_dont_loop),
         ("sessions and mail kept after a restart; nothing without a key", sessions_shown_and_kept),
         ("a task's own topic: the owner talks to it there; a file; after a restart; closed there; opened again, /hide, /close", topic_of_a_task),
-        ("a task says it is done: the owner taps Not yet, then Done; it is in the closed list", a_task_says_it_is_done),
+        ("a task says it is done: the owner taps Not yet, then Done; it is in the closed list; with its condition met it closes by itself", a_task_says_it_is_done),
     ],
     "events": [
         ("Claude turned on: the real bot built and started", claude_on),
