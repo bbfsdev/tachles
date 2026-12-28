@@ -70,11 +70,6 @@ def cut(text, start=0):
     return text[start:start + MAX] + (f"\n(cut: go on with start={start + MAX} of {len(text)})" if len(text) > start + MAX else "")
 
 
-def said(v):
-    """A value as it is, in quotes unless it is a plain word: it can't pass for another line."""
-    return v if isinstance(v, str) and re.fullmatch(r"[\w./:-]+", v, re.A) else json.dumps(v, ensure_ascii=False)
-
-
 # --- the machine
 
 # Runs there, as its user (Python 3.9 is enough): one line of JSON in, then maybe a file; one line of JSON out, then maybe a file.
@@ -575,39 +570,6 @@ def git_push(task, repo, branch, folder=None, file=None):
     return f"Pushed {sha[:10]} to {repo}, branch {branch}"
 
 
-# --- test logins: the assistant may read them, so only what does no harm when it leaks
-
-def logins(name=None):
-    have = cfg.get("logins", {})
-    if name is None:
-        return "\n".join(f"{n} | {said(x['site'])} | {said(x['user'])} | {said(x['note'])}" + " | asks the owner each time" * x["ask"] for n, x in have.items()) or "No test logins yet."
-    if not (x := have.get(name)):
-        raise Refused("No such login")
-    if x["ask"]:
-        approve(f"Give the assistant the test login {name}", f"site: {said(x['site'])}\nuser: {said(x['user'])}\nnote: {said(x['note'])}\nIt will see the password.", "Give it")
-    return "\n".join(f"{k}: {x[k]}" for k in ("site", "user", "password", "note"))
-
-
-def keep_login(name, x):
-    with lock:
-        all_ = {k: v for k, v in cfg.get("logins", {}).items() if k != name}
-        if x and len(all_) >= 200:
-            raise Refused("Too many logins: remove some first")
-        save(logins={**all_, **({name: x} if x else {})})
-
-
-def login_change(name, site=None, user=None, password=None, note=None, remove=False):
-    name_of(name, "name")
-    was = cfg.get("logins", {}).get(name)
-    given = {k: v for k, v in (("site", site), ("user", user), ("password", password), ("note", note)) if v is not None}
-    if not all(isinstance(v, str) and len(v) <= 1000 for v in given.values()) or not was and (remove or not {"site", "user", "password"} <= set(given)):
-        raise Refused("A new login needs site, user and password" if not was and not remove else "No such login" if not was else "Texts of up to 1000 characters")
-    if was and was["ask"]:
-        approve(f"{'Remove' if remove else 'Change'} the test login {name}", "\n".join([f"site: {said(was['site'])}", f"user: {said(was['user'])}", *(f"NEW {k}: {'(another one)' if k == 'password' else said(v)}" for k, v in given.items() if not remove)]), "Do it")
-    keep_login(name, None if remove else {"note": "", "ask": False, **(was or {}), **given})
-    return "Removed" if remove else "Saved"
-
-
 S, N = {"type": "string"}, {"type": "integer"}
 TASK = {**S, "description": "Your task's short name, like fix-login: its folder there"}
 PATH = {**S, "description": "From the task's folder"}
@@ -628,9 +590,7 @@ TOOLS = {n: (f, spec) for n, f, spec in [
     tool("file_take", "Put one of your files (its number) there.", file_take, ["task", "file"], task=TASK, file=N, path=PATH),
     tool("file_give", "Get a file from there (a screenshot, a report): it becomes one of yours, with a number.", file_give, ["task", "path"], task=TASK, path=PATH),
     tool("git_get", "Clone a repository into your task's folder, or fetch its news into origin/* (never touches your branches or files). Use this, not git clone or git fetch: the machine has no sign-in.", git_get, ["task", "repo"], task=TASK, repo=REPO, folder=FOLDER, pr={**N, "description": "Also this pull request, as origin/pull/<number>"}),
-    tool("git_push", "Push a branch you committed there, under the same name. Never the default branch, no force. The owner is shown the commits and the change and taps; don't ask them yourself first.", git_push, ["task", "repo", "branch"], task=TASK, repo=REPO, branch=S, folder=FOLDER, file={**N, "description": "Only when an earlier answer said so"}),
-    tool("logins", "Test logins for demos: the list, or one with its password (name). Some ask the owner first.", logins, [], name=S),
-    tool("login_change", "Keep a test login you made, for all tasks, or change or remove one. Only what does no harm if it leaks: never a real person's, an administrator's of a real system, or a key.", login_change, ["name"], name=S, site=S, user=S, password=S, note=S, remove={"type": "boolean"})]}
+    tool("git_push", "Push a branch you committed there, under the same name. Never the default branch, no force. The owner is shown the commits and the change and taps; don't ask them yourself first.", git_push, ["task", "repo", "branch"], task=TASK, repo=REPO, branch=S, folder=FOLDER, file={**N, "description": "Only when an earlier answer said so"})]}
 
 
 def mcp(msg, call=None):
@@ -667,11 +627,7 @@ FEATURES = [
     {"name": "git", "title": "Git sign-in", "method": "POST", "path": "/git", "summary": "A token for one owner's repositories",
      "input": {"type": "object", "required": ["repo", "token"], "properties": {"repo": {"type": "string", "description": "One repository the token is for, as owner/repo (the token is then used for all of that owner's)"},
          "token": {"type": "string", "x-secret": True, "description": "A fine-grained token (github_pat_...) from github.com/settings/personal-access-tokens: only the repositories you choose, only the permission Contents: read and write"}}}},
-    {"name": "login", "title": "Add test login", "method": "POST", "path": "/login", "summary": "One the assistant may use in demos",
-     "input": {"type": "object", "required": ["name", "site", "user", "password", "ask"], "properties": {"name": {"type": "string", "description": "A short name for it, like staging-editor (small letters, digits, -)"}, "site": {"type": "string", "description": "Its site"},
-         "user": {"type": "string", "description": "The user"}, "password": {"type": "string", "x-secret": True, "description": "The password. The assistant can read it: never your own account"},
-         "ask": {"enum": ["Use freely", "Ask me each time"], "description": "May the assistant use it freely"}}}},
-    {"name": "forget", "title": "Forget all", "method": "POST", "path": "/forget", "summary": "Delete the key, the Git tokens, the test logins and the copies of repositories"}]
+    {"name": "forget", "title": "Forget all", "method": "POST", "path": "/forget", "summary": "Delete the key, the Git tokens and the copies of repositories"}]
 
 
 def key():
@@ -766,7 +722,7 @@ def status():
     r = owners(lambda: {"status": hello()})
     if "next" in r:
         return {"next": {**r["next"], "action": CONNECT}}
-    return {**r, "Git sign-ins": owners_, "test logins": len(cfg.get("logins", {}))}
+    return {**r, "Git sign-ins": owners_}
 
 
 def git_sign_in(repo, token):
@@ -779,13 +735,6 @@ def git_sign_in(repo, token):
     with lock:
         save(tokens={**cfg.get("tokens", {}), repo.split("/")[0]: token})
     return {"next": {"text": f"Git is signed in for {repo.split('/')[0]}'s repositories. Each push asks you."}}
-
-
-def add_login(b):
-    if not all(isinstance(b.get(k), str) and 0 < len(b[k]) <= 1000 for k in ("name", "site", "user", "password", "ask")):
-        raise Refused("Not saved: something is missing or too long")
-    keep_login(name_of(b["name"].strip(), "name"), {**{k: b[k].strip() for k in ("site", "user")}, "password": b["password"], "note": "", "ask": b["ask"] != "Use freely"})
-    return {"next": {"text": f"The test login {b['name'].strip()} is saved."}}
 
 
 def forget():
@@ -828,7 +777,7 @@ class H(BaseHTTPRequestHandler):
         if not self.may("ADMIN_TOKEN"):
             return self.reply(401)
         does = {("/features", False): lambda: {"features": FEATURES}, ("/status", False): status, ("/connect", False): connect, ("/trust", True): lambda: trust(body.get("same")),
-                ("/git", True): lambda: git_sign_in(body.get("repo"), body.get("token")), ("/login", True): lambda: add_login(body), ("/forget", True): forget}.get((path, body is not None))
+                ("/git", True): lambda: git_sign_in(body.get("repo"), body.get("token")), ("/forget", True): forget}.get((path, body is not None))
         if not does:
             return self.reply(404)
         self.reply(200, owners(does))

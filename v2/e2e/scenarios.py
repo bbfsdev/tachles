@@ -881,7 +881,7 @@ def files_in_the_chat():
 
 
 DEV_TOKEN = "github_pat_E2E_SECRET_COOKIE_VALUE_0000"  # the fake Git host's
-dev = lambda tool, **a: mcp_text("dev", tool, {"task": "fix-login", **a} if tool != "job" and "login" not in tool else a)
+dev = lambda tool, **a: mcp_text("dev", tool, {"task": "fix-login", **a} if tool != "job" else a)
 
 
 def dev_connected():
@@ -952,24 +952,6 @@ def dev_git():
         assert answer in (r := done()), r
     assert there() == "Fix the login\nfirst\n", there()
     assert "Nothing to push" in dev("git_push", repo="team/app", branch="fix-login")
-
-
-def dev_logins():
-    assert "Saved" in dev("login_change", name="editor", site="http://localhost:8080", user="ed", password="ed-pass", note="local demo")
-    tap(menu("Development"), "^Add test login$")
-    for question, text in (("A short name", "staging-admin"), ("Its site", "https://staging.example.com"), ("The user", "ann"), ("The password", "ann-pass")):
-        said(f"^Add test login: {question}")
-        mid = send(text)
-    deleted(mid)
-    tap(said("^Add test login: May the assistant"), "^Ask me each time$")
-    said("staging-admin is saved")
-    r = dev("logins")
-    assert "editor | " in r and "asks the owner" in r and "-pass" not in r and "password: ed-pass" in dev("logins", name="editor"), r
-    for choice, answer in (("^No$", "said no"), ("^Give it$", "password: ann-pass")):
-        start_over()
-        done = in_background("logins", service="dev", name="staging-admin")
-        tap(said("Give the assistant the test login staging-admin"), choice)
-        assert answer in (r := done()), r
 
 
 def dev_forgets():
@@ -1742,9 +1724,8 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
     "dev": [
         ("Development turned on: the owner's commands with its key; connected only with the machine's key confirmed and ours let in", dev_connected),
         ("Development, Git: clone, a pull request, a push that asks (No, then Push); the token never reaches the machine", dev_git),
-        ("Development, test logins: the assistant's own, the owner's that asks each time", dev_logins),
         ("Development, commands: output, a long job, stopping it, files; another machine in its place is refused", dev_runs),
-        ("Development, Forget all: keys, tokens and logins are gone", dev_forgets),
+        ("Development, Forget all: keys and tokens are gone", dev_forgets),
     ],
     "dev-files": [
         ("Development turned on: the owner's commands with its key; connected only with the machine's key confirmed and ours let in", dev_connected),

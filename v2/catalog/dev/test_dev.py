@@ -174,11 +174,8 @@ f = g.work.submit(g.update, "team/app", None); g.fetching["team/app", None] = f;
 g.git_get("t1", "team/app"); ok("an earlier fetch isn't served as new", sh("git log -1 --format=%s origin/main", app) == "NEWER")
 old, g.GIT = g.GIT, "https://nowhere.invalid"; r = no("the token isn't in an error", g.git, "team/app", "ls-remote", g.GIT + "/github_pat_secret/admin-token"); g.GIT = old
 
-no("a login needs a password", g.login_change, "ed", site="s", user="u"); g.login_change("ed", site="s", user="u", password="p\nx"); ok("a login kept, listed without its password", "ed | s | u" in g.logins() and "p\n" not in g.logins() and "password: p\nx" in g.logins("ed"))
-g.add_login({"name": "boss", "site": "s", "user": "u", "password": "pw9", "ask": "Ask me each time"}); ok("the owner's asks", "asks the owner" in g.logins() and "pw9" in g.logins("boss") and "It will see the password" in asked.pop()[1])
-g.login_change("boss", password="new8"); q = asked.pop(); ok("changing it asks, without the password", "another one" in q[1] and "new8" not in q[1]); g.approve = denied; no("no is no", g.logins, "boss", why="said no"); no("nor removed", g.login_change, "boss", remove=True, why="said no"); ok("still there", "boss" in g.logins()); g.login_change("ed", remove=True); ok("removed", "ed |" not in g.logins())
 no("a classic token", g.git_sign_in, "team/app", "ghp_" + "x" * 30, why="classic")
-ok("private files", stat.S_IMODE(os.stat(T + "/data/dev.json").st_mode) == 0o600)
+g.save(); ok("private files", stat.S_IMODE(os.stat(T + "/data/dev.json").st_mode) == 0o600)
 ok("connected without root", "without root" in g.hello())
 probes, conn = [], g.socket.create_connection
 g.MACHINE, g.open = "", lambda p, *a, **k: io.StringIO("Iface Destination Gateway\nx 000011AC 00000000\n") if p == "/proc/net/route" else open(p, *a, **k)
