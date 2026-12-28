@@ -63,7 +63,7 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
     an `enum`. Https on port 443 and public names only (IPv4); a redirect to another host stays closed. One per action. A change counts for new connections.
   - `"x-host": "ssh"`: the same for one computer reached over SSH; only for an entry with `"ssh": true`. The owner types a name or IPv4 address, with a
     port or not; it comes as `host:port` (22 if none). The keeper opens exactly that: `CONNECT host:port` at the same proxy, as written there. It may be in the
-    owner's own network, or the bot's own machine (by its address there), but no container next to the keeper; the name is looked up again on every connection.
+    owner's own network (one address per service, of either kind: a new one replaces it), or the bot's own machine (by its address there), but no container next to the keeper; the name is looked up again on every connection.
     A tunnel silent for 5 minutes is closed: use `ServerAliveInterval 60`. On the bot's own machine a login with root, sudo or Docker could read all the keeper's keys: warn, and refuse it if you can.
   - `"enum": [...]`: buttons, one per choice.
   - `"type": "array"` with `"x-options": "<GET path>"`: a tick list. The path answers `[{"id", "name", "on"}]` (ids are strings); the value
