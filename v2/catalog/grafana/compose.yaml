@@ -1,0 +1,21 @@
+# The owner's Grafana over its API, with a service account's token (kept on this service's volume): the assistant reads logs,
+# metrics, dashboards and alerts; each change waits for the owner's tap. Alerts of the folders they tick are events.
+# Another Grafana is a copy.
+name: ${PROJECT:-tachles-v2}-grafana
+services:
+  grafana:
+    build: .
+    restart: unless-stopped
+    init: true
+    logging: { options: { max-size: 1m, max-file: "3" } }
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    environment: { ADMIN_TOKEN: "${ADMIN_TOKEN}", ASSISTANT: "${ASSISTANT}", GRAFANA_URL: "${ADDRESS:-}", HTTPS_PROXY: "http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128" }   # the internet: only the address the owner gave
+    volumes: [data:/data]
+    networks: { svc: { aliases: ["${NAME:?}"] } }
+networks:
+  svc: { external: true, name: "${PROJECT:-tachles-v2}_svc" }
+volumes:
+  data: { name: "${PROJECT:-tachles-v2}_${NAME:?}-data" }

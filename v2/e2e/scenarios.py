@@ -1188,6 +1188,62 @@ def github_token_ends():
     assert SECRET not in docker("exec", f"{P}-github-github-1", "cat", "/data/github.json")
 
 
+def fakegrafana(path, **body):
+    return http(f"http://{docker('port', f'{P}-grafana-fakegrafana-1', '8000').split()[0]}/ctl/{path}", body)
+
+
+def grafana_connected():
+    send("/extensions")
+    tap(said("Tap to turn on"), "^Grafana$")
+    said("Grafana isn't connected")
+    said("^Connect: A service account token")
+    deleted(send("glsa_wrong"))
+    said("401: Invalid API key")
+    for token, answer in ((f"glsa_view{SECRET}", "It may only read"), (f"glsa_{SECRET}", "Grafana is connected: Main at http://fakegrafana:8000. It may read and change")):
+        tap(menu("Grafana"), "^Connect$")
+        said("^Connect: ")
+        deleted(send(token))
+        said(answer)
+
+
+def grafana_used():
+    t = lambda tool, **a: mcp_text("grafana", tool, a)
+    assert "L | Loki | loki" in t("sources") and 'boom {app="web"}' in t("logs", source="Loki", query='{app="web"}') and '"job": "web"' in t("metrics", source="Prom", query="up")
+    assert "d1 | Prod" in t("dashboards", query="prod") and "A from P: rate(errors[5m])" in t("dashboard", uid="d1") and "Nothing fires" in t("alerts")
+    assert "path: like" in t("api", method="GET", path="/api/../login") and not fakegrafana("writes")
+    new = {**json.loads(t("api", method="GET", path="/api/dashboards/uid/d1").split("\n", 1)[1])["dashboard"], "title": "Prod 2"}
+    done = in_background("api", service="grafana", method="POST", path="/api/dashboards/db", body={"dashboard": new})
+    q = said('What changes .- now, . new.:.*│ - "title": "Prod",\n│ . "title": "Prod 2",')
+    assert not fakegrafana("writes")
+    tap(q, "^Do it$")
+    assert "success" in done() and fakegrafana("writes")[-1]["body"]["dashboard"]["title"] == "Prod 2"
+    done = in_background("api", service="grafana", method="DELETE", path="/api/dashboards/uid/d1")
+    tap(said("DELETE /api/dashboards/uid/d1"), "^No$")
+    assert "said no" in done() and len(fakegrafana("writes")) == 1
+
+
+def grafana_alerts():
+    first = service_events("grafana", "")["cursor"]
+    tap(menu("Grafana"), "^Events from$")
+    tap(said("^Events from: Alerts of which folders"), "^All")
+    said("All alerts become events")
+    time.sleep(1)
+    fakegrafana("fire", on=True)
+    got = service_events("grafana", first)["events"]
+    assert len(got) == 1 and got[0]["text"].startswith("Alert (Alerting): Down\nhost: web1") and got[0]["place"] == "Alerts: Team", got
+    fakegrafana("fire", on=False)
+    assert [e["key"] for e in service_events("grafana", first)["events"]] == [got[0]["key"], got[0]["key"] + ":over"]
+    fakegrafana("revoke")
+    tap(said("Grafana no longer takes the token"), "Connect")
+    said("^Connect: ")
+    deleted(send("glsa_wrong"))
+    said("401")
+    tap(menu("Grafana"), "^Disconnect$")
+    tap(said("Sure"), "^Yes")
+    said("Grafana is disconnected")
+    assert SECRET not in docker("exec", f"{P}-grafana-grafana-1", "cat", "/data/grafana.json")
+
+
 def fakegoogle(path, **body):
     return http(f"http://{docker('port', f'{P}-google-fakegoogle-1', '8000').split()[0]}/ctl/{path}", body)
 
@@ -1479,6 +1535,11 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("Google's parts: one turned off is refused, on again it works", google_parts),
         ("Google events: new mail, changed meetings and chat messages of the ticked places only; one becomes a task", google_events_picked),
         ("Google's sign-in ends: the owner is told, with Connect; Disconnect deletes it", google_sign_in_ends),
+    ],
+    "grafana": [
+        ("Grafana turned on and connected: a wrong token, one for reading, a good one; each deleted from the chat", grafana_connected),
+        ("Grafana read: logs, metrics, dashboards, alerts; a change asks first and shows what changes; No does nothing", grafana_used),
+        ("Grafana alerts: start and end as events; the token ends: the owner is told; Disconnect deletes it", grafana_alerts),
     ],
     "slow": [
         ("Claude turned on: the real bot built and started", claude_on),
