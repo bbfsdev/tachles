@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 import http.client
 import urllib.error
 import urllib.parse
@@ -36,6 +37,10 @@ BIG = 1_000_000_000  # bytes of one file, or of the commits of one push
 
 class Refused(Exception):
     """Said to the caller as it is."""
+
+
+class Theirs(Refused):
+    """With words of the machine or the Git host: for the assistant only, the owner gets one of ours (owners)"""
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -135,19 +140,20 @@ def main():
             out(size=size)
             shutil.copyfileobj(f, o, 1 << 20)
     elif do == "have":  # which origin commits this clone has
-        try: ref = git("for-each-ref", "--format=%(objectname)", "refs/remotes/origin", cwd=path).split() if os.path.isdir(path + "/.git") else None
+        try: ref = git("for-each-ref", "--format=%(objectname)", "refs/remotes/origin", cwd=path).split() if os.path.exists(path + "/.git") else None
         except OSError: ref = []
         out(have=ref)
     elif do == "take":  # objects and refs from the service
-        new = not os.path.isdir(path + "/.git")
-        if new: os.makedirs(path, exist_ok=True); git("init", "-q", "-b", q["head"], cwd=path); git("remote", "add", "origin", q["url"], cwd=path)
+        if not os.path.exists(path + "/.git"): os.makedirs(path, exist_ok=True); git("init", "-q", "-b", q["head"], cwd=path); git("remote", "add", "origin", q["url"], cwd=path)
         if q["size"]: git("index-pack", "--stdin", "--fix-thin", cwd=path, stdin=i)
+        new = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=path, stdout=subprocess.DEVNULL).returncode  # also one that broke off
         refs = q["refs"]
-        old = [] if new else [r for r in git("for-each-ref", "--format=%(refname)", "refs/remotes/origin", cwd=path).split() if r not in refs and r != "refs/remotes/origin/HEAD" and "/pull/" not in r]
-        git("update-ref", "--stdin", cwd=path, input="".join(["update %s %s\n" % x for x in refs.items()] + ["delete %s\n" % r for r in old]).encode())
+        old = [r for r in git("for-each-ref", "--format=%(refname)", "refs/remotes/origin", cwd=path).split() if r not in refs and r != "refs/remotes/origin/HEAD" and "/pull/" not in r]
+        for lines in (["delete %s\n" % r for r in old], ["update %s %s\n" % x for x in refs.items()]):  # deleted first: "release" may be in the way of "release/1.2"
+            git("update-ref", "--stdin", cwd=path, input="".join(lines).encode())
         git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/" + q["head"], cwd=path)
         if new and "refs/remotes/origin/" + q["head"] in refs: git("checkout", "-q", "-B", q["head"], "--track", "origin/" + q["head"], cwd=path)
-        out(new=new, status=git("status", "-sb", cwd=path)[:3000])
+        out(new=bool(new), status=git("status", "-sb", cwd=path)[:3000])
     elif do == "commits":  # what origin lacks of a branch
         sha = git("rev-parse", "--verify", "refs/heads/" + q["branch"] + "^{commit}", cwd=path)
         out(sha=sha)
@@ -158,16 +164,20 @@ except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e: out(err
 '''
 
 
+found = []
+
+
 def machine():
-    """-> its address: this machine's own on the network that has no way out"""
-    if MACHINE:
-        return MACHINE
+    """-> its address: this machine's own on the network that has no way out. Looked for once: sshd counts a connection without a sign-in against us, and soon locks us out"""
+    if MACHINE or found:
+        return MACHINE or found[0]
     with open("/proc/net/route") as f:
         nets = [int(x.split()[1], 16) for x in f.readlines()[1:] if x.split()[2] == "00000000"]
     for n in nets:  # the machine is the first of its network
         at = socket.inet_ntoa(struct.pack(">L", int.from_bytes(struct.pack("<L", n), "big") + 1))
         try:
             socket.create_connection((at, 22), timeout=3).close()
+            found[:] = [at]
             return at
         except OSError:
             pass
@@ -185,7 +195,7 @@ def ssh(ask, send=None, save=None, timeout=60):
         os.replace(DATA + "/known_hosts.new", DATA + "/known_hosts")
     cmd = ["ssh", "-F", "none", "-T", "-i", DATA + "/key", *(x for o in ("IdentitiesOnly=yes", "BatchMode=yes", "StrictHostKeyChecking=yes", f"UserKnownHostsFile={DATA}/known_hosts", "GlobalKnownHostsFile=/dev/null", "HostKeyAlias=machine",
            "ConnectTimeout=10", "ServerAliveInterval=15", "ForwardAgent=no", "ClearAllForwardings=yes", "UpdateHostKeys=no", "LogLevel=ERROR") for x in ("-o", o)), "--", f"{USER}@{at}", "python3 -c " + shlex.quote(THERE)]
-    with tempfile.TemporaryFile(dir=DATA) as said_, tempfile.TemporaryFile(dir=DATA) as err:
+    with tempfile.TemporaryFile(dir=DATA) as err:
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env={"PATH": os.environ["PATH"], "HOME": "/tmp"})
         late = threading.Timer(timeout, p.kill)
         late.start()
@@ -217,9 +227,11 @@ def ssh(ask, send=None, save=None, timeout=60):
         except (ValueError, AssertionError):
             err.seek(0)
             why = err.read(2000).decode(errors="replace").strip()
-            raise Refused(f"No answer from the machine: {why or 'it took too long' if code < 0 else why or 'nothing said'}") from None
+            if "connect to host" in why:
+                found.clear()  # looked for again next time
+            raise Theirs(f"No answer from the machine: {why or 'it took too long' if code < 0 else why or 'nothing said'}") from None
         if "error" in r:
-            raise Refused(f"On the machine: {str(r['error'])[:3000]}")
+            raise Theirs(f"On the machine: {str(r['error'])[:3000]}")
         if code or save and "size" in r and r["size"] != got:
             raise Refused("It broke off in the middle")
         return r
@@ -404,7 +416,7 @@ def git(repo, *args, token=None, stdin=None, timeout=60, most=5_000_000, ok=Fals
         for x in (token, os.environ["ADMIN_TOKEN"]):
             why = why.replace(x, "…") if x else why
         hint = " The owner taps Git sign-in in /extensions, Development, for this owner's repositories." if re.search(r"Authentication|could not read Username|not found|\b40[134]\b", why) else ""
-        raise Refused(f"Git: {why.strip()}{hint}")
+        raise Theirs(f"Git: {why.strip()}{hint}")
     if len(p.stdout) > most:
         raise Refused("Too much to show: push it in smaller parts")
     return p.stdout.decode(errors="replace")
@@ -430,17 +442,12 @@ def update(repo, pr=None):
 def updated(repo, pr=None):
     """A first copy of a big repository can take longer than one call: it goes on by itself"""
     with lock:
-        if (repo, pr) not in fetching:
-            fetching[repo, pr] = work.submit(update, repo, pr)
-        f = fetching[repo, pr]
+        if not (f := fetching.get((repo, pr))) or f.done():  # one that ended meanwhile isn't news
+            f = fetching[repo, pr] = work.submit(update, repo, pr)
     try:
         return f.result(timeout=150)
     except concurrent.futures.TimeoutError:
         raise Refused("Still being fetched from the Git host: ask again in a minute or two") from None
-    finally:
-        with lock:
-            if f.done():
-                fetching.pop((repo, pr), None)
 
 
 def refs(repo, *where):
@@ -472,6 +479,19 @@ def git_get(task, repo, folder=None, pr=None):
     return NOTE + (f"Cloned into {folder}, on {head}" if r["new"] else f"Fetched: origin/* in {folder} is as at the Git host; your branches and files are as they were") + (f"; the PR is origin/pull/{pr}" if pr else "") + f"\n{r['status']}"
 
 
+def seen(text):
+    """Every character the owner wouldn't see (words could hide in them) written out, as the keeper does in a question's text"""
+    return re.sub(r"[^\n\t -~]", lambda m: f"⟨U+{ord(m[0]):04X}⟩" if not m[0].isprintable() or m[0] in "⟨\u115f\u1160\u17b4\u17b5\u2800\u2d7f\u3164\uffa0\ufffc\U00016fe4\U0001d159" or unicodedata.name(m[0], "").startswith(("VARIATION SELECTOR", "MONGOLIAN", "COMBINING GRAPHEME")) else m[0], text)
+
+
+def patch(repo, *args):
+    """Changes as git shows them; a file it can't show is said to be hidden, with its size"""
+    def binary(m):
+        size = "deleted" if not m[1].strip("0") else git(repo, "cat-file", "-s", m[1]).strip() + " bytes"
+        return f"{m[0]}\nNOT SHOWN: this isn't plain text ({size}); anything may be in it"
+    return re.sub(r"^index \S+\.\.([0-9a-f]{7,40})\b.*\nBinary files .*differ$", binary, git(repo, *args, timeout=120, most=20_000_000), flags=re.M)
+
+
 def git_push(task, repo, branch, folder=None, file=None):
     task, repo, folder, branch = name_of(task), repo_of(repo), folder_of(folder, repo), branch_of(branch)
     head = updated(repo)
@@ -494,18 +514,19 @@ def git_push(task, repo, branch, folder=None, file=None):
         raise Refused(f"{branch} at the Git host has commits this one lacks: merge them first (no force push)")
     new = [sha, "--not", "--branches"]
     plain = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-renames")
-    log = git(repo, "log", "--reverse", "--no-color", "--no-mailmap", "--format=%h %an <%ae>%n%w(0,4,4)%B%w(0,0,0)", *new)
-    final = set(git(repo, "diff", "--name-only", *plain, base, sha).splitlines())
-    passing = sorted(set(git(repo, "log", "-m", "--name-only", "--format=", *plain, *new).splitlines()) - final - {""})
-    diff = git(repo, "diff", *plain, base, sha, timeout=120, most=20_000_000)
-    top = [f"To {repo}, branch {branch} ({'it is there: these are added' if old else 'new'}), commit {sha}", "", "COMMITS", log.rstrip()]
-    if passing:
-        top += ["", "ALSO IN THESE COMMITS, though not in the change below (changed back, or merged in):", *passing[:200], *([f"... and {len(passing) - 200} more"] if len(passing) > 200 else [])]
+    log = re.sub(r"^(\w+ )([^\x01\n]*)\x01([^\x01\n]*)$", lambda m: m[1] + m[2] + (f", committed by {m[3]}" if m[2] != m[3] else ""),
+                 git(repo, "log", "--reverse", "--no-color", "--no-mailmap", "--format=%h %an <%ae>%x01%cn <%ce>%n%w(0,4,4)%B%w(0,0,0)", *new), flags=re.M)
+    ours = git(repo, "rev-list", *new).split()
+    merged = [x for x in git(repo, "log", "--reverse", "--no-color", "--no-mailmap", "--format=%H %an: %s", sha, "--not", base).splitlines() if x[:40] not in ours] if base != EMPTY else []
+    diff = patch(repo, "diff", *plain, base, sha)
+    top = [f"To {repo}, branch {branch} ({'it is there: these are added' if old else 'new'}), commit {sha}", "", "COMMITS", log.rstrip(), *(["", "MERGED IN, at the Git host already:", *(x[:7] + x[40:] for x in merged)] if merged else [])]
+    if len(ours) > 1:  # what one adds and a later one takes away is pushed too. -c: of a merge, what none of its parents has
+        diff += "\nEACH COMMIT BY ITSELF\n" + patch(repo, "log", "--reverse", "-p", "-c", "--format=%ncommit %h", *plain, *new)
     text = "\n".join([*top, "", "THE CHANGE", diff])
     if len(text) <= 45000:
         file = None
     else:  # all of it as a file; the keeper shows only files the call names, so this takes two calls
-        data = text.encode()
+        data = seen(text).encode("utf-8-sig")  # sig: phones then read any language right
         if file is None:
             with tempfile.TemporaryFile(dir=DATA) as f:
                 f.write(data)
@@ -513,7 +534,7 @@ def git_push(task, repo, branch, folder=None, file=None):
         with keeper(f"/file/{int(file)}") as r:
             if r.read(len(data) + 1) != data:
                 raise Refused("That file isn't this push as it is now: call git_push without a file")
-        text = "\n".join(top)[:20000] + f"\n\nAll of it is in the file. THE CHANGE: {len(diff)} characters in {len(final)} files\n" + git(repo, "diff", "--stat=100", *plain, base, sha)[:20000]
+        text = "\n".join(top)[:20000] + f"\n\nAll of it is in the file. THE CHANGE: {len(diff)} characters\n" + git(repo, "diff", "--stat=100", *plain, base, sha)[:20000]
     approve(f"Push {branch} to {repo}", text, "Push", file)
     git(repo, "push", "-q", "--no-verify", f"{GIT}/{repo}.git", f"{sha}:refs/heads/{branch}", timeout=60)  # these commits, whatever the branch there is by now; the host refuses one that isn't ahead
     return f"Pushed {sha[:10]} to {repo}, branch {branch}"
@@ -528,7 +549,7 @@ def logins(name=None):
     if not (x := have.get(name)):
         raise Refused("No such login")
     if x["ask"]:
-        approve(f"Give the assistant the test login {name}", f"site: {x['site']}\nuser: {x['user']}\nnote: {x['note']}\nIt will see the password.", "Give it")
+        approve(f"Give the assistant the test login {name}", f"site: {said(x['site'])}\nuser: {said(x['user'])}\nnote: {said(x['note'])}\nIt will see the password.", "Give it")
     return "\n".join(f"{k}: {x[k]}" for k in ("site", "user", "password", "note"))
 
 
@@ -547,7 +568,7 @@ def login_change(name, site=None, user=None, password=None, note=None, remove=Fa
     if not all(isinstance(v, str) and len(v) <= 1000 for v in given.values()) or not was and (remove or not {"site", "user", "password"} <= set(given)):
         raise Refused("A new login needs site, user and password" if not was and not remove else "No such login" if not was else "Texts of up to 1000 characters")
     if was and was["ask"]:
-        approve(f"{'Remove' if remove else 'Change'} the test login {name}", "\n".join([f"site: {was['site']}", f"user: {was['user']}", *(f"NEW {k}: {'(another one)' if k == 'password' else v}" for k, v in given.items() if not remove)]), "Do it")
+        approve(f"{'Remove' if remove else 'Change'} the test login {name}", "\n".join([f"site: {said(was['site'])}", f"user: {said(was['user'])}", *(f"NEW {k}: {'(another one)' if k == 'password' else said(v)}" for k, v in given.items() if not remove)]), "Do it")
     keep_login(name, None if remove else {"note": "", "ask": False, **(was or {}), **given})
     return "Removed" if remove else "Saved"
 
@@ -629,11 +650,21 @@ def key():
 
 def setup():
     """What the owner runs once as root; authorized keys outside the user's reach, so it can't let others in"""
-    return f"""useradd -m -s /bin/bash {USER}
+    return f"""The machine isn't connected. Once, as root on it, run this, then tap Connect:
+
+useradd -m -s /bin/bash {USER}
 chmod 700 /home/{USER}
 echo 'restrict {key()}' > /etc/ssh/{USER}.keys
+chmod 644 /etc/ssh/{USER}.keys
 printf 'Match User {USER}\\n  AuthorizedKeysFile /etc/ssh/{USER}.keys\\n  AuthenticationMethods publickey\\n  DisableForwarding yes\\n' > /etc/ssh/sshd_config.d/90-{USER}.conf
-sshd -t && systemctl reload sshd"""
+sshd -t && systemctl reload sshd
+sshd -T -C user={USER},host=x,addr=127.0.0.1 | grep authorizedkeysfile
+
+The last line must print /etc/ssh/{USER}.keys. If not, /etc/ssh/sshd_config lacks this as its first line: Include /etc/ssh/sshd_config.d/*.conf
+
+Only for demos with Docker, an own one without root:
+loginctl enable-linger {USER}
+runuser -l {USER} -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) dockerd-rootless-setuptool.sh install'"""
 
 
 def connect():
@@ -664,9 +695,24 @@ def trust(same):
     save(host=k)
     try:
         return {"next": {"text": hello()}}
-    except Refused:
+    except Exception:
         save(host=None)
         raise
+
+
+def owners(does, *args):
+    """An owner's action: what the machine or the Git host says never reaches them as it is, a \"run this as root\" could be in it"""
+    try:
+        return does(*args)
+    except Theirs as e:
+        text = next((v for k, v in (("Permission denied", "The machine doesn't let this service in: do what Status shows, then tap Connect."), ("verification failed", "THE MACHINE'S KEY IS ANOTHER ONE NOW: tap Connect."),
+            ("Git: ", "The Git host didn't take that token for that repository.")) if k in str(e)), "The machine doesn't answer as it should.")
+    except Refused as e:
+        text = str(e)
+    except (TypeError, ValueError, LookupError, AttributeError, OSError, subprocess.SubprocessError) as e:
+        print(f"an owner's action: {type(e).__name__}")
+        text = "Not done: an answer that wasn't expected"
+    return {"next": {"text": text}}
 
 
 def hello():
@@ -674,19 +720,18 @@ def hello():
     if r["root"]:
         save(host=None)
         raise Refused(f"Not connected: {USER} has root there (itself, by sudo, or by a group like docker). This service works only without it.")
-    lacks = [x for x, there in r["tools"].items() if not there]
-    return f"Connected to {str(r['name'])[:100]} as {str(r['user'])[:50]}, without root. {int(r['free']) // 10 ** 9} GB free." + (f" Not installed there: {', '.join(map(str, lacks))[:200]}." if lacks else "")
+    lacks = [x for x in ("git", "docker", "node", "go", "npx") if not r["tools"].get(x)]
+    return f"Connected as {USER}, without root. {int(r['free']) // 10 ** 9} GB free." + (f" Not installed there: {', '.join(lacks)}." if lacks else "")
 
 
 def status():
-    owners = ", ".join(cfg.get("tokens", {})) or "none (public repositories can be read)"
+    owners_ = ", ".join(cfg.get("tokens", {})) or "none (public repositories can be read)"
     if not cfg.get("host"):
-        return {"next": {"text": f"The machine isn't connected. Once, as root on it, run this, then tap Connect:\n\n{setup()}"}}
-    try:
-        text = hello()
-    except Refused as e:
-        text = str(e)
-    return {"status": text, "Git sign-ins": owners, "test logins": len(cfg.get("logins", {}))}
+        return {"next": {"text": setup(), "action": CONNECT}}
+    r = owners(lambda: {"status": hello()})
+    if "next" in r:
+        return {"next": {**r["next"], "action": CONNECT}}
+    return {**r, "Git sign-ins": owners_, "test logins": len(cfg.get("logins", {}))}
 
 
 def git_sign_in(repo, token):
@@ -751,13 +796,7 @@ class H(BaseHTTPRequestHandler):
                 ("/git", True): lambda: git_sign_in(body.get("repo"), body.get("token")), ("/login", True): lambda: add_login(body), ("/forget", True): forget}.get((path, body is not None))
         if not does:
             return self.reply(404)
-        try:
-            self.reply(200, does())
-        except Refused as e:
-            self.reply(200, {"next": {"text": str(e)}})
-        except (TypeError, ValueError, LookupError, AttributeError, OSError, subprocess.SubprocessError) as e:
-            print(f"{path}: {type(e).__name__}")
-            self.reply(200, {"next": {"text": "Not done: an answer that wasn't expected"}})
+        self.reply(200, owners(does))
 
     def do_GET(self):
         self.answer(None)

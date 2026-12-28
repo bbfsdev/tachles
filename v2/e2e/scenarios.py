@@ -902,7 +902,7 @@ def dev_connected():
         real = docker("exec", machine, "ssh-keygen", "-lf", "/etc/ssh/ssh_host_ed25519_key.pub").split()[1]
         assert real in q["params"]["text"], real
         tap(said("Is it the same key"), "^Yes, the same$")
-        said("without root" if allowed else "Permission denied")
+        said("without root" if allowed else "doesn't let this service in")
 
 
 def dev_runs():
@@ -936,7 +936,7 @@ def dev_git():
     assert "HEAD" in out.stdout and "403" in other.stderr, (out.stderr, other.stderr)
     assert "Git sign-in" in dev("git_get", repo="team/app")
     assert "Cloned into open" in dev("git_get", repo="team/open")
-    for token, answer in (("ghp_abc", "aren't taken here"), (DEV_TOKEN.replace("0000", "1111"), "Git: "), (DEV_TOKEN, "Git is signed in for team's")):
+    for token, answer in (("ghp_abc", "aren't taken here"), (DEV_TOKEN.replace("0000", "1111"), "didn't take that token"), (DEV_TOKEN, "Git is signed in for team's")):
         git_signs_in(token, answer)
     assert "Cloned into app, on main" in (r := dev("git_get", repo="team/app", pr=5)) and "origin/pull/5" in r, r
     r = dev("run", command="cd app && git checkout -qb fix-login && echo two >> a.txt && git -c user.name=olga -c user.email=olga@example.com commit -qam 'Fix the login' && git log --oneline | wc -l; git show origin/pull/5:pr.txt; grep -rl E2E_SECRET ~/work ~/.[a-s]* /tmp 2>/dev/null; git push 2>&1")
