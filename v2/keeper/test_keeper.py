@@ -525,12 +525,21 @@ check("on disk no key and no passphrase", set(json.load(open(L.FILE))) == {"salt
 L.main = None; L.load(); check("the keeper alone restarts: still open", getkey("FA") == k1)
 L.main = None; os.remove(L.RAM); L.load(); check("the machine restarts: locked", getkey("FA") == 423 and L.state() == "locked")
 sent.clear(); K["passphrase"](); K["want"].update(token=True, signin="x"); check("... and the owner is asked", says("Type your passphrase here"))
-check("a wrong one opens nothing, and is deleted", typed("correct horse batterz", "isn't the passphrase") and wait(deleted) and getkey("FA") == 423 and K["want"] == {"token": True, "signin": "x"}); K["want"].clear()
+check("a wrong one opens nothing, and is deleted", typed("correct horse batterz", "isn't the passphrase") and wait(deleted) and getkey("FA") == 423 and K["want"] == {"token": True, "signin": "x", "passphrase": None})
+got_ = []; so = K["turn_on"], K["set_token"]; K["turn_on"] = K["set_token"] = lambda *a: got_.append(a)
+check("... then the right one: no other question gets it", typed("correct horse battery", "Unlocked.") and wait(deleted) and not got_ and K["want"] == {"token": True, "signin": "x"})
+K["want"].clear(); L.main = None
 FEATURES[:] = [other]; K["gw"] = real_gw; check("/extensions in between: a passphrase typed later still counts", typed("/extensions", "") and typed("correct horse battery", "Unlocked.") and wait(deleted) and getkey("FA") == k1)
 check("open: it can't be forgotten by mistake; other words are no passphrase", typed("/passphrase forget", "Unlocked. The passphrase") and getkey("FA") == k1 and typed("hello", "Use /extensions") and not deleted())
+L.main = None; sent.clear(); K["passphrase"](); says("Locked"); K["sessions"], ss = (lambda: K["say"]("the sessions")), K["sessions"]
+check("/sessions while locked is a command", typed("/sessions", "the sessions") and not deleted()); K["sessions"] = ss
+r_ = []; T_ = [threading.Thread(target=lambda: r_.append(L.unlock("correct horse battery"))), threading.Thread(target=lambda: (time.sleep(0.05), r_.append(L.forget())))]; [t.start() for t in T_]; [t.join() for t in T_]
+check("forget while it unlocks: open, and the salt stays", r_ == [True, None] and os.path.exists(L.FILE) and L.state() == "open")
 K["want"].clear(); L.main = None; os.remove(L.RAM); os.remove(L.FILE); K["bg"], bg_ = (lambda f, *a, **k: bg_(lambda: (time.sleep(0.3), f(*a, **k)))), K["bg"]; sent.clear()
 for t in ("/passphrase", "correct horse battery", "correct horse battery"): msg(t)
 K["bg"] = bg_; check("typed quickly, one right behind the other: all taken and deleted", says("Set.") and wait(lambda: sum(e[0] == "deleteMessage" for e in sent) == 2) and not says("Use /extensions", 0.1)); k1 = getkey("FA")
+os.remove(L.FILE); L.main = None; typed("/passphrase", "Choose"); tap("x:on:fake", 778); K["want"]["signin"] = "fake"; msg("a-sign-in-code-long"); check("a sign-in asked meanwhile gets its code", wait(lambda: got_ == [("fake",), ("fake", "a-sign-in-code-long")]) and L.state() == "off")
+K["turn_on"], K["set_token"] = so; K["want"].clear(); L.unlock("correct horse battery"); k1 = getkey("FA")
 check("on the command's own line: deleted", typed("/passphrase correct horse", "Unlocked.") and wait(deleted))
 kept_ = open(L.FILE).read(); open(L.FILE, "w").write(""); L.load(); check("a broken file: locked, the keeper still starts", L.state() == "locked"); open(L.FILE, "w").write(kept_)
 L.main = None; check("lost: forgotten on the owner's word, then a new one gives other keys", typed("/passphrase forget", "Forgotten") and getkey("FA") == 404 and typed("/passphrase", "Choose") and typed("another long one", "once more") and typed("another long one", "Set.") and getkey("FA") not in (k1, 404, 423))

@@ -671,8 +671,7 @@ def passphrase(text=""):
     """/passphrase: sets the one that locks what the services keep, or says how it is; "forget" when it is lost. What it waits
     for is set here, not in a thread: the next message may be right behind."""
     now = lock.state()
-    if now == "locked" and text.split()[1:] == ["forget"]:
-        lock.forget()
+    if text.split()[1:] == ["forget"] and lock.forget():
         return bg(say, "Forgotten. Connect each service that was locked again, in /extensions. For a new one: /passphrase")
     if now != "open":
         want["passphrase"] = None if now == "locked" else ""
@@ -685,7 +684,12 @@ def passphrase(text=""):
 def typed_passphrase(text, first):
     """The owner's answer. `first`: None = to unlock, "" = a new one, else that new one, typed before."""
     if first is None or first == text:
-        return bg(lambda: say(("Unlocked." if first is None else "Set.") if lock.unlock(text) else "That isn't the passphrase. Type it again."))
+        def go():
+            if right := lock.unlock(text):
+                want.pop("passphrase", None)
+            say(("Unlocked." if first is None else "Set.") if right else "That isn't the passphrase. Type it again.")
+        want["passphrase"] = first  # until it is the right one: no other question gets what is typed meanwhile
+        return bg(go)
     good = not first and len(text) >= 12 and text[0] != "/"
     want["passphrase"] = text if good else ""
     bg(say, "Type it once more." if good else "The two differ. Choose it again." if first else "12 characters or more, not starting with /. Choose another.")
@@ -1110,6 +1114,8 @@ def on_keeper(u, _=None):
             if ok := q["message"]["message_id"] not in tapped:
                 tapped.add(q["message"]["message_id"])
                 want.pop("action", None)  # another tap ends a wait for an answer
+                if want.get("passphrase") is not None:  # and the choice of a passphrase, not the wait to unlock
+                    want.pop("passphrase")
                 if f := {"on": turn_on, "off": turn_off, "menu": menu, "add": add}.get(act):
                     bg(f, name)  # an old button of a removed act does nothing
             show_choice(q, ok, KEEPER)
@@ -1135,11 +1141,11 @@ def on_keeper(u, _=None):
             if m["text"].split()[1:] not in ([], ["forget"]):  # typed on the same line
                 bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])
             passphrase(m["text"])
-        elif "document" not in m and ("passphrase" in want or not want and lock.state() == "locked" and not m["text"].startswith("/")):
-            bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])
-            typed_passphrase(m["text"].strip(), want.pop("passphrase", None))
         elif m["text"] == "/sessions" or m["text"].startswith("/limit"):
             bg(sessions) if m["text"] == "/sessions" else bg(limit, m["text"])
+        elif "document" not in m and ("passphrase" in want or not want and lock.state() == "locked" and not m["text"].startswith("/")):
+            bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])
+            typed_passphrase(m["text"].strip(), want.get("passphrase"))
         elif (asked := want.get("action", {}).get("hide")) != "file" and ("document" in m or not asked and re.match(r"\s*(\[\s*\{|# Netscape)|.*\t", m["text"])):
             bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])  # a file or pasted cookies, unasked: it may hold secrets
             bg(say, "Deleted: answer the question above first; files and cookies are read only when a question asks for them." if "action" in want

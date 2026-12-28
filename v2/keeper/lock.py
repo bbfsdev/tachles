@@ -7,10 +7,12 @@ import hashlib
 import hmac
 import json
 import os
+import threading
 
 FILE = "/home/keeper/lock.json"
 RAM = "/ram/key"
 main = None
+busy = threading.Lock()  # one unlock or forget at a time
 
 
 def made(key, text):
@@ -35,34 +37,38 @@ def state():
 def unlock(passphrase):
     """The first time: sets it. -> is it the right one?"""
     global main
-    new = not os.path.exists(FILE)
-    if new:
-        kept = {"salt": os.urandom(16).hex()}
-    else:
-        with open(FILE) as f:
-            kept = json.load(f)
-    key = hashlib.scrypt(passphrase.encode(), salt=bytes.fromhex(kept["salt"]), n=2**17, r=8, p=1, maxmem=2**28, dklen=32)  # 128 MB, about half a second: slow to guess
-    check = made(key, "check").hex()
-    if not hmac.compare_digest(kept.setdefault("check", check), check):
-        return False
-    if new:
-        with open(FILE + ".tmp", "w") as f:
-            json.dump(kept, f)
-            f.flush()
-            os.fsync(f.fileno())  # without the salt all is lost
-        os.replace(FILE + ".tmp", FILE)
-    main = key
-    try:
-        with open(RAM, "wb") as f:
-            f.write(key)
-    except OSError as e:  # works without it; the next restart of the keeper asks again
-        print(f"lock: {e}")
-    return True
+    with busy:
+        new = not os.path.exists(FILE)
+        if new:
+            kept = {"salt": os.urandom(16).hex()}
+        else:
+            with open(FILE) as f:
+                kept = json.load(f)
+        key = hashlib.scrypt(passphrase.encode(), salt=bytes.fromhex(kept["salt"]), n=2**17, r=8, p=1, maxmem=2**28, dklen=32)  # 128 MB, about half a second: slow to guess
+        check = made(key, "check").hex()
+        if not hmac.compare_digest(kept.setdefault("check", check), check):
+            return False
+        if new:
+            with open(FILE + ".tmp", "w") as f:
+                json.dump(kept, f)
+                f.flush()
+                os.fsync(f.fileno())  # without the salt all is lost
+            os.replace(FILE + ".tmp", FILE)
+        main = key
+        try:
+            with open(RAM, "wb") as f:
+                f.write(key)
+        except OSError as e:  # works without it; the next restart of the keeper asks again
+            print(f"lock: {e}")
+        return True
 
 
 def forget():
-    """A lost passphrase: what was encrypted stays unreadable."""
-    os.remove(FILE)
+    """A lost passphrase: what was encrypted stays unreadable. -> done? Not once it is open."""
+    with busy:
+        if state() == "locked":
+            os.remove(FILE)
+            return True
 
 
 def key(service):
