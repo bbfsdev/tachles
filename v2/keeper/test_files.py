@@ -1,8 +1,8 @@
 """Offline test of files: the owner's in the chat, a session's, a service's; a fake Telegram and a fake service over HTTP.
 Run: python3 keeper/test_files.py"""
-import re
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import threading
@@ -146,6 +146,7 @@ owner(who=2, document=doc("spy.txt")); check("a stranger's file: nothing", read(
 owner(voice=doc("v", duration=12)); check("a voice note is a file like any other; its words are the service's tool's", re.fullmatch(r"\[file \d+: voice «.*», 0.0 MB, 0:12\]", read()) and not heard)
 def event(**e): K["gw"] = lambda n, path, read=None, **_: b"sound" if path == "/rec/1" else {"cursor": "1", "events": [{"key": "1", **e}]}; return K["news"]("post", "/events?after=")["events"][0]["text"]
 check("an event that is a recording: its words, by the service that hears", event(text="voice", audio="/rec/1") == "voice\n(a recording, written down by a machine) call Dana today" and heard == [("/jobs", "Bearer UT", b"sound")] and event(text="hi") == "hi")
+check("... past the time for all of them: not even asked", "not turned into text)" in K["heard"]("post", "/rec/1", 0) and len(heard) == 1)
 speech["on"] = False; check("... no such service on: said", "no service that turns" in event(audio="/rec/1")); speech["on"] = True
 job["status"], job["segments"] = "failed", []; check("... it failed: said", event(audio="/rec/1") == "(a recording that couldn't be turned into text)")
 

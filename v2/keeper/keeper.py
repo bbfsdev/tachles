@@ -901,7 +901,7 @@ def got(m, address):
     return f"[file {i}: {what}]"
 
 
-def heard(name, path):
+def heard(name, path, end):
     """A recording at a source of events as text, for the sorter: by the service that does that (its entry's "hears"), if one is on."""
     try:
         by, e = next(((n, e) for n, e in bot_catalog().items() if e.get("hears") and e["on"]), (None, None))
@@ -911,24 +911,28 @@ def heard(name, path):
             req = urllib.request.Request(e["url"] + e["hears"] + path, body, {"Authorization": f"Bearer {services()[by]['keys']['USER_TOKEN']}"}, method=method)
             with plain(req, timeout=30) as r:
                 return json.load(r)
-        job, end = ask("POST", "", gw(name, path, read=lambda r: r.read(files.OUT))), time.time() + 180
+        if time.time() > end:
+            return "(a recording, not turned into text)"
+        sound = gw(name, path, read=lambda r: r.read(files.OUT))
+        job = starting(lambda: ask("POST", "", sound))
         while job["status"] not in ("done", "failed") and time.time() < end:
             time.sleep(1)
             job = ask("GET", f"/{job['id']}")
         with contextlib.suppress(Exception):
             ask("DELETE", f"/{job['id']}")
         text = " ".join(s["text"] for s in job.get("segments", [])).strip()
-        return f"(a recording, written down by a machine) {text}" if text else "(a recording without words)" if job["status"] == "done" else "(a recording that couldn't be turned into text)"
+        return (f"(a recording, written down by a machine) {text}" if text else "(a recording without words)" if job["status"] == "done"
+                else "(a recording that couldn't be turned into text)" if job["status"] == "failed" else "(a recording, not turned into text: it takes too long)")
     except Exception as err:
         print(f"recording: {type(err).__name__}")
         return "(a recording that couldn't be turned into text)"
 
 
 def news(name, path):
-    got = gw(name, path, timeout=30)
+    got, end = gw(name, path, timeout=30), time.time() + 300  # for all of them: the other sources wait
     for e in got["events"]:
         if isinstance(e, dict) and e.get("audio"):
-            e["text"] = f"{e.get('text') or ''}\n{heard(name, e['audio'])}".strip()
+            e["text"] = f"{e.get('text') or ''}\n{heard(name, e['audio'], end)}".strip()
     return got
 
 
