@@ -473,20 +473,33 @@ check("the services' proxy: only its own hosts, with its own key", [connect(*a) 
 
 # the address the owner types for a service: opened for it alone
 kept = {"fake": {"keys": {"ADMIN_TOKEN": "FA"}}, "wa": {"keys": {"ADMIN_TOKEN": "WA"}}}; K["services"] = lambda: json.loads(json.dumps(kept)); K["save"] = lambda s: (kept.clear(), kept.update(s)); K["bot_catalog"] = K["catalog"] = lambda *a: {"fake": {"url": f"http://127.0.0.1:{S.server_port}", "title": "Fake", "on": True, "kind": "service", "features": "/features"}, "wa": {}}
-ips = {"graf.example.com": "93.184.216.34", "inside.example.com": "192.168.1.5"}
+ips = {"graf.example.com": "93.184.216.34", "inside.example.com": "169.254.1.5"}
 def lookup(h, *a):
     if h not in ips: raise socket.gaierror()
     return [(2, 1, 6, "", (ips[h], 443))]
 Net.getaddrinfo = lambda self, h, *a: lookup(h)
 con = {"name": "connect", "title": "Connect", "method": "POST", "path": "/connect", "input": {"required": ["url", "key"], "properties": {"url": {"description": "Its address", "x-host": True}, "key": {"description": "The key", "x-secret": True}}}}
 FEATURES[:] = [con]; K["actions"]("fake", "/features"); host = lambda: kept["fake"].get("host")
-sent.clear(); tap("h:fake:connect"); check("an address: the question says it is opened, for whom", says("Its address? It is opened for this service, and no other."))
-for bad in ("http://graf.example.com", "https://93.184.216.34", "localhost", "https://graf.example.com:3000", "https://a@graf.example.com", "https://graf.example.com/?x=1", "inside.example.com", "nowhere.example.com", "tachles_keeper", "https://[x"):
+sent.clear(); tap("h:fake:connect"); check("an address: the question says it is opened, for whom", says("Its address?\nThe address you type is opened for Fake, and no other."))
+for bad in ("http://graf.example.com", "https://93.184.216.34", "localhost", "https://graf.example.com:3000", "https://a@graf.example.com", "https://graf.example.com/?x=1", "inside.example.com", "nowhere.example.com", "tachles_keeper", "https://[x", "graf.example.com:abc", "graf.example.com\nx", "graf.example.com/a b", "straße.example.com"):
     n0 = len(sent); msg(bad); check(f"not an address: {bad}", wait(lambda: any("Its address?" in str(e[1]) for e in sent[n0:])) and not host())
 n0 = len(calls); msg("Graf.example.com/grafana/"); check("a good one: opened only once all is asked", says("The key?") and not host()); msg("k"); check("... and the service gets it tidy, with the key", wait(lambda: len(calls) > n0) and json.loads(calls[-1][2]) == {"url": "https://graf.example.com/grafana", "key": "k"} and host() == "graf.example.com")
 went.clear(); check("only that service reaches it, on 443", [connect(*a) for a in (("graf.example.com:443", "FA"), ("graf.example.com:443", "WA"), ("graf.example.com:80", "FA"), ("other.example.com:443", "FA"))] == [200, 403, 403, 403] and went == [("93.184.216.34", 443)])
-ips["graf.example.com"] = "10.0.0.5"; check("its name points inside by now: closed", connect("graf.example.com:443", "FA") == 502); ips["graf.example.com"], ips["two.example.com"] = "93.184.216.34", "93.184.216.35"
+ips["graf.example.com"] = "127.0.0.1"; check("its name points inside by now: closed", connect("graf.example.com:443", "FA") == 502); ips["graf.example.com"], ips["two.example.com"] = "93.184.216.34", "93.184.216.35"
 FEATURES[:] = [{**con, "path": "/boom"}]; K["actions"]("fake", "/features"); sent.clear(); tap("h:fake:connect"); says("Its address?"); msg("two.example.com"); says("The key?"); msg("k"); check("the service refuses the new one: the old stays open", says("HTTP 500") and host() == "graf.example.com")
+real_gw, during, hold = K["gw"], [], threading.Event()
+def slow_gw(name, path, body=None, *a, **k):
+    if path != "/connect": return real_gw(name, path, body, *a, **k)
+    if "two." in body["url"]: during.append([connect("two.example.com:443", "FA"), connect("graf.example.com:443", "FA"), host()]); hold.wait(5); raise OSError("no answer")
+    return {}
+ips["three.example.com"] = "93.184.216.36"; K["gw"] = slow_gw; FEATURES[:] = [con]; K["actions"]("fake", "/features")
+def connect_to(h): sent.clear(); tap("h:fake:connect"); says("Its address?"); msg(h); says("The key?"); msg("k")
+connect_to("two.example.com"); wait(lambda: during); check("while the service tries it, both are open; it isn't written down yet", during == [[200, 200, "graf.example.com"]])
+connect_to("three.example.com"); wait(lambda: host() == "three.example.com"); hold.set(); time.sleep(0.3); check("a slow one that fails later doesn't close the one that worked since", host() == "three.example.com" and connect("two.example.com:443", "FA") == 403 and not K["opening"])
+K["gw"] = real_gw; service_ = kept["fake"]; service_["host"] = "graf.example.com"
+look, looked = Net.getaddrinfo, threading.Event(); Net.getaddrinfo = lambda self, h, *a: looked.wait(5) and lookup(h)
+other = {"name": "other", "title": "Other", "method": "POST", "path": "/other", "input": {"required": ["pw"], "properties": {"pw": {"description": "Password", "x-secret": True}}}}; FEATURES[:] = [con, other]; K["actions"]("fake", "/features")
+sent.clear(); tap("h:fake:connect"); says("Its address?"); msg("two.example.com"); tap("h:fake:other"); says("Password?"); looked.set(); time.sleep(0.3); n0 = len(calls); msg("pw"); check("another question asked while an address is looked up keeps its answer", wait(lambda: any(c[1] == "/other" and "pw" in c[2] for c in calls[n0:])) and not says("The key?", 0.2)); Net.getaddrinfo = look
 FEATURES[:] = [con]; K["actions"]("fake", "/features"); sent.clear(); K["run_action"]("fake", con, {"url": "https://two.example.com"}); msg("k"); check("one the service filled in itself opens nothing", wait(lambda: "two.example.com" in str(calls[-1][2])) and host() == "graf.example.com")
 print(f"\n{sum(ok for _, ok in results)}/{len(results)} passed")
 sys.exit(not all(ok for _, ok in results))
