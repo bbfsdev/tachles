@@ -20,10 +20,12 @@ def made(key, text):
 def load():
     """After a restart of the keeper alone: the key is still in RAM."""
     global main
-    if os.path.exists(FILE) and os.path.exists(RAM):
+    try:
         with open(RAM, "rb") as f, open(FILE) as g:
             key, check = f.read(), json.load(g)["check"]
         main = key if hmac.compare_digest(made(key, "check").hex(), check) else None
+    except (OSError, ValueError, KeyError):  # none, or broken: locked, or off
+        main = None
 
 
 def state():
@@ -46,6 +48,8 @@ def unlock(passphrase):
     if new:
         with open(FILE + ".tmp", "w") as f:
             json.dump(kept, f)
+            f.flush()
+            os.fsync(f.fileno())  # without the salt all is lost
         os.replace(FILE + ".tmp", FILE)
     main = key
     try:

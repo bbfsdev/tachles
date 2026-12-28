@@ -667,35 +667,28 @@ def timezone(text):
         say(str(e))
 
 
-def passphrase(text):
-    """/passphrase: sets the one that locks what the services keep, or says how it is; "forget" when it is lost."""
+def passphrase(text=""):
+    """/passphrase: sets the one that locks what the services keep, or says how it is; "forget" when it is lost. What it waits
+    for is set here, not in a thread: the next message may be right behind."""
     now = lock.state()
     if now == "locked" and text.split()[1:] == ["forget"]:
         lock.forget()
-        return say("Forgotten. Connect each service that was locked again, in /extensions. For a new one: /passphrase")
-    if now == "off":
-        want["passphrase"] = ""
-        return say("Choose a passphrase, 12 characters or more. It encrypts the keys your services keep, on this machine and in the backups. "
-                   "You type it again only after the machine restarts.\nSave it in your password manager first: if it is lost, every service has to be connected again.")
-    say("Unlocked. Your services' keys are encrypted; the passphrase is needed again only after the machine restarts." if now == "open"
-        else "Locked since the restart. Type your passphrase here; it is deleted from the chat.\nLost it? /passphrase forget, then connect each service again.")
+        return bg(say, "Forgotten. Connect each service that was locked again, in /extensions. For a new one: /passphrase")
+    if now != "open":
+        want["passphrase"] = None if now == "locked" else ""
+    bg(say, "Unlocked. The passphrase is needed again only after the machine restarts." if now == "open" else
+       "Locked since the restart. Type your passphrase here; it is deleted from the chat.\nLost it? /passphrase forget, then connect each service again." if now == "locked" else
+       "Choose a passphrase, 12 characters or more. Each service that supports it encrypts its keys with it, on this machine and in the backups from then on. "
+       "You type it again only after the machine restarts.\nSave it in your password manager first: if it is lost, every such service has to be connected again.")
 
 
 def typed_passphrase(text, first):
-    """The owner's answer: a new one is typed twice; -> `first`: None when it is to unlock."""
-    if first is None:
-        return say("Unlocked." if lock.unlock(text) else "That isn't the passphrase. Type it again.")
-    if not first and len(text) < 12:
-        want["passphrase"] = ""
-        return say("Too short: 12 characters or more.")
-    if not first:
-        want["passphrase"] = text
-        return say("Type it once more.")
-    if text != first:
-        want["passphrase"] = ""
-        return say("The two differ. Choose it again.")
-    lock.unlock(text)
-    say("Set. Each service encrypts its keys from now on, once it supports it.")
+    """The owner's answer. `first`: None = to unlock, "" = a new one, else that new one, typed before."""
+    if first is None or first == text:
+        return bg(lambda: say(("Unlocked." if first is None else "Set.") if lock.unlock(text) else "That isn't the passphrase. Type it again."))
+    good = not first and len(text) >= 12 and text[0] != "/"
+    want["passphrase"] = text if good else ""
+    bg(say, "Type it once more." if good else "The two differ. Choose it again." if first else "12 characters or more, not starting with /. Choose another.")
 
 
 def clock():
@@ -1139,7 +1132,12 @@ def on_keeper(u, _=None):
             bg(timezone, m["text"])
         elif m["text"].startswith("/passphrase"):
             want.clear()
-            bg(passphrase, m["text"])
+            if m["text"].split()[1:] not in ([], ["forget"]):  # typed on the same line
+                bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])
+            passphrase(m["text"])
+        elif "document" not in m and ("passphrase" in want or not want and lock.state() == "locked" and not m["text"].startswith("/")):
+            bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])
+            typed_passphrase(m["text"].strip(), want.pop("passphrase", None))
         elif m["text"] == "/sessions" or m["text"].startswith("/limit"):
             bg(sessions) if m["text"] == "/sessions" else bg(limit, m["text"])
         elif (asked := want.get("action", {}).get("hide")) != "file" and ("document" in m or not asked and re.match(r"\s*(\[\s*\{|# Netscape)|.*\t", m["text"])):
@@ -1149,9 +1147,6 @@ def on_keeper(u, _=None):
         elif want.pop("token", None):
             bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])  # don't keep the token in the chat
             bg(set_token, m["text"].strip())
-        elif (first := want.pop("passphrase", None)) is not None or not want and lock.state() == "locked" and not m["text"].startswith("/"):
-            bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])
-            bg(typed_passphrase, m["text"].strip(), first)
         elif a := want.get("action"):  # an input an action asked for
             if a["hide"]:
                 bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])  # not kept in the chat
@@ -1564,7 +1559,7 @@ else:  # after a restart, ask only for what is missing
     bg(main_topic)
     lock.load()
     if lock.state() == "locked":
-        bg(passphrase, "")
+        passphrase()
 threading.Thread(target=watch, daemon=True).start()
 threading.Thread(target=clock, daemon=True).start()
 threading.Thread(target=collect, daemon=True).start()
