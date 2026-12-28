@@ -1214,9 +1214,10 @@ def on_keeper(u, _=None):
                 if x_host:
                     try:
                         v, host = (ssh_address if x_host == "ssh" else address)(v)  # can take a while
-                    except (ValueError, OSError) as e:
-                        bad = (("An address looks like this: name.example.com, or with a port name.example.com:2222", "That address isn't found, or a service may not reach it.") if x_host == "ssh"
-                               else ("An address looks like this: https://name.example.com", "That address isn't found on the internet."))[isinstance(e, OSError)]
+                    except ValueError:
+                        bad = f"An address looks like this: {'name.example.com, or with a port name.example.com:2222' if x_host == 'ssh' else 'https://name.example.com'}"
+                    except OSError:
+                        bad = "That address isn't found, or a service may not reach it." if x_host == "ssh" else "That address isn't found on the internet."
                     if want.get("action") is not a or a["typed"] is not m:  # they went on to something else, or to another address
                         return
                     if bad:
@@ -1552,7 +1553,7 @@ class Svc(Base):
 
 
 class Proxy(Base):
-    """HTTPS tunnel (CONNECT) to the allowed hosts only."""
+    """A tunnel (CONNECT) to the allowed hosts only: HTTPS, or SSH to the one computer the owner typed."""
     typed = ()  # what the owner typed for this service: a host (https), or host:port (ssh)
     def hosts(self):
         return ALLOW
@@ -1563,7 +1564,7 @@ class Proxy(Base):
 
     def do_CONNECT(self):
         host, _, port = self.path.rpartition(":")
-        if (host not in self.hosts() or port != "443") and self.path not in self.typed:
+        if not host or (host not in self.hosts() or port != "443") and self.path not in self.typed:
             print(f"proxy: blocked {self.path}")
             return self.reply(403)
         try:
@@ -1594,7 +1595,6 @@ class SvcProxy(Proxy):
             self.typed = [*(h for n, h in list(opening) if n == name), services()[name].get("host")]  # in this order: one that is written down meanwhile is in one of them
             return [*bot_catalog()[name].get("hosts", []), *self.typed]
         except (KeyError, ValueError, OSError):  # no key or a wrong one; the installer is down
-            self.typed = ()
             return []
 
 
