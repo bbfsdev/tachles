@@ -67,6 +67,7 @@ def answer(req):
     tools = {t.get("name", "") for t in req.get("tools") or []}
     want = (("mcp__mailbox__read", {}) if said.startswith("[mailbox]") else
             ("mcp__mailbox__" + m[1], json.loads(m[2])) if (m := re.search(r"e2e: tool (\w+) (\{.*\})", said)) else
+            (f"mcp__{m[1]}__{m[2]}", json.loads(m[3])) if (m := re.search(r"e2e: use (\w+) (\w+) (\{.*\})", said)) else
             ("Skill", {"skill": m[1]}) if (m := re.search(r"^\[timer\].*recipe ([\w-]+)|e2e: skill ([\w-]+)", said)) and m[1] else
             ("Skill", {"skill": m[2]}) if m else
             ("mcp__mailbox__open", {"type": m[1], "name": m[2], "title": m[2], "text": m[3]}) if (m := re.search(r"e2e: open (\S+) (\S+) (.+)", said)) else

@@ -5,7 +5,7 @@ import json, os, socket, sys, tempfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keeper.py")
-os.environ.update(TG_KEEPER_TOKEN="k", TG_OWNER_ID="1", TG_AI_TOKEN="", MAILBOX=":memory:", RECIPES=tempfile.mkdtemp())
+os.environ.update(TG_KEEPER_TOKEN="k", TG_OWNER_ID="1", TG_AI_TOKEN="", MAILBOX=tempfile.mkdtemp() + "/m.db", RECIPES=tempfile.mkdtemp())
 src = open(SRC).read().split("\nif TOKEN:\n    threading.Thread(target=poll")[0]
 K = {"__name__": "keeper"}
 exec(compile(src, "keeper.py", "exec"), K)

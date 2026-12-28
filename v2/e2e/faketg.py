@@ -1,5 +1,5 @@
 """A stand-in for the Telegram Bot API, for end-to-end runs. The bots call /bot<token>/<method> as on api.telegram.org;
-a scenario plays the owner through /ctl/message|document|tap and reads every call the bots made with GET /ctl/sent?since=N."""
+a scenario plays the owner through /ctl/message|file|document|tap and reads every call the bots made with GET /ctl/sent?since=N."""
 import itertools
 import json
 import re
@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 lock = threading.Condition()
 gone = set()  # deleted topics
-METHODS = {"sendMessage", "editMessageText", "editMessageReplyMarkup", "deleteMessage", "answerCallbackQuery", "sendDocument", "editForumTopic", "setMySettings", "createForumTopic", "deleteForumTopic"}  # those the keeper may use, all in the real API
+METHODS = {"sendMessage", "editMessageText", "editMessageReplyMarkup", "deleteMessage", "answerCallbackQuery", "sendDocument", "sendPhoto", "sendVoice", "sendVideo", "sendAudio", "editForumTopic", "setMySettings", "createForumTopic", "deleteForumTopic"}  # those the keeper may use, all in the real API
 updates, sent, files, shown, ids = {}, [], {}, {}, itertools.count(1000)  # token -> pending updates; the bots' calls; file_id -> bytes; message_id -> it as shown
 
 
@@ -65,7 +65,7 @@ class H(BaseHTTPRequestHandler):
             return self.reply(400, {"ok": False, "description": "Bad Request: " + ("TOPIC_ID_INVALID" if method.endswith("ForumTopic") else "message thread not found")})
         if method == "deleteForumTopic":
             gone.add(a["message_thread_id"])
-        mid = next(ids) if method in ("sendMessage", "createForumTopic") else a.get("message_id")
+        mid = next(ids) if method.startswith("send") or method == "createForumTopic" else a.get("message_id")
         with lock:
             sent.append({"n": len(sent), "token": token, "method": method, "params": a, "message_id": mid})
             if method in ("sendMessage", "editMessageText", "editMessageReplyMarkup"):  # what a tap on it carries, as in Telegram
@@ -73,7 +73,7 @@ class H(BaseHTTPRequestHandler):
                 if method == "editMessageText" and "reply_markup" not in a:
                     shown[mid].pop("reply_markup", None)
         self.reply(200, {"ok": True, "result": {"message_id": mid, "chat": {"id": a.get("chat_id")}, "text": a.get("text", "")}
-                         if method in ("sendMessage", "editMessageText") else {"message_thread_id": mid} if method == "createForumTopic" else True})
+                         if method in ("sendMessage", "editMessageText") else {"message_id": mid, (k := method[4:].lower()): [f] if k == "photo" else f} if (f := {"file_id": f"s{mid}", "file_unique_id": f"u{mid}"}) and method.startswith("send") else {"message_thread_id": mid} if method == "createForumTopic" else True})
 
     def updates(self, token, a):
         off, end = a.get("offset", 0), time.time() + min(a.get("timeout", 0), 5)
@@ -89,6 +89,11 @@ class H(BaseHTTPRequestHandler):
              **({"message_thread_id": a["thread"], "is_topic_message": True} if a.get("thread") else {})}
         if what == "message":
             push(a["token"], {"message": {**m, "text": a["text"]}})
+        elif what == "file":  # one the owner sends in the assistant's chat: kind, name, content; more: what else the message has
+            fid = f"f{mid}"
+            files[fid] = a["content"].encode()
+            f = {"file_id": fid, "file_unique_id": f"u{mid}", "file_name": a["name"], "file_size": len(files[fid]), "duration": 3}
+            push(a["token"], {"message": {**m, a.get("kind", "document"): [f] if a.get("kind") == "photo" else f, **a.get("more", {})}})
         elif what == "document":
             fid = f"f{mid}"
             files[fid] = a["content"].encode()

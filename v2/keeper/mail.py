@@ -4,6 +4,7 @@ from a message; a message's text never changes and is never an approval."""
 import contextlib
 import itertools
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -18,8 +19,10 @@ FIELDS = {  # what a task is, as in v1 -> what it looks like
 OWN = {"status", "size", "blocked_by"}  # what a task may change itself; the rest is its goal
 OPENS = 5  # new sessions without a word from the owner
 SHOWS = 10  # texts, files and topics a session shows the owner without a word from them
-FILES = 100_000_000  # bytes one session's files may take
+FILES = 200_000_000  # bytes the files one session made may take
+ALL_FILES = 1_000_000_000  # ... and all files together: then the longest unused go
 THEIRS = "(sender = ? OR recipient = ? AND status NOT IN ('held', 'stopped'))"  # what a session may see: not what the owner hasn't let through
+UNUSED = "id NOT IN (SELECT file FROM mail WHERE file IS NOT NULL AND status IN ('new', 'unread', 'held'))"  # no message that waits carries it
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS addresses (address TEXT PRIMARY KEY, type TEXT, title TEXT, parent TEXT, ai TEXT, max INTEGER, key TEXT UNIQUE, opened REAL, closed REAL,
   busy INTEGER DEFAULT 0, cuts INTEGER DEFAULT 0);  -- in the middle of a turn; failed the last time
@@ -50,6 +53,8 @@ class Mailbox:
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        self.files = f"{path}.files"  # what is in them, by number; not in the database, so not in the backup
+        os.makedirs(self.files, exist_ok=True)
         self.lock = threading.RLock()
         self.leaving = threading.Lock()  # one hide or close at a time: Telegram is asked in the middle
         with self.together():
@@ -57,6 +62,12 @@ class Mailbox:
             for c in {"topic", *FIELDS, "ended", "proof"} - have:  # topic: the owner's Telegram topic for it; ended: how it was closed; proof: the message that says it's done, not answered yet
                 self.run(f'ALTER TABLE addresses ADD COLUMN "{c}"')
             self.run("UPDATE addresses SET done_when = nullif(trim(done_when), '')")  # it is compared word for word
+            if "size" not in {c["name"] for c in self.rows("SELECT name FROM pragma_table_info('files')")}:
+                self.run("ALTER TABLE files ADD COLUMN size INTEGER")
+                self.run("ALTER TABLE files ADD COLUMN tg TEXT")  # Telegram's own name of it, if it was in a chat
+                for f in self.rows("SELECT * FROM files"):  # they were in here
+                    self.store(f["id"], f["data"])
+                self.run("UPDATE files SET size = length(data), data = NULL")
             if "pri" not in have:
                 self.run("UPDATE addresses SET pri = 'P2', status = 'new', since = date(opened, 'unixepoch') WHERE type = 'task'")
         self.tell = lambda address, text: None  # the keeper's word in that topic
@@ -237,20 +248,45 @@ class Mailbox:
             for i in old:
                 self.run("DELETE FROM messages WHERE id = ?", i)
                 self.run("DELETE FROM statuses WHERE message = ?", i)
-            self.run("DELETE FROM files WHERE (fetched < ? OR fetched IS NULL AND time < ?) AND id NOT IN (SELECT file FROM mail WHERE file IS NOT NULL AND status IN ('new', 'unread', 'held'))", now - 30 * day, now - 90 * day)
+            self.forget(self.rows(f"SELECT id FROM files WHERE (fetched < ? OR fetched IS NULL AND time < ?) AND {UNUSED}", now - 30 * day, now - 90 * day))
 
-    def put_file(self, who, name, data):
-        """-> its number, or None when the caller's files take too much already."""
-        if self.row("SELECT total(length(data)) AS n FROM files WHERE owner = ?", who)["n"] + len(data) > FILES:
-            return None
-        return self.run("INSERT INTO files (owner, name, data, time) VALUES (?, ?, ?, ?)", who, name, data, time.time()).lastrowid
+    def store(self, i, data):
+        with open(f"{self.files}/{i}", "wb") as f:
+            f.write(data)
+
+    def forget(self, files):
+        for f in files:
+            self.run("DELETE FROM files WHERE id = ?", f["id"])
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(f"{self.files}/{f['id']}")
+
+    def put_file(self, who, name, data, tg=None):
+        """-> its number, or None when there is no room. tg: it came from the owner, in Telegram: not counted as the session's own."""
+        taken = lambda where, *a: self.row(f"SELECT total(size) AS n FROM files WHERE {where}", *a)["n"] + len(data)
+        with self.together():
+            if not tg and taken("owner = ? AND tg IS NULL", who) > FILES:
+                return None
+            old = iter(self.rows(f"SELECT id FROM files WHERE {UNUSED} ORDER BY ifnull(fetched, time)"))
+            while taken("1") > ALL_FILES:
+                if not (f := next(old, None)):
+                    return None
+                self.forget([f])
+            i = self.run("INSERT INTO files (owner, name, size, time, tg) VALUES (?, ?, ?, ?, ?)", who, name, len(data), time.time(), tg).lastrowid
+            self.store(i, data)
+        return i
+
+    def file_in_chat(self, who, tg):
+        """The number of a file that was in this session's chat, by Telegram's name of it."""
+        return next((f["id"] for f in self.rows("SELECT id FROM files WHERE tg = ? AND owner = ? ORDER BY id DESC", tg, who) if os.path.exists(f"{self.files}/{f['id']}")), None)
 
     def take_file(self, who, i):
         """Only its owner or the receiver of a message that carries it (not one still held) gets a file."""
         f = self.row(f"SELECT * FROM files WHERE id = ? AND (owner = ? OR id IN (SELECT file FROM mail WHERE {THEIRS}))", i, who, who, who)
-        if f:
-            self.run("UPDATE files SET fetched = ? WHERE id = ?", time.time(), i)
-        return f
+        if not f or not os.path.exists(p := f"{self.files}/{f['id']}"):  # the second: after a restore
+            return None
+        self.run("UPDATE files SET fetched = ? WHERE id = ?", time.time(), i)
+        with open(p, "rb") as data:
+            return {**dict(f), "data": data.read()}
 
     # --- limits
 

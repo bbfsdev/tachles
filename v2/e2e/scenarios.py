@@ -797,9 +797,6 @@ def soon():
 def events_from_two_sources():
     """WhatsApp and a made-up mail go the same way: collected, sorted by an AI without tools, then a task, an update, news. Only chats the owner ticked."""
     send("/extensions")
-    tap(said("Tap to turn on"), "^Fake mail$")
-    said("Fake mail is on")
-    send("/extensions")
     tap(said("Tap to turn on"), "^WhatsApp$")
     said("Starting WhatsApp")
     link_whatsapp("whatsapp", "WhatsApp", "+972 50 000 0001")
@@ -833,6 +830,36 @@ def events_from_two_sources():
     ai_result("RESULT: .*about: e2e news sale")
     assert "end sorter: 0" in docker("logs", f"{P}-claude-bot-1") and "sorter has tools" not in docker("logs", f"{P}-fakeclaude-1")
     assert "just chatting" not in in_bot("sh", "-c", "grep -rl 'Answer with only a JSON list' ~/.claude/projects ~/sessions 2>/dev/null | xargs -r cat; true"), "the sorter's conversation was kept"
+
+
+def files_in_the_chat():
+    """The owner's file: the assistant opens it, sends one back, gives it to a service after a tap, gets the service's; a voice note comes as words."""
+    file = lambda **a: ctl("file", token=AT, **a)
+    file(name="list.txt", content="milk and eggs", more={"caption": "keep this"})
+    ai_said(r"e2e echo: \[file (\d+): document «list.txt», 0.0 MB, 0:03\] keep this")
+    i = re.search(r"\[file (\d+)", ai_said("document «list.txt»")["params"]["text"])[1]
+    send(f"e2e: run mailfile get {i}", token=AT)
+    ai_result(f"RESULT: files/{i}-list.txt")
+    assert in_bot("cat", f"/home/bot/work/files/{i}-list.txt") == "milk and eggs"
+    start_over()
+    send(f"e2e: show {i}", token=AT)
+    m = wait(lambda c: c["method"] == "sendDocument" and "milk and eggs" in c["params"].get("document", ""), "the file back", since=start)
+    file(name="more.txt", content="x", more={"caption": "and add this", "reply_to_message": {"message_id": m["message_id"], "document": {"file_id": f"s{m['message_id']}", "file_unique_id": f"u{m['message_id']}"}}})
+    ai_said(rf"e2e echo: \[in reply to file {i}: .*\] \[file \d+: document «more.txt».*and add this")
+    file(kind="voice", name="v.ogg", content="sound")
+    ai_said("no service for that is on")
+    send("/extensions")
+    tap(said("Tap to turn on"), "^Fake mail$")
+    said("Fake mail is on")
+    start_over()
+    send(f"e2e: use fakemail attach {json.dumps({'file': int(i)})}", token=AT)
+    q = said("Fake mail: «Send this file\\?»")
+    assert "milk and eggs" in wait(lambda c: c["method"] == "sendDocument", "the file with the question", since=start)["params"]["document"]
+    tap(q, "^Send$")
+    r = re.search(r"file (\d+)", ai_result("RESULT: sent; the receipt is file")["params"]["text"])[1]
+    send(f"e2e: run mailfile get {r}", token=AT)
+    ai_result("RESULT: files/.*receipt.txt")
+    assert in_bot("cat", f"/home/bot/work/files/{r}-receipt.txt") == "receipt for milk and eggs"
 
 
 def recipes_and_reminders():
@@ -992,6 +1019,7 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
     ],
     "events": [
         ("Claude turned on: the real bot built and started", claude_on),
+        ("files: the owner's in the chat, one back, one to a service after a tap and its own back; a voice note", files_in_the_chat),
         ("events from two sources: sorted by an AI without tools into a task, an update and news; only from ticked chats", events_from_two_sources),
     ],
     "slow": [
