@@ -108,6 +108,10 @@ class Events(Assistant):
                 print(f"events: {type(e).__name__}")
                 self.run("UPDATE sources SET told = NULL WHERE name = ?", name)
 
+    def look_again(self):
+        """At those that failed, now: the owner unlocked what the services keep."""
+        self.run("UPDATE sources SET next = 0 WHERE fails AND name != 'sorter'")
+
     # --- the sorter
 
     WHAT = {**Assistant.WHAT, "sorter": "looks of the AI at what is new"}

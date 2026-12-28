@@ -36,6 +36,7 @@ class Svc(BaseHTTPRequestHandler):
         if p == "/watched": return self.out(200, {"next": {"text": "Needs you.", "action": {"name": "status"}}})
         if p == "/menu": return self.out(200, {"next": {"text": "Pick one", "actions": [{"name": "addkey", "title": "Key for a.com", "args": {"label": "a.com"}},
             {"name": "drop", "title": "Drop a.com", "args": {"site": "a.com"}}, {"name": "unlisted", "title": "X"}]}})
+        if p == "/opts" and shut: return self.out(503, {"next": {"text": "Locked: type your passphrase in the keeper chat"}})
         if p == "/opts": return self.out(200, [{"id": "a", "name": "Alpha", "on": True}, {"id": "b", "name": "Beta"}])
         if p == "/redir": return self.out(302, None, {"Location": f"http://127.0.0.1:{LEAK.server_port}/leak"})
         if p == "/start-oauth": return self.out(200, {"next": {"text": "Open https://example.com/auth and sign in.", "action":
@@ -45,6 +46,7 @@ class Svc(BaseHTTPRequestHandler):
         if p == "/loop2": return self.out(200, {"next": {"text": "again", "action": {"name": "loop2", "method": "GET", "path": "/loop2", "args": {"x": 1}, "input": {"required": ["x"]}}}})
         if p == "/boom": return self.out(500, None)
         return self.out(200, {"ok": True, "path": self.path, "body": json.loads(body) if body else None})
+shut = []
 class Leak(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self): calls.append(("LEAKED", self.path, None, self.headers.get("Authorization"))); self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
@@ -553,6 +555,9 @@ check("... nor after a tap on the service's action", typed("correct horse batter
 L.main = None; check("lost: forgotten on the owner's word, then a new one gives other keys", typed("/passphrase forget", "Forgotten") and os.path.exists(L.FILE + ".old") and getkey("FA") == 404 and typed("/passphrase", "Choose") and typed("ten chars!", "once more") and typed("ten chars!", "Passphrase set.") and getkey("FA") not in (k1, 404, 423))
 typed("/passphrase", "Unlocked"); os.remove(L.FILE); L.main = None; check("a guess after it was forgotten isn't the new one", not L.unlock("a guess") and L.state() == "off")
 typed("/passphrase", "Choose"); typed("caf\u00e9 long enough", "once more"); tap("x:no:fake", 779); check("a No to something else doesn't end the choice; an accent typed on another keyboard is the same", typed("cafe\u0301 long enough", "Passphrase set."))
+L.main = None; K["MAIL"].source("slow"); K["MAIL"].run("UPDATE sources SET fails = 9, next = ? WHERE name = 'slow'", time.time() + 3600); shut.append(1); sent.clear(); K["run_action"]("fake", {"name": "pick", "title": "Pick", "method": "PUT", "path": "/scope", "input": {"required": ["ids"], "properties": {"ids": {"x-options": "/opts"}}}}, {})
+check("locked: a list says so", says("Pick: Locked: type"))
+shut.clear(); check("unlocked: a source that failed meanwhile is looked at now, not an hour later", typed("caf\u00e9 long enough", "Unlocked.") and K["MAIL"].source("slow")["next"] == 0); K["MAIL"].run("DELETE FROM sources WHERE name = 'slow'")
 check("a message right behind the right one is not a wrong one", L.unlock("hello"))
 L.main = None; os.remove(L.FILE); K["want"].clear(); acts_, K["actions"] = K["actions"], lambda n, p: (msg("/passphrase"), K["handlers"].update({n: {"0": FEATURES[0]}})); cat_, K["catalog"] = K["catalog"], lambda: {"fake": {"features": "/f"}}
 K["handlers"].pop("fake", None); sent.clear(); n0 = len(calls); K["tap_action"]("fake", "0"); K["actions"], K["catalog"] = acts_, cat_

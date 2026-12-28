@@ -383,6 +383,15 @@ def address(text):
 opening = []  # (service, host) the owner typed, while the action that got it runs
 
 
+def why(err):
+    """What a service's refusal says."""
+    try:
+        out = json.loads(err.read() or b"{}")
+        return out.get("error") or out.get("next", {}).get("text") or f"HTTP {err.code}"
+    except (ValueError, AttributeError):  # not a JSON object: an HTML error page
+        return f"HTTP {err.code}"
+
+
 def run_action(name, f, args=None, asked=False, host=None):
     """A tap on one: ask each input it needs in the chat (text, a secret, a file, buttons or a tick list), "Sure?" if it
     changes something without asking anything, then show its answer; an answer's "next" says what to do then. host: the owner typed it
@@ -397,7 +406,11 @@ def run_action(name, f, args=None, asked=False, host=None):
             return say(f"{title}: not done.") if (c := choose(q, [str(o) for o in p["enum"]])) is None else more(p["enum"][c])
         hide = "file" if p.get("x-file") else "secret" if p.get("x-secret") else ""
         if "x-options" in p:
-            return locked(ticks, q, gw(name, p["x-options"]), more)
+            try:
+                items = gw(name, p["x-options"])
+            except urllib.error.HTTPError as err:  # e.g. locked
+                return say(f"{title}: {why(err)}"[:4000])
+            return locked(ticks, q, items, more)
         if p.get("x-host"):
             q = f"{seen(q)}\nThe address you type is opened for {bot_catalog()[name]['title']}, and no other."
         for w in [w for w in want if w != "passphrase"]:  # a slow action may ask only now: what is typed is still the new passphrase
@@ -414,10 +427,7 @@ def run_action(name, f, args=None, asked=False, host=None):
         if host:
             service(name, host=host)
     except urllib.error.HTTPError as err:
-        try:
-            out = json.loads(err.read() or b"{}").get("error") or f"HTTP {err.code}"
-        except (ValueError, AttributeError):  # not a JSON object: an HTML error page
-            out = f"HTTP {err.code}"
+        out = why(err)
     finally:
         opening.remove((name, host))
     nxt = out.pop("next", None) if isinstance(out, dict) else None
@@ -699,6 +709,7 @@ def typed_passphrase(text):
         def go():
             if right := lock.unlock(text, new=first is not None):
                 want.pop("passphrase", None)
+                MAIL.look_again()
             say(("Unlocked." if first is None else "Passphrase set.") if right else "That isn't the passphrase. Type it again.")
         return bg(go)
     good = not first and len(text) >= 10 and text[0] != "/"
