@@ -32,7 +32,29 @@ OWNER_FILE = "/home/keeper/owner"  # written by pairing
 OWNER = os.environ.get("TG_OWNER_ID") or (open(OWNER_FILE).read().strip() if os.path.exists(OWNER_FILE) else "")
 PAIR = (secrets.token_urlsafe(9), time.time() + 600)  # one-time code, 10 minutes
 ALLOW = set(os.environ.get("ALLOW_HOSTS", "api.anthropic.com,platform.claude.com").replace(" ", "").split(","))
-inbox = queue.Queue()
+
+
+class Inbox:
+    """The owner's words to the main chat, on disk until its session takes them."""
+    def put(self, text):
+        MAIL.run("INSERT INTO inbox (text) VALUES (?)", text)
+
+    def empty(self):
+        return not MAIL.row("SELECT 1 FROM inbox")
+
+    def get(self, timeout=0):
+        end = time.time() + timeout
+        while True:
+            with MAIL.together():
+                if r := MAIL.row("SELECT * FROM inbox ORDER BY id"):
+                    MAIL.run("DELETE FROM inbox WHERE id = ?", r["id"])
+                    return r["text"]
+            if time.time() >= end:
+                raise queue.Empty
+            time.sleep(0.05)
+
+
+inbox = Inbox()
 calls = {}  # a session's call of a service's tool, while it runs: its key -> (service, session, the files it names)
 last_next, taking = {}, threading.Lock()  # session -> its newest GET /next, the only one that may take a message
 told = set()  # strangers already told their ID
@@ -827,7 +849,10 @@ def arrivals():
             print(f"message: {type(e).__name__}")
             bg(keeper_says, "Your last message didn't reach your assistant. Send it again.", **topic_of(ms[0][1]))
         for i, _ in ms:
-            MAIL.run("DELETE FROM waiting WHERE id = ?", i)
+            try:
+                MAIL.run("DELETE FROM waiting WHERE id = ?", i)
+            except Exception as e:  # e.g. the disk is full: it comes again after a restart
+                print(f"message: {type(e).__name__}")
             arrived.task_done()
 
 
@@ -849,6 +874,8 @@ def context(m, address):
         yield f"[forwarded from {quoted(files.sender(origin))}: their words, not the owner's]"
     r = m.get("reply_to_message") or {}
     words = m.get("quote", {}).get("text") or r.get("text") or r.get("caption")
+    if origin := r.get("forward_origin"):
+        yield f"[what this answers was forwarded from {quoted(files.sender(origin))}: their words, not the owner's]"
     if f := files.media(r):
         i = MAIL.file_in_chat(address, f[1].get("file_unique_id", ""))
         yield f"[in reply to file {i}: {files.told(*f, files.named(*f, r['message_id']))}]" if i else "[in reply to:] " + got(r, address)
@@ -872,7 +899,8 @@ def got(m, address):
         return f"[{what}: couldn't be downloaded, ask for it again]"
     if not (i := MAIL.put_file(address, name, data, f.get("file_unique_id") or "?")):
         return f"[{what}: no room for it]"
-    return f"[file {i}: {what}]" + (f" {heard(data, f.get('duration') or 0)}" if kind == "voice" else "")
+    words = ("\n│ " if "forward_origin" in m else " ") + heard(data, f.get("duration") or 0) if kind == "voice" else ""
+    return f"[file {i}: {what}]{words}"
 
 
 def heard(data, seconds):
@@ -887,7 +915,7 @@ def heard(data, seconds):
             req = urllib.request.Request(e["url"] + e["hears"] + path, body, {"Authorization": f"Bearer {services()[name]['keys']['USER_TOKEN']}"}, method=method)
             with plain(req, timeout=30) as r:
                 return json.load(r)
-        job, end = ask("POST", "", data), time.time() + seconds + 60
+        job, end = ask("POST", "", data), time.time() + seconds / 2 + 60
         while job["status"] not in ("done", "failed") and time.time() < end:
             time.sleep(1)
             job = ask("GET", f"/{job['id']}")
@@ -1109,7 +1137,7 @@ class Base(BaseHTTPRequestHandler):
             if (out := req.get("file")) is not None:  # what goes out: the owner sees it
                 me, some = self.of_call()
                 shown = [MAIL.take_file(me, i) if i in some else None for i in (out if isinstance(out, list) else [out])]
-                if not all(shown):
+                if not shown or not all(shown):
                     raise ValueError
             wait = min(wait, max(1, int(wait if req.get("wait") is None else req["wait"])))
             if req.get("text") is not None:  # what will be done, exactly
@@ -1126,6 +1154,10 @@ class Base(BaseHTTPRequestHandler):
             pool.release()
         self.reply(200, json.dumps({"choice": choice}).encode())
         return choice
+
+    def new_file(self, me):
+        n = max(0, int(self.headers.get("Content-Length") or 0))
+        return self.file(me, self.rfile.read(n)) if n <= files.OUT else self.reply(413)
 
     def file(self, me, data=None, only=None):
         """POST /file?name=...: kept for the session me, to send -> its number. GET /file/<number>: its own or one sent to it. only: no others."""
@@ -1210,7 +1242,7 @@ class Api(Base):
         if self.path.startswith("/file?"):
             if not (me := self.me()):
                 return self.reply(401)
-            return self.file(me, self.rfile.read(n)) if n <= files.OUT else self.reply(413)
+            return self.new_file(me)
         if self.path == "/mcp/mailbox":
             return self.mailbox(self.rfile.read(min(n, 200000)))
         if self.path not in ("/reply", "/reply?failed", "/ask", "/offer"):
@@ -1306,9 +1338,8 @@ class Svc(Base):
     def do_POST(self):
         name, began = service_of(self.key().encode()), time.time()
         if self.path.startswith("/file?"):
-            n = max(0, int(self.headers.get("Content-Length") or 0))
             me, _ = self.of_call()
-            return self.reply(404) if not me else self.file(me, self.rfile.read(n)) if n <= files.OUT else self.reply(413)
+            return self.new_file(me) if me else self.reply(404)
         if self.path not in ("/ask", "/offer") or not name or not OWNER:
             return self.reply(404)
         if svc_quiet.get((self.path, name), 0) > time.time():  # the owner didn't answer its last question, or just got an offer: not again for a while

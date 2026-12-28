@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS statuses (id INTEGER PRIMARY KEY AUTOINCREMENT, messa
 CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, name TEXT, data BLOB, time REAL, fetched REAL);
 CREATE TABLE IF NOT EXISTS updates (id INTEGER PRIMARY KEY AUTOINCREMENT, address TEXT, time REAL, who TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS waiting (id INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT);  -- the owner's, from Telegram, while its file or one before it is fetched
+CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT);  -- the owner's words to the main chat, not taken yet
 CREATE TABLE IF NOT EXISTS times (name TEXT PRIMARY KEY, time REAL);
 CREATE INDEX IF NOT EXISTS by_message ON statuses (message);
 CREATE INDEX IF NOT EXISTS by_pair ON messages (pair);
@@ -63,7 +64,7 @@ class Mailbox:
             for c in {"topic", *FIELDS, "ended", "proof"} - have:  # topic: the owner's Telegram topic for it; ended: how it was closed; proof: the message that says it's done, not answered yet
                 self.run(f'ALTER TABLE addresses ADD COLUMN "{c}"')
             self.run("UPDATE addresses SET done_when = nullif(trim(done_when), '')")  # it is compared word for word
-            if "size" not in {c["name"] for c in self.rows("SELECT name FROM pragma_table_info('files')")}:
+            if moved := "size" not in {c["name"] for c in self.rows("SELECT name FROM pragma_table_info('files')")}:
                 self.run("ALTER TABLE files ADD COLUMN size INTEGER")
                 self.run("ALTER TABLE files ADD COLUMN tg TEXT")  # Telegram's own name of it, if the owner sent it
                 self.run("ALTER TABLE files ADD COLUMN shown TEXT")  # ... of its copy, if it was shown to them
@@ -73,6 +74,8 @@ class Mailbox:
             self.forget([f for f in self.rows("SELECT id FROM files") if not os.path.exists(f"{self.files}/{f['id']}")])  # not in a backup
             if "pri" not in have:
                 self.run("UPDATE addresses SET pri = 'P2', status = 'new', since = date(opened, 'unixepoch') WHERE type = 'task'")
+        if moved:
+            self.db.execute("VACUUM")  # else the file keeps its size, and the backups too
         self.tell = lambda address, text: None  # the keeper's word in that topic
         self.on_show = lambda text, file, topic: None  # a session shows the owner something
         self.on_topic = lambda address: None  # the owner wants to talk to it directly
@@ -285,11 +288,10 @@ class Mailbox:
     def take_file(self, who, i):
         """Only its owner or the receiver of a message that carries it (not one still held) gets a file."""
         f = self.row(f"SELECT * FROM files WHERE id = ? AND (owner = ? OR id IN (SELECT file FROM mail WHERE {THEIRS}))", i, who, who, who)
-        if not f or not os.path.exists(p := f"{self.files}/{f['id']}"):  # the second: after a restore
-            return None
-        self.run("UPDATE files SET fetched = ? WHERE id = ?", time.time(), i)
-        with open(p, "rb") as data:
-            return {**dict(f), "data": data.read()}
+        if f:
+            with contextlib.suppress(FileNotFoundError), open(f"{self.files}/{f['id']}", "rb") as data:  # gone just now
+                self.run("UPDATE files SET fetched = ? WHERE id = ?", time.time(), i)
+                return {**dict(f), "data": data.read()}
 
     # --- limits
 

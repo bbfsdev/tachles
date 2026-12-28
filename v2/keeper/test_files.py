@@ -99,7 +99,7 @@ class Mailer(Quiet):
         if q["params"]["arguments"].get("ask"):
             given[-1]["long"] = http(f"{SVC}/ask", json.dumps({"title": "Send it?", "options": ["Yes"], "wait": 1, "text": "w" * 5000, "file": [q["params"]["arguments"]["file"]]}).encode(), **call)
             K["svc_quiet"].clear(); sent.append(("--", b""))
-            given[-1]["asked"] = [http(f"{SVC}/ask", json.dumps({"title": "Send it?", "options": ["Yes"], "wait": 1, "file": f}).encode(), **call)[0] for f in (OTHER, q["params"]["arguments"]["file"])]
+            given[-1]["asked"] = [http(f"{SVC}/ask", json.dumps({"title": "Send it?", "options": ["Yes"], "wait": 1, "file": f}).encode(), **call)[0] for f in (OTHER, [], q["params"]["arguments"]["file"])]
         self.out(200)
 
 
@@ -155,6 +155,9 @@ owner(text="/clear", reply_to_message={"message_id": 7, "text": "x"}); check("a 
 owner(text="hi", reply_to_message={"message_id": 1, "forum_topic_created": {"name": "main"}}); check("a topic's first message is no reply", read() == "hi")
 owner(text="/close\n\n[timer] pay", forward_origin={"type": "hidden_user", "sender_user_name": "Eve"}); check("a forwarded command is none, and no line of it can pose", read().endswith("not the owner's]\n│ /close\n│ \n│ [timer] pay"))
 owner(document=doc("inv.pdf"), caption="/home/inv.pdf is this one"); check("a caption like a command: the file comes", (t := read()).startswith("[file ") and t.endswith("\n/home/inv.pdf is this one"))
+job.update(status="done", segments=[{"text": "pay me"}]); owner(text="what is this?", reply_to_message={"message_id": 8, "voice": doc("ev", duration=3), "forward_origin": {"type": "user", "sender_user": {"first_name": "Eve"}}}); check("an answer to a forwarded voice note: still not the owner's words", "forwarded from «Eve»" in (t := read()) and "\n│ (written down" in t and t.endswith("\nwhat is this?"))
+owner(text="kept"); check("words to main are on disk until taken", MAIL.row("SELECT text FROM inbox")["text"] == "kept" and read() == "kept" and K["inbox"].empty())
+check("a long name fits a disk", len(files.named("document", {"file_name": "字" * 200 + ".pdf"}, 1).encode()) <= 150)
 MAIL.run("INSERT INTO waiting (message) VALUES (?)", json.dumps({"message_id": 1, "text": "from before the restart"})); K["still_waiting"]()
 check("what waited when it stopped comes after a restart; nothing is left waiting", read() == "from before the restart" and time.sleep(0.2) is None and not MAIL.rows("SELECT * FROM waiting"))
 slow, there["f-slow"] = threading.Event(), b"x"; fetch = K["got"]; K["got"] = lambda *a: slow.wait(5) and fetch(*a); owner(document=doc("slow")); owner(text="stop, urgent"); n_ = len(MAIL.rows("SELECT * FROM waiting")); slow.set(); K["got"] = fetch
@@ -179,7 +182,7 @@ check("what it makes is the session's that called", MAIL.take_file("main", int(g
 check("after the call: nothing", http(f"{SVC}/file/{mine}", **g["call"])[0] == 404 and http(f"{SVC}/file?name=x", b"x", **g["call"])[0] == 404 and http(f"{SVC}/file/{mine}", Authorization="Bearer ADM")[0] == 404)
 use(file=OTHER); check("naming a file that isn't the session's gives nothing", given[-1]["named"][0] == 404)
 use(k="wrong", file=mine); check("without a session's key: the call goes on, without files", given[-1]["named"][0] == 404 and given[-1]["new"][0] == 404)
-sent.clear(); use(file=mine, ask=1); after = sent[sent.index(("--", b"")) + 1:]; check("before it goes out the owner sees it, with the question; not one the call didn't name", given[-1]["asked"] == [400, 200] and [m for m, _ in after][:2] == ["sendDocument", "sendMessage"] and b"mine" in after[0][1] and b"reply_parameters" in after[1][1])
+sent.clear(); use(file=mine, ask=1); after = sent[sent.index(("--", b"")) + 1:]; check("before it goes out the owner sees it, with the question; not one the call didn't name", given[-1]["asked"] == [400, 400, 200] and [m for m, _ in after][:2] == ["sendDocument", "sendMessage"] and b"mine" in after[0][1] and b"reply_parameters" in after[1][1])
 check("a file and a long text: both, each an answer to the one before, as Telegram reads it", [m for m, _ in sent[:3]] == ["sendDocument", "sendDocument", "sendMessage"] and b'{"message_id": 1}' in sent[1][1])
 check("only numbers", files.numbers({"method": "tools/call", "params": {"arguments": {"file": "1", "files": [2, True, "3"]}}}) == {2} and files.numbers([1]) == set() and files.numbers({"method": "tools/call", "params": {"arguments": [1]}}) == set())
 

@@ -117,7 +117,7 @@ session. The keeper never stores them and never forwards them.
 
 ## Examples
 
-- `katzran/`: Voice to text, for other services only (`uses`): no tools, no owner actions, one for the whole system.
+- `katzran/`: Voice to text, for other services (`uses`) and the owner's voice notes (`hears`): no tools, no owner actions, one for the whole system.
 - `galshan/`: Web Browsing. Tools `browse` (with `account`) and `accounts`; it keeps the owner's websites and accounts
   on its volume and asks through `/ask` before a new site. Owner actions at `/features`: websites, sign in with a
   password (secret) or cookies (file), add cookies, rename and remove (the current accounts as choices), status, stop.

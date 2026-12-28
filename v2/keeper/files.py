@@ -15,7 +15,7 @@ def media(m):
 def named(kind, f, n):
     """Its name, which someone else may have chosen: no path, no quotes or brackets that end what the keeper writes around it."""
     name = f.get("file_name") or f"{kind}-{n}.{KINDS[kind] or 'bin'}"
-    return re.sub(r"[\x00-\x1f\x7f/\\«»\[\]\u200b-\u200f\u2028-\u202e\u2060-\u2069]", "_", name)[-100:]
+    return re.sub(r"[\x00-\x1f\x7f/\\«»\[\]\u200b-\u200f\u2028-\u202e\u2060-\u2069]", "_", name).encode()[-150:].decode(errors="ignore")  # a disk takes names of up to 255 bytes
 
 
 def told(kind, f, name):

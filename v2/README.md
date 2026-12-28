@@ -13,7 +13,7 @@ Recipes and timers (`keeper/timers.py`): a recipe is a standard skill, `<name>/S
 
 Events (`keeper/events.py`): what happened outside, the same from every source (a service with `events` in its entry, catalog/README.md). The keeper asks each source every 3 minutes from 7 to 23 and keeps every event once. All that wait go together to the sorter, at most every 5 minutes and only if there are any: an AI session with no tools, nothing kept, a cheaper model. By the recipe `sort-events` it answers with a list, and the keeper applies it: nothing, news (for the morning summary), an update of a task, or a new task (at most 5 without a word from the owner). At 60 runs a day the owner is asked whether it goes on. Until the owner picks places at a source, nothing is collected there.
 
-Backup: `backup.sh` (run it daily) copies the volumes and `secrets.env` to `~/tachles-v2-backups`, the last 7 kept. It holds keys: keep it private. Restore one volume, with every container that uses it stopped (on a new machine, first copy the backup's `secrets.env` to `v2/`):
+Backup: `backup.sh` (run it daily) copies the volumes and `secrets.env` to `~/tachles-v2-backups`, the last 7 kept; the files from the chats are not in it. It holds keys: keep it private. Restore one volume, with every container that uses it stopped (on a new machine, first copy the backup's `secrets.env` to `v2/`):
 
     gzip -t <backup>/<volume>.tgz && docker run --rm -i -v <volume>:/d alpine:3 sh -c 'find /d -mindepth 1 -delete; tar xz -C /d' < <backup>/<volume>.tgz
 
