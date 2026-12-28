@@ -678,7 +678,7 @@ def passphrase(text="", send=lambda text: bg(say, text)):
         want["passphrase"] = ""
     send("Unlocked. The passphrase is needed again only after the machine restarts." if now == "open" else
        "Locked since the restart. Type your passphrase here; it is deleted from the chat.\nLost it? /passphrase forget, then connect each service again." if now == "locked" else
-       "Choose a passphrase, 12 characters or more. Each service that supports it encrypts its keys with it, on this machine and in the backups from then on. "
+       "Choose a passphrase, 10 characters or more. Each service that supports it encrypts its keys with it, on this machine and in the backups from then on. "
        "You type it again only after the machine restarts.\nSave it in your password manager first: if it is lost, every such service has to be connected again.")
 
 
@@ -701,9 +701,9 @@ def typed_passphrase(text):
                 want.pop("passphrase", None)
             say(("Unlocked." if first is None else "Passphrase set.") if right else "That isn't the passphrase. Type it again.")
         return bg(go)
-    good = not first and len(text) >= 12 and text[0] != "/"
+    good = not first and len(text) >= 10 and text[0] != "/"
     want["passphrase"] = text if good else ""
-    bg(say, "Type the new passphrase once more." if good else "The two differ. Choose it again." if first else "12 characters or more, not starting with /. Choose another.")
+    bg(say, "Type the new passphrase once more." if good else "The two differ. Choose it again." if first else "10 characters or more, not starting with /. Choose another.")
 
 
 def clock():
