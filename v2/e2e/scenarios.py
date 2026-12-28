@@ -880,6 +880,140 @@ def files_in_the_chat():
     said("https://example.com/mail: open, example.org: closed")
 
 
+DEV_TOKEN = "github_pat_E2E_SECRET_COOKIE_VALUE_0000"  # the fake Git host's
+dev = lambda tool, **a: mcp_text("dev", tool, {"task": "fix-login", **a} if tool != "job" and "login" not in tool else a)
+
+
+def dev_connected():
+    send("/extensions")
+    tap(said("Tap to turn on"), "^Development$")
+    key = re.search(r"ssh-ed25519 [\w+/=]+", said("The machine isn't connected. Once, as root on it", timeout=300)["params"]["text"])[0]
+    assert "isn't connected" in dev("run", command="id")
+    machine = f"{P}-dev-fakemachine-1"
+    tap(menu("Development"), "^Connect$")
+    said("The machine's key is SHA256:")
+    tap(said("Is it the same key"), "^No$")
+    said("Not connected")
+    for allowed in (False, True):  # before and after the owner's commands there
+        if allowed:
+            docker("exec", machine, "sh", "-c", f"echo 'restrict {key}' > /etc/ssh/tachles-dev.keys")
+        tap(menu("Development"), "^Connect$")
+        q = said("The machine's key is SHA256:")
+        real = docker("exec", machine, "ssh-keygen", "-lf", "/etc/ssh/ssh_host_ed25519_key.pub").split()[1]
+        assert real in q["params"]["text"], real
+        tap(said("Is it the same key"), "^Yes, the same$")
+        said("without root" if allowed else "Permission denied")
+
+
+def dev_runs():
+    r = dev("run", command="id -un; cd ~ && pwd; echo \"«it's»\" > a; cat a; exit 4")
+    assert "tachles-dev\n/home/tachles-dev\n«it's»" in r and "[exit code 4]" in r, r
+    r = dev("run", command="for i in 1 2 3 4 5 6 7 8 9; do echo step $i; sleep 1; done", wait=1)
+    j = re.search(r"job ([0-9a-f]{16})", r)[1]
+    assert "step 1" in r and "step 9" not in r and "still running" in r, r
+    assert "step 9" in (r := dev("job", job=j, wait=30)) and "[exit code 0]" in r, r
+    j = re.search(r"job ([0-9a-f]{16})", dev("run", command="sleep 777 & sleep 778", wait=0))[1]
+    assert "stopped" in dev("job", job=j, stop=True) and "sleep77" not in docker("exec", f"{P}-dev-fakemachine-1", "sh", "-c", "cat /proc/[0-9]*/cmdline | tr -d '\\0'")
+    assert "written" in dev("file_write", path="src/x.py", text="a = 1\n") and "written" in dev("file_write", path="src/x.py", old="1", new="2") and "a = 2" in dev("file_read", path="src/x.py")
+    assert "task: small letters" in dev("run", task="../..", command="id")
+    docker("exec", f"{P}-dev-fakemachine-1", "sh", "-c", "rm /etc/ssh/ssh_host_*; ssh-keygen -qA; kill -HUP $(pgrep -o sshd || echo 7)")  # another machine in its place
+    assert "HOST IDENTIFICATION HAS CHANGED" in (r := dev("run", command="echo in")) or "Host key verification failed" in r, r
+
+
+def git_signs_in(token, answer):
+    tap(menu("Development"), "^Git sign-in$")
+    said("^Git sign-in: One repository")
+    send("team/app")
+    said("^Git sign-in: A fine-grained token")
+    deleted(send(token))
+    said(answer)
+
+
+def dev_git():
+    host = lambda h: subprocess.run(["docker", "exec", "-e", "GIT_BASE=https://github.com", f"{P}-dev-dev-1", "python", "-Bc", f"import sys; sys.path.insert(0, '/'); import dev; print(dev.git('a/b', 'ls-remote', 'https://{h}', 'HEAD'))"],
+                                    capture_output=True, text=True)
+    out, other = host("github.com/octocat/Hello-World.git"), host("example.org/a/b.git")  # the real way out: that host only
+    assert "HEAD" in out.stdout and "403" in other.stderr, (out.stderr, other.stderr)
+    assert "Git sign-in" in dev("git_get", repo="team/app")
+    assert "Cloned into open" in dev("git_get", repo="team/open")
+    for token, answer in (("ghp_abc", "aren't taken here"), (DEV_TOKEN.replace("0000", "1111"), "Git: "), (DEV_TOKEN, "Git is signed in for team's")):
+        git_signs_in(token, answer)
+    assert "Cloned into app, on main" in (r := dev("git_get", repo="team/app", pr=5)) and "origin/pull/5" in r, r
+    r = dev("run", command="cd app && git checkout -qb fix-login && echo two >> a.txt && git -c user.name=olga -c user.email=olga@example.com commit -qam 'Fix the login' && git log --oneline | wc -l; git show origin/pull/5:pr.txt; grep -rl E2E_SECRET ~/work ~/.[a-s]* /tmp 2>/dev/null; git push 2>&1")
+    assert "2\npr\n" in r and "github_pat" not in r and "work/" not in r and "[exit code 0]" not in r, r
+    there = lambda: docker("exec", f"{P}-dev-fakegit-1", "git", "-C", "/srv/team/app.git", "log", "--format=%s", "fix-login")
+    assert "branch of its own" in dev("git_push", repo="team/app", branch="main")
+    for choice, answer in (("^No$", "said no"), ("^Push$", "Pushed")):
+        start_over()
+        done = in_background("git_push", service="dev", task="fix-login", repo="team/app", branch="fix-login")
+        q = said("Push fix-login to team/app.*olga <olga@example.com>.*Fix the login.*│ .two")
+        assert not there()
+        tap(q, choice)
+        assert answer in (r := done()), r
+    assert there() == "Fix the login\nfirst\n", there()
+    assert "Nothing to push" in dev("git_push", repo="team/app", branch="fix-login")
+
+
+def dev_logins():
+    assert "Saved" in dev("login_change", name="editor", site="http://localhost:8080", user="ed", password="ed-pass", note="local demo")
+    tap(menu("Development"), "^Add test login$")
+    for question, text in (("A short name", "staging-admin"), ("Its site", "https://staging.example.com"), ("The user", "ann"), ("The password", "ann-pass")):
+        said(f"^Add test login: {question}")
+        mid = send(text)
+    deleted(mid)
+    tap(said("^Add test login: May the assistant"), "^Ask me each time$")
+    said("staging-admin is saved")
+    r = dev("logins")
+    assert "editor | " in r and "asks the owner" in r and "-pass" not in r and "password: ed-pass" in dev("logins", name="editor"), r
+    for choice, answer in (("^No$", "said no"), ("^Give it$", "password: ann-pass")):
+        start_over()
+        done = in_background("logins", service="dev", name="staging-admin")
+        tap(said("Give the assistant the test login staging-admin"), choice)
+        assert answer in (r := done()), r
+
+
+def dev_forgets():
+    tap(menu("Development"), "^Forget all$")
+    tap(said("Sure"), "^Yes")
+    said("All forgotten here")
+    assert docker("exec", f"{P}-dev-dev-1", "sh", "-c", "ls /data; cat /data/dev.json") == "dev.json\n{}"
+    assert DEV_TOKEN not in docker("logs", f"{P}-dev-dev-1") + docker("logs", f"{P}-dev-fakemachine-1")
+
+
+def dev_files():
+    """The owner's file to the machine, and one from there back to the chat's session."""
+    ctl("file", token=AT, name="list.txt", content="milk and eggs", more={"caption": "keep this"})
+    i = re.search(r"\[file (\d+)", ai_said("document «list.txt»")["params"]["text"])[1]
+    send(f"e2e: use dev file_take {json.dumps({'task': 'shop', 'file': int(i)})}", token=AT)
+    ai_result("list.txt: 13 bytes")
+    assert "gnp.sgge" in dev("run", task="shop", command="cat list.txt; head -c 3000000 /dev/zero > shot.png; echo eggs.png | rev")
+    send(f"e2e: use dev file_give {json.dumps({'task': 'shop', 'path': 'shot.png'})}", token=AT)
+    n = re.search(r"file (\d+): shot.png", ai_result("file \\d+: shot.png")["params"]["text"])[1]
+    send(f"e2e: run mailfile get {n}", token=AT)
+    ai_result(f"RESULT: files/{n}-shot.png")
+    assert in_bot("sh", "-c", f"wc -c < /home/bot/work/files/{n}-shot.png").strip() == "3000000"
+    git_signs_in(DEV_TOKEN, "Git is signed in")  # a push too big for one question: all of it as a file with it
+    dev("git_get", repo="team/app")
+    dev("run", command="cd app && git checkout -qb big && seq 100000 120000 > big.txt && git add . && git -c user.name=olga -c user.email=olga@example.com commit -qm 'A big one'")
+    push = {"task": "fix-login", "repo": "team/app", "branch": "big"}
+    send(f"e2e: use dev git_push {json.dumps(push)}", token=AT)
+    push["file"] = int(re.search(r'"file": (\d+)', ai_result("Not pushed yet")["params"]["text"])[1])
+    n = len(calls(0))
+    send(f"e2e: use dev git_push {json.dumps(push)}", token=AT)
+    for _ in range(60):
+        if q := [c for c in calls(n) if buttons(c) and "A big one" in json.dumps(c["params"])]:
+            break
+        time.sleep(1)
+    assert q and "All of it is in the file" in json.dumps(q[0]["params"]) and [c for c in calls(n) if c["method"] == "sendDocument"], [str(c["params"])[:600] for c in calls(n)]
+    n = len(calls(0))
+    tap(q[0], "^Push$")
+    for _ in range(60):
+        if r := [c for c in calls(n) if "Pushed" in str(c["params"].get("text"))]:
+            break
+        time.sleep(1)
+    assert r and docker("exec", f"{P}-dev-fakegit-1", "git", "-C", "/srv/team/app.git", "log", "-1", "--format=%s", "big") == "A big one\n"
+
+
 def recipes_and_reminders():
     """A recipe: saved by the owner's tap only, then every session has it as a skill it can't change; its timer runs it. A
     reminder comes from the keeper, and the assistant knows of it. All of it outlives a restart."""
@@ -1605,6 +1739,18 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("Grafana read: logs, metrics, dashboards, alerts; a change asks first and shows what changes; No does nothing", grafana_used),
         ("Grafana alerts: start and end as events; the token ends: the owner is told; Disconnect deletes it", grafana_alerts),
     ],
+    "dev": [
+        ("Development turned on: the owner's commands with its key; connected only with the machine's key confirmed and ours let in", dev_connected),
+        ("Development, Git: clone, a pull request, a push that asks (No, then Push); the token never reaches the machine", dev_git),
+        ("Development, test logins: the assistant's own, the owner's that asks each time", dev_logins),
+        ("Development, commands: output, a long job, stopping it, files; another machine in its place is refused", dev_runs),
+        ("Development, Forget all: keys, tokens and logins are gone", dev_forgets),
+    ],
+    "dev-files": [
+        ("Development turned on: the owner's commands with its key; connected only with the machine's key confirmed and ours let in", dev_connected),
+        ("Claude turned on: the real bot built and started", claude_on),
+        ("Development, files: the owner's to the machine, one from there back; a big push shown as a file", dev_files),
+    ],
     "slow": [
         ("Claude turned on: the real bot built and started", claude_on),
         ("recipes and reminders: saved by a tap, read-only skills, run by their timers, also after a restart; removed", recipes_and_reminders),
@@ -1619,7 +1765,7 @@ STEPS = [
     ("no secret in any log, record, transcript or chat message", no_secrets_leaked),
 ]
 
-BASE = (pairing, ai_token, web_browsing_on, claude_on)  # the others need these
+BASE = (pairing, ai_token, web_browsing_on, claude_on, dev_connected)  # the others need these
 ONLY = os.environ.get("ONLY")  # a regex: just these steps (and BASE), while working on something; a full run has no ONLY
 if ONLY and not any(re.search(ONLY, n) for n, _ in STEPS):
     sys.exit(f"no step matches ONLY={ONLY}")
