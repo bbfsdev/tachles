@@ -902,13 +902,13 @@ def dev_connected():
     assert "isn't connected" in dev("run", command="id")
     machine = f"{P}-dev-fakemachine-1"
     dev_connect("Nothing answers with SSH", at=os.environ["BRIDGE"] + ":9")
-    dev_connect("The machine's key is SHA256:")
+    dev_connect("The key of .* is SHA256:")
     tap(said("Is it the same key"), "^No$")
     said("Not connected")
     for allowed in (False, True):  # before and after its key is there
         if allowed:
             docker("exec", "-u", "bob", machine, "sh", "-c", f"mkdir -m 700 ~/.ssh && echo '{key}' > ~/.ssh/authorized_keys")
-        q = dev_connect("The machine's key is SHA256:")
+        q = dev_connect("The key of .* is SHA256:")
         real = docker("exec", machine, "ssh-keygen", "-lf", "/etc/ssh/ssh_host_ed25519_key.pub").split()[1]
         assert real in q["params"]["text"], real
         tap(said("Is it the same key"), "^Yes, the same$")

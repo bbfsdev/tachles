@@ -88,7 +88,7 @@ def main():
     path = os.path.join(work, q.get("path", ""))
     if do == "hello":
         import grp
-        groups = [grp.getgrgid(x).gr_name for x in os.getgroups()]
+        groups = [g.gr_name for g in grp.getgrall() if g.gr_gid in os.getgroups()]
         root = os.getuid() == 0 or bool({"docker", "wheel", "sudo", "root", "disk", "lxd"} & set(groups)) or shutil.which("sudo") and not subprocess.run(["sudo", "-n", "true"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
         try: boot = open("/proc/sys/kernel/random/boot_id").read()
         except OSError: boot = ""
@@ -567,7 +567,7 @@ def tool(name, description, f, required, /, **props):
 
 
 TOOLS = {n: (f, spec) for n, f, spec in [
-    tool("run", "Run a shell command or script in your folder (each session of yours has its own) on the owner's development machine, as a user without root: builds, tests, demos in its own Docker, a headless browser (Playwright). It runs on when it takes longer than wait: you get a job number.", run, ["command"],
+    tool("run", "Run a shell command or script in your folder (each session of yours has its own) on the owner's development machine, as the user they chose there: builds, tests, demos, a headless browser (Playwright). It runs on when it takes longer than wait: you get a job number.", run, ["command"],
          command=S, wait={**N, "description": "Seconds to wait for its end (default 100, at most 200)"}),
     tool("job", "A job's output so far and whether it ended; or stop it.", lambda _, **a: job(**a), ["job"], job=S, start={**N, "description": "From this byte (default: the end of it)"}, stop={"type": "boolean"}, wait={**N, "description": "Wait up to so many seconds for its end"}),
     tool("file_read", "Read a text file there.", file_read, ["path"], path=PATH, start={**N, "description": "Go on from this character of a cut answer"}),
@@ -642,12 +642,12 @@ If your bot runs on that machine too, take a separate user without root, sudo an
 def connect(at, user):
     at, user = str(at or "").strip(), str(user or "").strip()
     if not re.fullmatch(r"\w[\w.-]*(:\d{1,5})?", at, re.A) or not re.fullmatch(r"\w[\w.-]{0,63}", user, re.A):
-        raise Refused("An address like dev.example.com or 10.0.0.7:2222, and a user's name")
+        raise Refused("An address like dev.example.com or dev.example.com:2222, and a user's name")
     at += ":22" * (":" not in at)
     if cfg.get("host") and (at, user) != (cfg["at"], cfg["user"]):
         raise Refused(f"This one is connected to {cfg['user']} at {cfg['at']}. Another machine or user is a copy of this service; or Forget all, then Connect.")
     key()
-    with tempfile.TemporaryDirectory(dir=RAM) as d:
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as d:  # not in RAM: Forget empties that
         try:  # goes in without a key, only to see the machine's
             subprocess.run(ssh_to(at, user, d + "/known", "StrictHostKeyChecking=accept-new", "PreferredAuthentications=none"), stdin=subprocess.DEVNULL, capture_output=True, timeout=30, env=ENV)
             with open(d + "/known") as f:
@@ -660,17 +660,17 @@ def connect(at, user):
         raise Refused("THE MACHINE'S KEY IS ANOTHER ONE NOW. If you didn't set it up anew, something stands in its place. If you did: Forget all, then Connect.")
     now_key.update(host=f"ssh-ed25519 {k}", at=at, user=user)
     print_ = base64.b64encode(hashlib.sha256(base64.b64decode(k)).digest()).decode().rstrip("=")
-    return {"next": {"text": f"The machine's key is SHA256:{print_}\nCompare it with what this prints there:\nssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", "action": TRUST}}
+    return {"next": {"text": f"The key of {at} is SHA256:{print_}\nCompare it with what this prints there:\nssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", "action": {**TRUST, "args": {"seen": f"{user} {at} {k}"}}}}
 
 
 now_key = {}  # what Connect saw, until the owner says it is theirs
 
 
-def trust(same):
+def trust(same, seen):
     k = dict(now_key)
-    now_key.clear()
-    if same != "Yes, the same" or not k:
+    if same != "Yes, the same" or not k or seen != f"{k['user']} {k['at']} {k['host'].split()[1]}":  # or an older question's button
         return {"next": {"text": "Not connected."}}
+    now_key.clear()
     try:
         save(**k)
         return {"next": {"text": hello()}}
@@ -684,7 +684,7 @@ def owners(does, *args):
     try:
         return does(*args)
     except Theirs as e:
-        text = next((v for k, v in (("Permission denied", "The machine doesn't let this service in: do what Status shows, then tap Connect."), ("verification failed", "THE MACHINE'S KEY IS ANOTHER ONE NOW: tap Connect."),
+        text = next((v for k, v in (("Permission denied", f"The machine doesn't let this service in. This line must be in the user's ~/.ssh/authorized_keys there:\n\nrestrict {cfg.get('pub')}"), ("verification failed", "THE MACHINE'S KEY IS ANOTHER ONE NOW: tap Connect."),
             ("Git: ", "The Git host didn't take that token for that repository.")) if k in str(e)), "The machine doesn't answer as it should.")
     except (Refused, Locked) as e:
         text = str(e)
@@ -730,6 +730,7 @@ def forget():
     with lock:
         user = cfg.get("user", "you chose")
         cfg.forget()
+        now_key.clear()
         for x in os.listdir(RAM):
             os.remove(f"{RAM}/{x}")
         shutil.rmtree(DATA + "/git", ignore_errors=True)
@@ -764,7 +765,7 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, {"jsonrpc": "2.0", "id": body["id"], **({"error": {"code": -32601, "message": "no such method"}} if r is None else {"result": r})})
         if not self.may("ADMIN_TOKEN"):
             return self.reply(401)
-        does = {("/features", False): lambda: {"features": FEATURES}, ("/status", False): status, ("/connect", True): lambda: connect(body.get("address"), body.get("user")), ("/trust", True): lambda: trust(body.get("same")),
+        does = {("/features", False): lambda: {"features": FEATURES}, ("/status", False): status, ("/connect", True): lambda: connect(body.get("address"), body.get("user")), ("/trust", True): lambda: trust(body.get("same"), body.get("seen")),
                 ("/git", True): lambda: git_sign_in(body.get("repo"), body.get("token")), ("/forget", True): forget}.get((path, body is not None))
         if not does:
             return self.reply(404)
