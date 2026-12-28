@@ -268,8 +268,8 @@ class Mailbox:
         part = tempfile.NamedTemporaryFile(dir=self.files, prefix="part-")
         if size > SMALL:
             try:
-                os.posix_fallocate(part.fileno(), 0, size)  # taken now: those that come at the same time see it
-                full = shutil.disk_usage(self.files).free < FREE
+                room = lambda more=0: shutil.disk_usage(self.files).free - more >= FREE
+                full = not room(size) or os.posix_fallocate(part.fileno(), 0, size) or not room()  # taken now: those that come at the same time see it
             except OSError:
                 full = True
             if full:
