@@ -251,9 +251,9 @@ def log(run, job=None, start=None):
         raise Refused("Give a run or a job as its link (read has them, next to a PR's checks), or as owner/repo/actions/runs/123")
     where = f"/repos/{m[1]}/actions"
     at = f"{where}/runs/{m[2]}{m[3] or ''}"
-    if m[4] and not job:  # its own attempt, not the newest one
+    if m[4]:  # its own attempt, not the newest one
         j = get(f"{where}/jobs/{m[4]}")
-        job, at = j["name"], f"{where}/runs/{m[2]}/attempts/{j['run_attempt']}"
+        job, at = job or j["name"], f"{where}/runs/{m[2]}/attempts/{j['run_attempt']}"
     if not job:
         r = get(f"{at}/jobs", per_page=100)
         return NOTE + cut("\n".join([f"{j['conclusion'] or j['status']} | {j['name']}" for j in r["jobs"]] + [f"({r['total_count']} jobs, these are the first)"] * (r["total_count"] > len(r["jobs"])))) + "\nNow with job: one of these names"
@@ -262,14 +262,14 @@ def log(run, job=None, start=None):
         try:
             z = zipfile.ZipFile(io.BytesIO(call("GET", f"{at}/logs", logs=True)[0]))
             all_ = [(x.filename.partition("_")[2].removesuffix(".txt"), x) for x in z.infolist() if "/" not in x.filename]  # 3_build _ linux.txt: a job's whole log
-            found = [x for x in all_ if plain(x[0]) == plain(job)]
+            found = [x for x in all_ if x[0] == job] or [x for x in all_ if plain(x[0]) == plain(job)]
             if len(found) != 1:
                 raise Refused(f"{len(found)} jobs' logs are called like that. There are: " + "; ".join(n for n, _ in all_)[:5000] + ". One that was skipped has none; one that wasn't run again is in an earlier attempt: owner/repo/actions/runs/123/attempts/1")
             with z.open(found[0][1]) as f:
                 raw = f.read(10_000_001)
         except Gone as e:
             raise Refused(f"{e} (a run that goes on has no log yet, an old one's is deleted)") from None
-        except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError):
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError):
             raise Refused("The run's log didn't arrive whole, or is over 20 MB") from None
         if len(raw) > 10_000_000:
             raise Refused("That job's log is over 10 MB")

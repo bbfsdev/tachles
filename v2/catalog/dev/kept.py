@@ -21,7 +21,7 @@ class Kept(dict):
         self.web = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def ask(self):
-        """The key, the same one as long as the passphrase is; None while the owner has set none."""
+        """The key, the same one as long as the passphrase is; None while the owner has set none (or forgot it: what is in memory is then kept as it is)."""
         was = self.key
         try:
             with self.web.open(urllib.request.Request(self.keeper + "/key", headers={"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}"}), timeout=10) as r:

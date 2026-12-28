@@ -680,8 +680,8 @@ def trust(same):
     k = now_key.pop("key", None)
     if same != "Yes, the same" or not k:
         return {"next": {"text": "Not connected."}}
-    save(host=k)
     try:
+        save(host=k)
         return {"next": {"text": hello()}}
     except Exception:
         save(host=None)
