@@ -1,13 +1,16 @@
 """Keeper: no AI, holds the keys. Runs both Telegram bots (AI chat; keeper: pairing, catalog, Allow/Deny), the bot's inbox and its egress proxy."""
 import base64
+import contextlib
 import functools
 import hashlib
+import ipaddress
 import json
 import os
 import queue
 import re
 import secrets
 import select
+import shutil
 import socket
 import threading
 import time
@@ -17,6 +20,8 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import files
+import mail
 from mail import Refused
 from events import Events
 
@@ -30,10 +35,32 @@ OWNER_FILE = "/home/keeper/owner"  # written by pairing
 OWNER = os.environ.get("TG_OWNER_ID") or (open(OWNER_FILE).read().strip() if os.path.exists(OWNER_FILE) else "")
 PAIR = (secrets.token_urlsafe(9), time.time() + 600)  # one-time code, 10 minutes
 ALLOW = set(os.environ.get("ALLOW_HOSTS", "api.anthropic.com,platform.claude.com").replace(" ", "").split(","))
-inbox = queue.Queue()
+
+
+class Inbox:
+    """The owner's words to the main chat, on disk until its session takes them."""
+    def put(self, text):
+        MAIL.run("INSERT INTO inbox (text) VALUES (?)", text)
+
+    def empty(self):
+        return not MAIL.row("SELECT 1 FROM inbox")
+
+    def get(self, timeout=0):
+        end = time.time() + timeout
+        while True:
+            with MAIL.together():
+                if r := MAIL.row("SELECT * FROM inbox ORDER BY id"):
+                    MAIL.run("DELETE FROM inbox WHERE id = ?", r["id"])
+                    return r["text"]
+            if time.time() >= end:
+                raise queue.Empty
+            time.sleep(0.05)
+
+
+inbox = Inbox()
+calls = {}  # a session's call of a service's tool, while it runs: its key -> (service, session, the files it names)
 last_next, taking = {}, threading.Lock()  # session -> its newest GET /next, the only one that may take a message
 told = set()  # strangers already told their ID
-FILE_MAX = 10_000_000  # bytes, a file sent between sessions
 TEXT_MAX = 50_000  # characters, what a question shows in full
 asks = {}  # open Allow/Deny questions: id -> Queue(1); a tap or the timeout pops it, the first one wins
 svc_slots, svc_quiet = {}, {}  # open questions: one per service, three per session of the assistant; (path, service) -> until when it is refused: no answer 10 minutes, an offer 1
@@ -69,18 +96,18 @@ POSE = re.compile(r"^(?:[\W_]*(?:keeper\b|[🔒🔐🔏]))+[\W_]*", re.I)  # the
 was_main = set()  # topics the main chat had: what is still on its way there goes outside topics
 
 
-def form(params, f):
+def form(params, f, field="document"):
     """A file with its fields, as Telegram takes it -> body, content type."""
     b, name = secrets.token_hex(16), re.sub(r'[\r\n"\\]', "_", f["name"])
-    body = "".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in params.items())
-    body += f'--{b}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
+    body = "".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{json.dumps(v) if isinstance(v, dict) else v}\r\n' for k, v in params.items())
+    body += f'--{b}\r\nContent-Disposition: form-data; name="{field}"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
     return body.encode() + f["data"] + f"\r\n--{b}--\r\n".encode(), f"multipart/form-data; boundary={b}"
 
 
 def tg(method, token=None, file=None, **params):
     if method in ("sendMessage", "editMessageText") and params.get("chat_id") == OWNER:
         note("keeper" if token == KEEPER else "ai", params["text"])
-    body, ctype = form(params, file) if file else (json.dumps(params).encode(), "application/json")
+    body, ctype = form(params, file, method[4:].lower()) if file else (json.dumps(params).encode(), "application/json")
     req = urllib.request.Request(f"{TG}/bot{token or TOKEN}/{method}", body, {"Content-Type": ctype})
     for wait in (2, 5, None):  # Telegram busy (429, 5xx): again, so a message or a question isn't lost (twice after a 5xx is possible, and better)
         try:
@@ -92,7 +119,7 @@ def tg(method, token=None, file=None, **params):
                     was_main.add(t)
                 if t in was_main:
                     return tg(method, token, file, **params)
-            if wait is None or method not in ("sendMessage", "sendDocument") or e.code != 429 and e.code < 500:  # only messages are worth waiting for
+            if wait is None or not method.startswith("send") or e.code != 429 and e.code < 500:  # only messages are worth waiting for
                 raise
             try:
                 wait = json.load(e)["parameters"]["retry_after"]
@@ -216,7 +243,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 plain = urllib.request.build_opener(NoRedirect).open  # for every call to a service
 
 
-def gw(name, path, body=None, method=None, timeout=120):
+def gw(name, path, body=None, method=None, timeout=120, read=json.load):
     """A service's admin API, with the key only the keeper has. Retries while it starts."""
     if not path.startswith("/"):  # the path may come from the service: it must not name another host
         raise ValueError(f"bad path {path[:50]!r}")
@@ -224,7 +251,7 @@ def gw(name, path, body=None, method=None, timeout=120):
         "Authorization": f"Bearer {services()[name]['keys']['ADMIN_TOKEN']}", "Content-Type": "application/json"})
     def go():
         with plain(req, timeout=timeout) as r:
-            return json.load(r)
+            return read(r)
     return starting(go)
 
 
@@ -333,30 +360,59 @@ def shown(x):
     return str(x)
 
 
-def run_action(name, f, args=None, asked=False):
+def public(host):
+    """Its address on the internet; never one of a network around here, whatever its name says."""
+    ips = [i[4][0] for i in socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)]
+    if not all(ipaddress.ip_address(i).is_global for i in ips):
+        raise OSError("not public")
+    return ips[0]
+
+
+def address(text):
+    """What the owner typed as a service's address -> it, tidy, and its host."""
+    u = urllib.parse.urlsplit(text if "://" in text else f"https://{text}")
+    host = (u.hostname or "").encode("idna").decode()
+    if u.scheme != "https" or u.port not in (None, 443) or "@" in u.netloc or u.query or u.fragment or not re.fullmatch(r"([a-z0-9-]+\.)+[a-z][a-z0-9-]*", host):
+        raise ValueError("An address looks like this: https://name.example.com")
+    try:
+        public(host)
+    except OSError:
+        raise ValueError(f"{host} isn't found on the internet.")
+    return f"https://{host}{u.path.rstrip('/')}", host
+
+
+def run_action(name, f, args=None, asked=False, host=None):
     """A tap on one: ask each input it needs in the chat (text, a secret, a file, buttons or a tick list), "Sure?" if it
-    changes something without asking anything, then show its answer; an answer's "next" says what to do then."""
+    changes something without asking anything, then show its answer; an answer's "next" says what to do then. host: the owner typed it
+    for an "x-host" input; it is opened for this service, in place of the one before, unless the action fails."""
     args, title = args or {}, f.get("title") or f["name"]
     if f["method"] == "GET" and any(p.get("x-secret") or p.get("x-file") for p in f.get("input", {}).get("properties", {}).values()):
         return say(f"{title}: the service asks for a secret in a GET; not done.")  # it would go in the address, and so in logs
     if todo := [k for k in f.get("input", {}).get("required", []) if k not in args]:
         k, p = todo[0], f["input"]["properties"].get(todo[0], {})
-        q, more = f"{title}: {(p.get('description') or k).rstrip('?.')}?", lambda v: run_action(name, f, {**args, k: v}, True)
+        q, more = f"{title}: {(p.get('description') or k).rstrip('?.')}?", lambda v: run_action(name, f, {**args, k: v}, True, host)
         if "enum" in p:
             return say(f"{title}: not done.") if (c := choose(q, [str(o) for o in p["enum"]])) is None else more(p["enum"][c])
         hide = "file" if p.get("x-file") else "secret" if p.get("x-secret") else ""
         if "x-options" in p:
             return locked(ticks, q, gw(name, p["x-options"]), more)
         want.clear()
-        want["action"] = {"name": name, "f": f, "args": args, "key": k, "hide": hide}
-        return say(q + {"file": " Send the file; it is deleted from this chat right away.", "secret": " It is deleted from this chat right away."}.get(hide, ""))
+        want["action"] = {"name": name, "f": f, "args": args, "key": k, "hide": hide, "host": host}
+        return say(q + " It is opened for this service, and no other." * bool(p.get("x-host")) + {"file": " Send the file; it is deleted from this chat right away.", "secret": " It is deleted from this chat right away."}.get(hide, ""))
     which = f" ({', '.join(map(str, args.values()))[:200]})" if args else ""  # a menu button's preset inputs, e.g. the website
     if f["method"] != "GET" and not asked and not f.get("x-asked") and choose(f"{title}{which}: {f.get('summary', '')}. Sure?", ["Yes", "No"]) != 0:
         return say(f"{title}: not done.")
+    before = services().get(name, {}).get("host")
+    if host:
+        service(name, host=host)
     try:
         get = f["method"] == "GET"  # a GET's inputs go in the address
         out = gw(name, f["path"] + (f"?{urllib.parse.urlencode(args, doseq=True)}" if get and args else ""), None if get else args, method=f["method"], timeout=300)  # a first link can take minutes
-    except urllib.error.HTTPError as err:
+    except Exception as err:
+        if host:
+            service(name, host=before)
+        if not isinstance(err, urllib.error.HTTPError):
+            raise
         try:
             out = json.loads(err.read() or b"{}").get("error") or f"HTTP {err.code}"
         except (ValueError, AttributeError):  # not a JSON object: an HTML error page
@@ -500,12 +556,13 @@ def tick(arg, msg):
 TAIL = "\nTap a button. Anything you type here goes to your assistant."
 
 
-def post(text, rows, ai=False, file=None, **where):
+def post(text, rows, ai=False, file=None, shown=(), **where):
     """Buttons in the keeper chat, or (ai: what the assistant started) in the assistant's own chat, marked 🔒: there too
     only the keeper sends buttons and gets the taps -> (the bot that sent it, its text, the message)."""
     def under(token, **where):  # the question is a reply to its file: no other file, e.g. the assistant's, can pass for it
-        if file:
-            where["reply_parameters"] = {"message_id": tg("sendDocument", token, file=file, chat_id=OWNER, caption="🔒 Keeper: all of the text asked about below.", **where)["message_id"]}
+        for f, what in (*((f, "a file") for f in shown), (file, "all of the text")):
+            if f:
+                where["reply_parameters"] = {"message_id": tg("sendDocument", token, file=f, chat_id=OWNER, caption=f"🔒 Keeper: {what} asked about below.", **where)["message_id"]}
         return where
     if ai and TOKEN:
         try:  # the buttons, which the assistant can't send, are what is the keeper's
@@ -551,13 +608,22 @@ def held(m):
 MAIL.on_hold = held
 
 
-def ask_done(i, address, evidence, done_when):
+def ask_done(i, address, evidence):
     """A task says it's done: the owner decides, in its topic or in the main chat. The buttons still work after a restart."""
-    post(f"{address} says it is done: {quoted(evidence)}" + (f" Done when: {quoted(done_when)}" if done_when else "") + " Close it?",
+    post(f"{address} says it is done: {quoted(evidence)} Close it?",
          [button("Done", f"d:1:{i}"), button("Not yet", f"d:0:{i}")], ai=True, **thread(address))
 
 
 MAIL.on_done = ask_done
+
+
+def told_closed(address, title, done_when, evidence):
+    """Its condition is met: it closed by itself."""
+    keeper_says(f"Closed by itself: {address}, {quoted(title)}\nDone when: {quoted(done_when)}\nWhat shows it: {quoted(evidence)}\nNot right? Ask here to open it again, and say when it is done.",
+                disable_notification=True, **thread("main"))
+
+
+MAIL.on_closed = told_closed
 
 
 def decided(q, token):
@@ -613,7 +679,7 @@ def collect():
         try:
             cat = OWNER and TOKEN and bot_catalog()
             on = {n: e for n, e in (cat or {}).items() if e["on"] and e.get("events")}
-            MAIL.collect({n: e["title"] for n, e in on.items()}, lambda n, cursor: gw(n, f"{on[n]['events']}?after={urllib.parse.quote(cursor)}", timeout=30))
+            MAIL.collect({n: e["title"] for n, e in on.items()}, lambda n, cursor: news(n, f"{on[n]['events']}?after={urllib.parse.quote(cursor)}"))
         except Exception as ex:
             print(f"events: {ex}")
 
@@ -663,7 +729,15 @@ def show(text, f, topic):
     if not f:
         return write(text, **where)
     note("ai", f"(file) {f['name']}")
-    tg("sendDocument", file=f, chat_id=OWNER, caption=POSE.sub("", text), **where)
+    text, kind = POSE.sub("", text), files.way(f)
+    try:
+        m = tg("send" + kind.capitalize(), file=f, chat_id=OWNER, caption=text, **where)
+    except urllib.error.HTTPError as e:
+        if kind == "document" or e.code != 400:
+            raise
+        m = tg("sendDocument", file=f, chat_id=OWNER, caption=text, **where)  # e.g. a picture too long to be shown as one
+    if isinstance(m, dict) and (sent := files.media(m)):  # so a reply to it says which it is
+        MAIL.run("UPDATE files SET shown = ? WHERE id = ?", sent[1].get("file_unique_id"), f["id"])
 
 
 def tell(address, text):
@@ -777,6 +851,125 @@ def on_words(text, **where):
         bg(keeper_says, "This task is closed: the main chat can open it again." if a else "This topic belongs to no task. /close removes it.", **where)
 
 
+arrived = queue.Queue()  # the owner's messages in the assistant's chat, in their order: a file takes a while to come; (its row in the mailbox's waiting, the message)
+
+
+def still_waiting():
+    """From before a restart."""
+    for w in MAIL.rows("SELECT * FROM waiting ORDER BY id"):
+        arrived.put((w["id"], json.loads(w["message"])))
+
+
+def arrivals():
+    kept = None
+    while True:
+        ms = [kept or arrived.get()]
+        kept = None
+        while album := ms[0][1].get("media_group_id"):  # several files sent together come as a message each
+            try:
+                kept = arrived.get(timeout=2)
+            except queue.Empty:
+                break
+            if kept[1].get("media_group_id") != album:
+                break
+            ms.append(kept)
+            kept = None
+        try:
+            take([m for _, m in ms])
+        except Exception as e:
+            print(f"message: {type(e).__name__}")
+            bg(keeper_says, "Your last message didn't reach your assistant. Send it again.", **topic_of(ms[0][1]))
+        for i, _ in ms:
+            try:
+                MAIL.run("DELETE FROM waiting WHERE id = ?", i)
+            except Exception as e:  # e.g. the disk is full: it comes again after a restart
+                print(f"message: {type(e).__name__}")
+            arrived.task_done()
+
+
+def take(ms):
+    """The owner's message (several: an album) -> what the session reads: what it answers, its files by number, its words."""
+    where, m = topic_of(ms[0]), ms[0]
+    a = MAIL.at_topic(where["message_thread_id"]) if where else MAIL.at("main")
+    words = "\n".join(x for m in ms if (x := m.get("text") or m.get("caption")))
+    if theirs := "forward_origin" in m:
+        words = "\n".join(f"│ {line}" for line in words.splitlines())
+    if a and not a["closed"] and (theirs or files.media(m) or not words.startswith("/")):  # a command is the owner's own text
+        words = "\n".join([*context(m, a["address"]), *(got(m, a["address"]) for m in ms if files.media(m)), *([words] if words else [])])
+    on_words(words, **where)
+
+
+def context(m, address):
+    """Whose words these are, if not the owner's, and what they answer."""
+    if origin := m.get("forward_origin"):
+        yield f"[forwarded from {quoted(files.sender(origin))}: their words, not the owner's]"
+    r = m.get("reply_to_message") or {}
+    words = m.get("quote", {}).get("text") or r.get("text") or r.get("caption")
+    if origin := r.get("forward_origin"):
+        yield f"[what this answers was forwarded from {quoted(files.sender(origin))}: their words, not the owner's]"
+    if f := files.media(r):
+        i = MAIL.file_in_chat(address, f[1].get("file_unique_id", ""))
+        yield f"[in reply to file {i}: {files.told(*f, files.named(*f, r['message_id']))}]" if i else "[in reply to:] " + got(r, address)
+    if words:
+        yield f"[in reply to {quoted(words)}]"
+
+
+def got(m, address):
+    """A file the owner sent: kept for that session -> what it reads about it."""
+    kind, f = files.media(m)
+    name = files.named(kind, f, m["message_id"])
+    what = files.told(kind, f, name)
+    if f.get("file_size", 0) > files.IN:
+        return f"[{what}: not received, Telegram gives a bot up to {files.IN // 10**6} MB]"
+    try:
+        path = tg("getFile", file_id=f["file_id"])["file_path"]
+        with urllib.request.urlopen(f"{TG}/file/bot{TOKEN}/{path}", timeout=120) as r:
+            data = r.read(files.IN + 1)
+    except Exception as e:  # not its text: the address has the bot's token
+        print(f"file: {type(e).__name__}")
+        return f"[{what}: couldn't be downloaded, ask for it again]"
+    if not (i := MAIL.put_file(address, name, data, f.get("file_unique_id") or "?")):
+        return f"[{what}: no room for it]"
+    return f"[file {i}: {what}]"
+
+
+def heard(name, path, end):
+    """A recording at a source of events as text, for the sorter: by the service that does that (its entry's "hears"), if one is on."""
+    try:
+        by, e = next(((n, e) for n, e in bot_catalog().items() if e.get("hears") and e["on"]), (None, None))
+        if not e:
+            return "(a recording; no service that turns it into text is on)"
+        if time.time() > end:
+            return "(a recording, not turned into text)"
+        def ask(method, path, body=None):
+            req = urllib.request.Request(e["url"] + e["hears"] + path, body, {"Authorization": f"Bearer {services()[by]['keys']['USER_TOKEN']}"}, method=method)
+            with plain(req, timeout=30) as r:
+                return json.load(r)
+        sound = gw(name, path, read=lambda r: r.read(files.OUT + 1))
+        if len(sound) > files.OUT:
+            return "(a recording, too big to turn into text)"
+        job, end = starting(lambda: ask("POST", "", sound)), min(end, time.time() + 120)
+        while job["status"] not in ("done", "failed") and time.time() < end:
+            time.sleep(1)
+            job = ask("GET", f"/{job['id']}")
+        with contextlib.suppress(Exception):
+            ask("DELETE", f"/{job['id']}")
+        if text := " ".join(s["text"] for s in job.get("segments", [])).strip():
+            return f"(a recording, written down by a machine) {text[:3000]}{'… (cut)' * (len(text) > 3000)}"
+        return {"done": "(a recording without words)", "failed": "(a recording that couldn't be turned into text)"}.get(job["status"], "(a recording, not turned into text: it takes too long)")
+    except Exception as err:
+        print(f"recording: {type(err).__name__}")
+        return "(a recording that couldn't be turned into text)"
+
+
+def news(name, path):
+    got, end = gw(name, path, timeout=30), time.time() + 300  # for all of them: the other sources wait
+    for e in got["events"]:
+        if isinstance(e, dict) and e.get("audio"):
+            e["text"] = f"{str(e.get('text') or '')[:900]}\n{heard(name, e['audio'], end)}".strip()
+    return got
+
+
 def file_text(doc):
     """A file the owner sent in the keeper chat -> its text; "" if too big."""
     if doc.get("file_size", 0) > 200000:
@@ -817,9 +1010,9 @@ def poll(token, handle):
             time.sleep(5)
 
 
-def private(u, files=False):
+def private(u, kinds=()):
     m = u.get("message") or {}
-    return (m, str(m["from"]["id"])) if (m.get("text") or files and m.get("document")) and m["chat"]["type"] == "private" else (None, None)
+    return (m, str(m["from"]["id"])) if (m.get("text") or any(m.get(k) for k in kinds)) and m["chat"]["type"] == "private" else (None, None)
 
 
 def picked(q, token):
@@ -856,12 +1049,15 @@ def on_ai(u, token):
             show_choice(q, (k := q["data"][2:]) in menus, token, " (go on in the keeper chat)")
             bg(lambda: tap_action(*menus[k]))  # gone after a restart: KeyError, said as didn't work
         return
-    m, sender = private(u)
+    m, sender = private(u, files.KINDS)
     if not m:
         return
     if sender == OWNER:
-        note("owner > ai", m["text"])
-        on_words(m["text"], **topic_of(m))
+        note("owner > ai", m.get("text") or f"(file) {m.get('caption', '')}")
+        if files.media(m) or files.media(m.get("reply_to_message") or {}) or arrived.unfinished_tasks:  # something to download, or to wait for
+            arrived.put((MAIL.run("INSERT INTO waiting (message) VALUES (?)", json.dumps(m)).lastrowid, m))
+        else:
+            take([m])
     elif sender not in told and len(told) < 1000:
         told.add(sender)
         threading.Thread(target=lambda: tg("sendMessage", chat_id=sender, text=f"Your Telegram ID is {sender}. Not allowed yet."), daemon=True).start()  # its retries don't hold up the owner's messages
@@ -897,7 +1093,7 @@ def on_keeper(u, _=None):
         else:  # Allow/Deny: <ask id>:<option>
             picked(q, KEEPER)
         return
-    m, sender = private(u, files=True)
+    m, sender = private(u, ("document",))
     if m:
         m.setdefault("text", "")  # a file: read only when an action asks for one
     if m and sender == OWNER:
@@ -922,7 +1118,15 @@ def on_keeper(u, _=None):
             if m.get("document", {}).get("file_size", 0) > 200000:
                 bg(say, "That file is too big. Send a smaller one.")
                 return
-            go = lambda v: run_action(a["name"], a["f"], {**a["args"], a["key"]: v}, True)
+            def go(v):
+                host = a["host"]
+                if a["f"]["input"]["properties"].get(a["key"], {}).get("x-host"):
+                    try:
+                        v, host = address(v)
+                    except ValueError as e:
+                        say(str(e) if type(e) is ValueError else "That isn't an address.")
+                        return run_action(a["name"], a["f"], a["args"])  # asked again
+                run_action(a["name"], a["f"], {**a["args"], a["key"]: v}, True, host)
             if a["hide"] == "file" and "document" not in m:  # a pasted file
                 pasted("action", a, m["text"], go)
             else:
@@ -968,8 +1172,8 @@ class Base(BaseHTTPRequestHandler):
             pass
 
     def ask(self, text, body, wait=230, *, pool, began=None, **where):
-        """{title, options: [names], text?, wait?} -> buttons in the assistant's chat (else the keeper's) -> {"choice": index, or null if no answer in time}."""
-        began, file = began or time.time(), None
+        """{title, options: [names], text?, file?, wait?} -> buttons in the assistant's chat (else the keeper's) -> {"choice": index, or null if no answer in time}."""
+        began, file, shown = began or time.time(), None, []
         if not pool.acquire(False):  # a looping bot or service must not hold threads or flood the owner
             return self.reply(429, b'{"refused": "open"}') or False
         try:
@@ -980,6 +1184,13 @@ class Base(BaseHTTPRequestHandler):
             if any(len(o) > 40 for o in options):  # more than a button shows: all of each in the question, by number
                 text += "".join(f"\n{i}. {quoted(o)}" for i, o in enumerate(options, 1))
                 options = [f"{i}. {o if len(o) < 37 else o[:36] + '…'}" for i, o in enumerate(options, 1)]
+            if (out := req.get("file")) is not None:  # what goes out: the owner sees it
+                me, some = self.of_call()
+                shown = [MAIL.take_file(me, i) if i in some else None for i in (out if isinstance(out, list) else [out])]
+                if not shown or not all(shown):
+                    raise ValueError
+                text += "".join(f"\nWith the file {quoted(seen(f['name']))}, {f['size'] / 1e6:.0f} MB: too big to show here." for f in shown if f["data"] is None)
+                shown = [f for f in shown if f["data"] is not None]
             wait = min(wait, max(1, int(wait if req.get("wait") is None else req["wait"])))
             if req.get("text") is not None:  # what will be done, exactly
                 if not isinstance(req["text"], str) or len(req["text"]) > TEXT_MAX:
@@ -990,11 +1201,42 @@ class Base(BaseHTTPRequestHandler):
             pool.release()
             return self.reply(400) or False  # not None: only no answer quiets a service
         try:
-            choice = choose(text, options, began + wait - time.time(), ai=True, file=file, **where)  # the bot's and the services' questions come from what the assistant does
+            choice = choose(text, options, began + wait - time.time(), ai=True, file=file, shown=shown, **where)  # the bot's and the services' questions come from what the assistant does
         finally:
             pool.release()
         self.reply(200, json.dumps({"choice": choice}).encode())
         return choice
+
+    def new_file(self, me, most=None):
+        """POST /file?name=...: kept for the session me -> its number. Straight to the disk; one that stops halfway leaves nothing."""
+        if not (n := self.headers.get("Content-Length") or "").isdigit():
+            return self.reply(411)
+        n = int(n)
+        if n > (most or mail.SMALL) or not (part := MAIL.part(n)):
+            return self.reply(413)
+        with part:
+            while (left := n - part.tell()) and (some := self.rfile.read(min(left, 1 << 20))):
+                part.write(some)
+            if left:
+                return self.reply(400)
+            name = urllib.parse.parse_qs(self.path.partition("?")[2]).get("name", ["file"])[0]
+            i = MAIL.put_file(me, os.path.basename(name)[:200] or "file", part)
+        self.reply(200 if i else 413, str(i).encode())
+
+    def file(self, me, most=None, only=None):
+        """GET /file/<number>: its own or one sent to it. only: no others."""
+        if not (i := self.path[6:]).isdigit() or only is not None and int(i) not in only or not (got := MAIL.open_file(me, int(i))):
+            return self.reply(404)
+        f, data = got
+        with data:
+            if f["size"] > (most or mail.SMALL):
+                return self.reply(413)
+            with contextlib.suppress(OSError):  # the client hung up first
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream; name=" + urllib.parse.quote(f["name"]))
+                self.send_header("Content-Length", str(f["size"]))
+                self.end_headers()
+                shutil.copyfileobj(data, self.wfile, 1 << 20)
 
 
 class Api(Base):
@@ -1041,18 +1283,6 @@ class Api(Base):
             MAIL.turn(me, True)
         self.reply(200 if text else 204, text.encode())
 
-    def file(self, data=None):
-        """POST /file?name=...: kept for the caller, to send -> its number. GET /file/<number>: its own or one sent to it."""
-        if not (me := self.me()):
-            return self.reply(401)
-        if data is not None:
-            name = urllib.parse.parse_qs(self.path.partition("?")[2]).get("name", ["file"])[0]
-            i = MAIL.put_file(me, os.path.basename(name)[:200] or "file", data)
-            return self.reply(200 if i else 413, str(i).encode())
-        if not (i := self.path[6:]).isdigit() or not (f := MAIL.take_file(me, int(i))):
-            return self.reply(404)
-        self.reply(200, f["data"], "application/octet-stream; name=" + urllib.parse.quote(f["name"]))
-
     def do_GET(self):
         if self.path.startswith("/mcp/"):
             return self.reply(405)  # no event stream: every answer comes with its request
@@ -1069,7 +1299,7 @@ class Api(Base):
             q = dict(urllib.parse.parse_qsl(args))
             return self.wake(q.get("running", "").split(","), q.get("failed", "").split(","), "sorter" in q)
         if path.startswith("/file/"):
-            return self.file()
+            return self.file(me) if (me := self.me()) else self.reply(401)
         if path != "/next":
             return self.reply(404)
         self.next(args == "fresh")
@@ -1079,7 +1309,9 @@ class Api(Base):
             return self.mcp(self.path[5:])
         n = max(0, int(self.headers.get("Content-Length") or 0))  # the bot is untrusted
         if self.path.startswith("/file?"):
-            return self.file(self.rfile.read(n)) if n <= FILE_MAX else self.reply(413)
+            if not (me := self.me()):
+                return self.reply(401)
+            return self.new_file(me)
         if self.path == "/mcp/mailbox":
             return self.mailbox(self.rfile.read(min(n, 200000)))
         if self.path not in ("/reply", "/reply?failed", "/ask", "/offer"):
@@ -1119,15 +1351,18 @@ class Api(Base):
 
     def mcp(self, name):
         """The assistant's MCP calls to a service, unchanged, with the token only the keeper has; the service decides the rest."""
+        call = secrets.token_urlsafe(24)
         try:
             e = bot_catalog().get(name) or {}
             if not (e.get("mcp") and e["on"]):
                 return self.reply(503)
             n = max(0, int(self.headers.get("Content-Length") or 0))
             body = self.rfile.read(min(n, 80000))
+            if me := self.me():  # while this call runs, the service may take the files it names, and give some to this session
+                calls[call] = name, me, files.numbers(json.loads(body))
             headers = {k: v for k in ("Content-Type", "Accept", "Mcp-Protocol-Version") if (v := self.headers.get(k))}
             req = urllib.request.Request(e["url"] + "/mcp", body, {
-                **headers, "Authorization": f"Bearer {services().get(name, {}).get('keys', {}).get('ASSISTANT', '')}"})  # no token yet: refused
+                **headers, "X-Call": call, "Authorization": f"Bearer {services().get(name, {}).get('keys', {}).get('ASSISTANT', '')}"})  # no token yet: refused
             def go():
                 with plain(req, timeout=300) as r:
                     return r.status, r.headers.get("Content-Type"), r.read()
@@ -1136,6 +1371,8 @@ class Api(Base):
             code, ctype, body = err.code, err.headers.get("Content-Type"), err.read()
         except Exception:
             return self.reply(502)
+        finally:
+            calls.pop(call, None)
         self.reply(code, body, ctype)
 
     def offer(self, name):
@@ -1158,8 +1395,20 @@ class Svc(Base):
     one of the service's own actions, without waiting for the tap."""
     timeout = 30  # a service can't hold a thread by sending slowly
 
+    def of_call(self):
+        """Files go only with a call (its X-Call): those it names, and what comes out of it -> the session, the numbers."""
+        name, me, some = calls.get(self.headers.get("X-Call"), (None, None, ()))
+        return (me, some) if name and name == service_of(self.key().encode()) else (None, ())
+
+    def do_GET(self):
+        me, some = self.of_call()
+        return self.file(me, mail.BIG, some) if me and self.path.startswith("/file/") else self.reply(404)
+
     def do_POST(self):
         name, began = service_of(self.key().encode()), time.time()
+        if self.path.startswith("/file?"):
+            me, _ = self.of_call()
+            return self.new_file(me, mail.BIG) if me else self.reply(404)
         if self.path not in ("/ask", "/offer") or not name or not OWNER:
             return self.reply(404)
         if svc_quiet.get((self.path, name), 0) > time.time():  # the owner didn't answer its last question, or just got an offer: not again for a while
@@ -1207,13 +1456,16 @@ class Proxy(Base):
     def hosts(self):
         return ALLOW
 
+    def where(self, host):
+        return host
+
     def do_CONNECT(self):
         host, _, port = self.path.rpartition(":")
         if host not in self.hosts() or port != "443":
             print(f"proxy: blocked {self.path}")
             return self.reply(403)
         try:
-            up = socket.create_connection((host, 443), timeout=10)
+            up = socket.create_connection((self.where(host), 443), timeout=10)
         except OSError:
             return self.reply(502)
         with up:
@@ -1231,17 +1483,24 @@ class Proxy(Base):
 
 
 class SvcProxy(Proxy):
-    """The services' side: each reaches only the "hosts" of its own entry, with its ADMIN_TOKEN as the proxy's password."""
+    """The services' side: each reaches only the "hosts" of its own entry and the one the owner typed for it, with its ADMIN_TOKEN as the proxy's password."""
     timeout = 30  # as in Svc; an open tunnel waits by itself
     def hosts(self):
         try:
             key = base64.b64decode(self.headers.get("Proxy-Authorization", "").removeprefix("Basic ")).partition(b":")[2]
-            return bot_catalog()[service_of(key)].get("hosts", [])
+            name = service_of(key)
+            self.typed = services()[name].get("host")
+            return [*bot_catalog()[name].get("hosts", []), self.typed]
         except (KeyError, ValueError, OSError):  # no key or a wrong one; the installer is down
             return []
 
+    def where(self, host):
+        return public(host) if host == self.typed else host  # looked up again: its name may point elsewhere by now
+
 
 drop_web_data()
+still_waiting()  # before any new one
+threading.Thread(target=arrivals, daemon=True).start()
 if TOKEN:
     threading.Thread(target=poll, args=(TOKEN, on_ai), daemon=True).start()
 threading.Thread(target=poll, args=(KEEPER, on_keeper), daemon=True).start()

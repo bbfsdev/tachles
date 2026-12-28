@@ -747,7 +747,8 @@ def topic_of_a_task():
 
 
 def a_task_says_it_is_done():
-    """The owner decides, in its topic: Not yet, it hears so and asks again; Done, it is closed."""
+    """No condition: the owner decides, in its topic: Not yet, it hears so and asks again; Done, it is closed. With a condition that is
+    met it closes by itself, and the owner is told."""
     send("e2e: open task fin job: fin", token=AT)
     ai_result("RESULT: .*main/fin")
     for _ in range(60):
@@ -771,6 +772,17 @@ def a_task_says_it_is_done():
     said("so its timers stopped: «fin»")
     send("e2e: closed", token=AT)
     ai_result("RESULT: .*main/fin")
+    tool("open", type="task", name="fin", title="fin again", text="job: more", done_when="Dana has it")
+    ai_result("RESULT: .*main/fin")
+    start_over()
+    for _ in range(60):
+        if "did more" in all_mail():
+            break
+        time.sleep(1)
+    tool("done", address="main/fin", evidence="old news", done_when="tests pass")
+    ai_result("RESULT: its done_when is «Dana has it»")
+    tool("done", address="main/fin", evidence="Dana wrote thanks", done_when="Dana has it")
+    said("Closed by itself: main/fin, «fin again»\\nDone when: «Dana has it»\\nWhat shows it: «Dana wrote thanks»")
 
 
 def tool(tool_, **args):
@@ -785,9 +797,6 @@ def soon():
 def events_from_two_sources():
     """WhatsApp and a made-up mail go the same way: collected, sorted by an AI without tools, then a task, an update, news. Only chats the owner ticked."""
     send("/extensions")
-    tap(said("Tap to turn on"), "^Fake mail$")
-    said("Fake mail is on")
-    send("/extensions")
     tap(said("Tap to turn on"), "^WhatsApp$")
     said("Starting WhatsApp")
     link_whatsapp("whatsapp", "WhatsApp", "+972 50 000 0001")
@@ -801,6 +810,12 @@ def events_from_two_sources():
     tap(current(lst), r"^Only the ticked \(1\)$")
     said("New messages of 1 chat become events")
     time.sleep(8)  # both sources were asked where to start
+    wait(lambda c: to_owner(c) and c["params"].get("text") == "Voice to text is on.", "Voice to text, on by itself", 300, since=start)
+    time.sleep(10)  # the keeper asks at most that often what is on
+    ctl("file", token=AT, kind="voice", name="v.ogg", content="sound")
+    i = re.search(r"\[file (\d+): voice", ai_said(r"\[file \d+: voice")["params"]["text"])[1]
+    send(f"e2e: use katzran to_text {json.dumps({'file': int(i)})}", token=AT)
+    ai_result("RESULT: .*hello")
     assert wrote("111@c.us", "Alice", "e2e task fix-login") and wrote("333@c.us", "Bob", "e2e task from-bob")
     m = said("A new task, main/fix-login \\(P1\\), from whatsapp: «Do fix-login \\(Alice\\)»")
     assert m["token"] == AT and not m["params"].get("disable_notification")
@@ -821,6 +836,48 @@ def events_from_two_sources():
     ai_result("RESULT: .*about: e2e news sale")
     assert "end sorter: 0" in docker("logs", f"{P}-claude-bot-1") and "sorter has tools" not in docker("logs", f"{P}-fakeclaude-1")
     assert "just chatting" not in in_bot("sh", "-c", "grep -rl 'Answer with only a JSON list' ~/.claude/projects ~/sessions 2>/dev/null | xargs -r cat; true"), "the sorter's conversation was kept"
+
+
+def files_in_the_chat():
+    """The owner's file: the assistant opens it, sends one back, gives it to a service after a tap, gets the service's; a voice note comes as words."""
+    file = lambda **a: ctl("file", token=AT, **a)
+    file(name="list.txt", content="milk and eggs", more={"caption": "keep this"})
+    ai_said(r"e2e echo: \[file (\d+): document «list.txt», 0.0 MB, 0:03\] keep this")
+    i = re.search(r"\[file (\d+)", ai_said("document «list.txt»")["params"]["text"])[1]
+    send(f"e2e: run mailfile get {i}", token=AT)
+    ai_result(f"RESULT: files/{i}-list.txt")
+    assert in_bot("cat", f"/home/bot/work/files/{i}-list.txt") == "milk and eggs"
+    start_over()
+    send(f"e2e: show {i}", token=AT)
+    m = wait(lambda c: c["method"] == "sendDocument" and "milk and eggs" in c["params"].get("document", ""), "the file back", since=start)
+    file(name="more.txt", content="x", more={"caption": "and add this", "reply_to_message": {"message_id": m["message_id"], "document": {"file_id": f"s{m['message_id']}", "file_unique_id": f"u{m['message_id']}"}}})
+    ai_said(rf"e2e echo: \[in reply to file {i}: .*\] \[file \d+: document «more.txt».*and add this")
+    file(kind="voice", name="v.ogg", content="sound")
+    ai_said(r"\[file \d+: voice «v.ogg»")
+    send("/extensions")
+    tap(said("Tap to turn on"), "^Fake mail$")
+    said("Fake mail is on")
+    start_over()
+    send(f"e2e: use fakemail attach {json.dumps({'file': int(i)})}", token=AT)
+    q = said("Fake mail: «Send this file\\?»")
+    assert "milk and eggs" in wait(lambda c: c["method"] == "sendDocument", "the file with the question", since=start)["params"]["document"]
+    tap(q, "^Send$")
+    r = re.search(r"file (\d+)", ai_result("RESULT: sent; the receipt is file")["params"]["text"])[1]
+    send(f"e2e: run mailfile get {r}", token=AT)
+    ai_result("RESULT: files/.*receipt.txt")
+    assert in_bot("cat", f"/home/bot/work/files/{r}-receipt.txt") == "receipt for milk and eggs"
+    send(f"e2e: use fakemail attach {json.dumps({'big': 'make'})}", token=AT)
+    b = re.search(r"made file (\d+)", ai_result("RESULT: made file")["params"]["text"])[1]
+    send(f"e2e: use fakemail attach {json.dumps({'big': 'measure', 'file': int(b)})}", token=AT)
+    ai_result("RESULT: it has 60000000 bytes")
+    send(f"e2e: run mailfile get {b}", token=AT)
+    ai_result("too big")
+    tap(menu("Fake mail"), "^Connect$")
+    said("Its address\\? It is opened for this service")
+    send("example.com/mail/")
+    said("The key\\? It is deleted")
+    send("k3y")
+    said("https://example.com/mail: open, example.org: closed")
 
 
 def recipes_and_reminders():
@@ -1196,12 +1253,16 @@ def grafana_connected():
     send("/extensions")
     tap(said("Tap to turn on"), "^Grafana$")
     said("Grafana isn't connected")
+    said("^Connect: Your Grafana's address.*It is opened for this service")
+    send("example.com/grafana/")
     said("^Connect: A service account token")
     deleted(send("glsa_wrong"))
     said("401: Invalid API key")
-    for token, answer in ((f"glsa_view{SECRET}", "It may only read"), (f"glsa_{SECRET}", "Grafana is connected: Main at http://fakegrafana:8000. It may read and change")):
+    for token, answer in ((f"glsa_view{SECRET}", "It may only read"), (f"glsa_{SECRET}", "Grafana is connected: Main at https://example.com/grafana. It may read and change")):
         tap(menu("Grafana"), "^Connect$")
-        said("^Connect: ")
+        said("^Connect: Your Grafana's address")
+        send("https://example.com/grafana")
+        said("^Connect: A service account token")
         deleted(send(token))
         said(answer)
 
@@ -1235,7 +1296,9 @@ def grafana_alerts():
     assert [e["text"].split(": ")[0] for e in got] == ["Alert started (Alerting)", "Alert is over (Normal)"] and got[0]["place"] == "Alerts: Team" and got[0]["thread"] == got[1]["thread"], got
     fakegrafana("revoke")
     tap(said("Grafana no longer takes the token"), "Connect")
-    said("^Connect: ")
+    said("^Connect: Your Grafana's address")
+    send("example.com/grafana")
+    said("^Connect: A service account token")
     deleted(send("glsa_wrong"))
     said("401")
     tap(menu("Grafana"), "^Disconnect$")
@@ -1503,10 +1566,11 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("two sessions in a loop: stopped at the limit, the owner decides", two_sessions_dont_loop),
         ("sessions and mail kept after a restart; nothing without a key", sessions_shown_and_kept),
         ("a task's own topic: the owner talks to it there; a file; after a restart; closed there; opened again, /hide, /close", topic_of_a_task),
-        ("a task says it is done: the owner taps Not yet, then Done; it is in the closed list", a_task_says_it_is_done),
+        ("a task says it is done: the owner taps Not yet, then Done; it is in the closed list; with its condition met it closes by itself", a_task_says_it_is_done),
     ],
     "events": [
         ("Claude turned on: the real bot built and started", claude_on),
+        ("files: the owner's in the chat, one back, one to a service after a tap and its own back; a voice note", files_in_the_chat),
         ("events from two sources: sorted by an AI without tools into a task, an update and news; only from ticked chats", events_from_two_sources),
     ],
     "slack": [

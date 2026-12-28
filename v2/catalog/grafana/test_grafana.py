@@ -1,10 +1,10 @@
 """Quick checks without Grafana or containers: python3 catalog/grafana/test_grafana.py (Python 3.13, as in its image)"""
 import importlib.util as iu, json, os, sys, time
 sys.dont_write_bytecode = True
-os.environ.update(DATA="/nonexistent", GRAFANA_URL="https://g.x.io/grafana/")
+os.environ.update(DATA="/nonexistent")
 sp = iu.spec_from_file_location("gr", os.path.join(os.path.dirname(os.path.abspath(__file__)), "grafana.py")); g = iu.module_from_spec(sp); sp.loader.exec_module(g)
 g.save = lambda **k: g.cfg.update(k)
-g.cfg.update(token="t"); g.began.at = time.time()
+g.cfg.update(token="t", api="https://g.x.io/grafana"); g.began.at = time.time()
 bad, asked, sent, touched = [], [], [], []
 
 
@@ -34,7 +34,7 @@ GET = {"/api/datasources": [{"uid": "L", "name": "Loki", "type": "loki"}, {"uid"
 LOKI = {"resultType": "streams", "result": [{"stream": {"app": "x"}, "values": [["1798400000123000000", "one\nfake"], ["1798400002000000000", "three"]]}, {"stream": {"app": "y"}, "values": [["1798400001000000000", "two"]]}]}
 
 
-def call(method, path, body=None, token=None):
+def call(method, path, body=None, to=None):
     bare = path.partition("?")[0]
     touched.append(bare)
     if method != "GET":
@@ -97,4 +97,20 @@ ok("another Grafana's cursor and many events", n == [100, 100, 49, 0], n)
 ok("a native histogram", "count" in g.series({"resultType": "vector", "result": [{"metric": {}, "histogram": [1, {"count": "3"}]}]}))
 RULES.pop(0); g.cfg["places"] = {"*": 1.0}
 ok("options", [(x["name"], x["on"]) for x in g.options()] == [("Home", True), ("Prod", True)], g.options())
+g.call, went = real, []
+
+
+class Web:
+    def open(self, req, timeout):
+        went.append((req.full_url, req.get_header("Authorization")))
+        raise g.urllib.error.HTTPError(req.full_url, 401, "", {}, None)
+
+
+g.web = Web(); g.cfg.update(places={"f": 1.0})
+no("a wrong new address", g.connect, "https://new.io", "n"); ok("the new token goes to the new address, the old one stays", went == [("https://new.io/api/org", "Bearer n")] and g.cfg["api"] == "https://g.x.io/grafana" and g.cfg["token"] == "t", went)
+no("then the old one", g.get, "/api/org"); ok("to its own address", went[-1] == ("https://g.x.io/grafana/api/org", "Bearer t"), went)
+for u in ("http://x.io", "https://a@b.io", "https://x.io?a", ""):
+    went.clear(); no(f"address {u!r}", g.connect, u, "n"); ok("nothing sent", not went)
+g.call = lambda m, p, b=None, to=None: {"name": "Main"} if p == "/api/org" else {}
+g.connect("https://new.io", "n"); ok("another Grafana: no ticks from the old one", g.cfg["places"] == {} and g.cfg["api"] == "https://new.io" and g.cfg["began"] > now)
 sys.exit(bool(bad))

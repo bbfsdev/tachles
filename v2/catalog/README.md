@@ -20,7 +20,8 @@ in the keeper, the installer or the bot changes for it.
 | `copies` | `true`: the owner may add more of it (one container set each, see Accounts) |
 | `watch` | The name of an owner action (a GET) the keeper runs every 10 minutes; when its answer offers an action, the owner is told once, with its button (e.g. `status`: WhatsApp was unlinked) |
 | `events` | The path that tells the keeper what is new, e.g. `/events`: this service is a source of events (below) |
-| `hosts` | Internet hosts it needs, e.g. `["mmg.whatsapp.net"]`, when it is on no network with internet: it reaches these alone, port 443, through the keeper: `HTTPS_PROXY: http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128` |
+| `hosts` | Internet hosts it needs, e.g. `["mmg.whatsapp.net"]`, when it is on no network with internet: it reaches these alone, port 443 (one that differs per owner: `x-host`, below), through the keeper: `HTTPS_PROXY: http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128` |
+| `hears` | It turns audio and video into text: the path for that, as katzran's `/jobs`, with its `USER_TOKEN`. The keeper uses whichever is on when it needs the words itself (an event that is a recording); the assistant uses the service's own tool |
 | `uses` | Other services it calls, e.g. `{"KATZRAN_TOKEN": "katzran"}`: the environment variable that gets that service's `USER_TOKEN`. The keeper makes the key and turns that service on with this one, the first time; they talk directly, at its `url`. Must work while the other is off. A service made to be used lists `USER_TOKEN` in its `keys` |
 | `with_assistant` | `true`: turned on together with the assistant, the first time |
 
@@ -55,6 +56,9 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   - a plain string: asked as text. Its `description` is the question.
   - `"x-secret": true`: deleted from the chat right away and never written to the transcript (passwords, keys).
   - `"x-file": true`: the owner sends a file (or pastes it); its text is the value (e.g. a cookies.txt). Deleted from the chat too.
+  - `"x-host": true`: the service's own address, when each owner has another (a Grafana, a Jira of their own). What the owner types comes as
+    `https://name.example.com/path`, and the keeper opens that host for this service (each copy its own), in place of the one before; a failed action (an
+    HTTP error) leaves it as it was. Only what they type opens one, never an `args` or a button. Https on port 443 and public names only.
   - `"enum": [...]`: buttons, one per choice.
   - `"type": "array"` with `"x-options": "<GET path>"`: a tick list. The path answers `[{"id", "name", "on"}]` (ids are strings); the value
     is the ticked ids, or `"*"` for "all, new ones too".
@@ -70,6 +74,10 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
     written out (⟨U+200B⟩), spaces that could go unnoticed as ␣, a long one as a file. Don't mark or cut it yourself.
   - An option over 40 characters is listed in full in the question, by number; short ones read better. `title` says in a line what it is (500 characters, spaces and line ends are not kept).
   - `"wait"`: seconds until the question closes (at most 120), counted from the call. Let the call itself wait 15 seconds more, so an answer in the last second still arrives.
+- **Files:** a tool that takes files has an input `file` (a number) or `files` (a list); one that makes a file answers with its number. While the
+  call runs, with its own `ADMIN_TOKEN` and the call's `X-Call` header passed on: `GET http://tachles_keeper:8082/file/<number>` gives one the call
+  names (its name is in the Content-Type), `POST .../file?name=<name>` keeps one for the session that called → its number (1 GB at most, sent and read piece by piece; both ways have a `Content-Length`; 413, or a connection that breaks while sending: too big or no room; save what you read first, a pause of 30 seconds ends it, and compare its size). One over 50 MB is for services only (Telegram and the assistant take no bigger ones) and goes a day after its last use. Work that takes longer than the call: answer with a job, and let a later call of the same session bring the result. Nothing else, and nothing after the call.
+  Before a file leaves the owner's hands: `/ask` with `"file": <number>` (or a list) and the `X-Call` header shows them with the question.
 - **Offering an action: `POST http://tachles_keeper:8082/offer`** with its own `ADMIN_TOKEN`, `{"title", "action": {"name",
   "title", "args"}}` (one of its listed actions, as in an answer's buttons) → 200 without waiting for the owner (the keeper reads the action list meanwhile, so the service must be able to answer).
   The offer shows in the assistant's chat; a tap runs the action in the keeper chat, so what it asks (a file, a
@@ -79,7 +87,7 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   oldest first, 100 at most → `{"cursor": "...", "events": [...]}`. An empty `after` (the first time): only the cursor to start from, no events.
   An event, the same for every source: `key` (its own id, never reused), `text`, `time` (Unix), `who`, `place` (the chat, mailbox, calendar, repo), `thread`
   (what belongs together), `link`, `to_me` (addressed to the owner), `mine` (the owner wrote it), `before` (up to 5 earlier items of the thread,
-  `[{"who", "text", "mine"}]`). Only `key` and `text` are needed. The keeper keeps each once and gives all sources' events together to the sorter, an AI
+  `[{"who", "text", "mine"}]`). `audio` (a recording: the path to get it at this service, with the `ADMIN_TOKEN`; its words are added to `text`; at most 2 minutes of work for one, 5 for all that came together). Only `key` and `text` are needed. The keeper keeps each once and gives all sources' events together to the sorter, an AI
   without tools, which makes them tasks, updates of tasks, news or nothing by the owner's `sort-events` recipe. **The owner picks the places**
   (chats, mailboxes ...) in an owner action of the service, none at first; the service sends nothing else.
 
@@ -112,7 +120,7 @@ session. The keeper never stores them and never forwards them.
 
 ## Examples
 
-- `katzran/`: Voice to text, for other services only (`uses`): no tools, no owner actions, one for the whole system.
+- `katzran/`: Voice to text, for other services (`uses`), the keeper (`hears`) and the assistant (its tool `to_text`: a file's number → its words): no owner actions, one for the whole system.
 - `galshan/`: Web Browsing. Tools `browse` (with `account`) and `accounts`; it keeps the owner's websites and accounts
   on its volume and asks through `/ask` before a new site. Owner actions at `/features`: websites, sign in with a
   password (secret) or cookies (file), add cookies, rename and remove (the current accounts as choices), status, stop.

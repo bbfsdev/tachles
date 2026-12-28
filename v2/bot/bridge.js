@@ -28,7 +28,7 @@ const about = `You are not the main chat: you are the session of the ${type} ${a
 const params = mcpServers => ({ cwd, mcpServers: [...mcpServers, { ...mailbox, headers: [...mailbox.headers, { name: 'X-Recipes', value: createHash('sha256').update(recipes()).digest('hex') }] }], _meta: ai._meta, ...(main ? {} : { systemPrompt: { mode: 'append', content: [{ type: 'text', text: about }] } }) });
 // The services the owner turned on that have tools (catalog "mcp"), reached through the keeper, which adds the token
 const services = () => fetch(`${keeper}/catalog`).then(r => r.json()).catch(() => null).then(c => c && Object.entries(c)
-  .filter(([, e]) => e.on && e.mcp).map(([name]) => ({ type: 'http', name, url: `${keeper}/mcp/${name}`, headers: [] })));
+  .filter(([, e]) => e.on && e.mcp).map(([name]) => ({ type: 'http', name, url: `${keeper}/mcp/${name}`, headers: mailbox.headers })));
 // The owner's recipes as they are now: the AI reads them only when it starts or loads a conversation
 const recipes = () => {
   try { return fs.readdirSync(ai.recipes).map(n => n + fs.statSync(`${ai.recipes}/${n}/SKILL.md`).mtimeMs).join(); }

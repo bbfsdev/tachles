@@ -4,7 +4,7 @@ services:
   fakemail:
     build: /v2/e2e/catalog/fakemail
     init: true
-    environment: { ADMIN_TOKEN: "${ADMIN_TOKEN}" }
+    environment: { ADMIN_TOKEN: "${ADMIN_TOKEN}", ASSISTANT: "${ASSISTANT}", NAME: "${NAME:?}" }
     ports: ["127.0.0.1::8000"]
     networks: { default: {}, svc: { aliases: ["${NAME:?}"] } }
 networks:

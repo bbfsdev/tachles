@@ -1,7 +1,7 @@
 # End-to-end runs only: a fake Grafana. The service itself is the real one.
 services:
   grafana:
-    environment: { GRAFANA_URL: "http://fakegrafana:8000" }
+    environment: { GRAFANA_API: "http://fakegrafana:8000" }
     networks: { default: {} }
   fakegrafana:
     build: { context: /v2/e2e/fakegrafana }

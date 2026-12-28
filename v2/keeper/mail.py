@@ -4,9 +4,12 @@ from a message; a message's text never changes and is never an approval."""
 import contextlib
 import itertools
 import json
+import os
 import re
 import secrets
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 
@@ -18,8 +21,13 @@ FIELDS = {  # what a task is, as in v1 -> what it looks like
 OWN = {"status", "size", "blocked_by"}  # what a task may change itself; the rest is its goal
 OPENS = 5  # new sessions without a word from the owner
 SHOWS = 10  # texts, files and topics a session shows the owner without a word from them
-FILES = 100_000_000  # bytes one session's files may take
+FILES = 200_000_000  # bytes the files one session made may take
+ALL_FILES = 1_000_000_000  # ... and all files together: then the longest unused go
+SMALL, BIG = 50_000_000, 1_000_000_000  # bytes: a bigger file than SMALL is only for services, BIG at most, and goes a day after its last use
+ALL_BIG = 5_000_000_000  # all of those together, apart from the others
+FREE = 5_000_000_000  # bytes a big file leaves free on the disk
 THEIRS = "(sender = ? OR recipient = ? AND status NOT IN ('held', 'stopped'))"  # what a session may see: not what the owner hasn't let through
+UNUSED = "id NOT IN (SELECT file FROM mail WHERE file IS NOT NULL AND status IN ('new', 'unread', 'held'))"  # no message that waits carries it
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS addresses (address TEXT PRIMARY KEY, type TEXT, title TEXT, parent TEXT, ai TEXT, max INTEGER, key TEXT UNIQUE, opened REAL, closed REAL,
   busy INTEGER DEFAULT 0, cuts INTEGER DEFAULT 0);  -- in the middle of a turn; failed the last time
@@ -27,6 +35,8 @@ CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sende
 CREATE TABLE IF NOT EXISTS statuses (id INTEGER PRIMARY KEY AUTOINCREMENT, message INTEGER, status TEXT, who TEXT, time REAL);
 CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, name TEXT, data BLOB, time REAL, fetched REAL);
 CREATE TABLE IF NOT EXISTS updates (id INTEGER PRIMARY KEY AUTOINCREMENT, address TEXT, time REAL, who TEXT, text TEXT);
+CREATE TABLE IF NOT EXISTS waiting (id INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT);  -- the owner's, from Telegram, while its file or one before it is fetched
+CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT);  -- the owner's words to the main chat, not taken yet
 CREATE TABLE IF NOT EXISTS times (name TEXT PRIMARY KEY, time REAL);
 CREATE INDEX IF NOT EXISTS by_message ON statuses (message);
 CREATE INDEX IF NOT EXISTS by_pair ON messages (pair);
@@ -50,18 +60,34 @@ class Mailbox:
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        self.files = f"{path}.files"  # what is in them, by number; not in the database, so not in the backup
+        os.makedirs(self.files, exist_ok=True)
         self.lock = threading.RLock()
         self.leaving = threading.Lock()  # one hide or close at a time: Telegram is asked in the middle
         with self.together():
             have = {c["name"] for c in self.rows("SELECT name FROM pragma_table_info('addresses')")}
             for c in {"topic", *FIELDS, "ended", "proof"} - have:  # topic: the owner's Telegram topic for it; ended: how it was closed; proof: the message that says it's done, not answered yet
                 self.run(f'ALTER TABLE addresses ADD COLUMN "{c}"')
+            self.run("UPDATE addresses SET done_when = nullif(trim(done_when), '')")  # it is compared word for word
+            if moved := "size" not in {c["name"] for c in self.rows("SELECT name FROM pragma_table_info('files')")}:
+                self.run("ALTER TABLE files ADD COLUMN size INTEGER")
+                self.run("ALTER TABLE files ADD COLUMN tg TEXT")  # Telegram's own name of it, if the owner sent it
+                self.run("ALTER TABLE files ADD COLUMN shown TEXT")  # ... of its copy, if it was shown to them
+                for f in self.rows("SELECT id FROM files"):  # they were in here
+                    self.store(f["id"], self.row("SELECT data FROM files WHERE id = ?", f["id"])["data"])
+                self.run("UPDATE files SET size = length(data), data = NULL")
+            self.forget([f for f in self.rows("SELECT id FROM files") if not os.path.exists(f"{self.files}/{f['id']}")])  # not in a backup
+            for f in {*os.listdir(self.files)} - {str(r["id"]) for r in self.rows("SELECT id FROM files")}:  # it died while one came
+                os.remove(f"{self.files}/{f}")
             if "pri" not in have:
                 self.run("UPDATE addresses SET pri = 'P2', status = 'new', since = date(opened, 'unixepoch') WHERE type = 'task'")
+        if moved:
+            self.db.execute("VACUUM")  # else the file keeps its size, and the backups too
         self.tell = lambda address, text: None  # the keeper's word in that topic
         self.on_show = lambda text, file, topic: None  # a session shows the owner something
         self.on_topic = lambda address: None  # the owner wants to talk to it directly
-        self.on_done = lambda message, address, text, done_when: None  # ask the owner whether it is done
+        self.on_done = lambda message, address, text: None  # ask the owner whether it is done
+        self.on_closed = lambda address, title, done_when, text: None  # it closed by itself: tell the owner
         self.on_leave = lambda address, text: None  # its topic goes; text: for the owner, in the main chat
         self.on_hold = on_hold  # a conversation reached its limit: ask the owner about this message
         self.asked = set()  # conversations the owner was asked about
@@ -227,7 +253,7 @@ class Mailbox:
             return m
 
     def clean(self, now=None):
-        """Handled mail goes 90 days after it was handled, a file 30 days after it was fetched (90 if never). Unhandled mail stays."""
+        """Handled mail goes 90 days after it was handled, a file 30 days after it was fetched (90 if never), a big one after a day. Unhandled mail stays."""
         now, day = now or time.time(), 86400
         with self.together():
             old = [m["id"] for m in self.rows("SELECT id, kind, status, (SELECT max(time) FROM statuses WHERE message = mail.id) AS last FROM mail WHERE id NOT IN (SELECT proof FROM addresses WHERE proof IS NOT NULL)")  # a question the owner didn't answer yet stays
@@ -235,20 +261,71 @@ class Mailbox:
             for i in old:
                 self.run("DELETE FROM messages WHERE id = ?", i)
                 self.run("DELETE FROM statuses WHERE message = ?", i)
-            self.run("DELETE FROM files WHERE (fetched < ? OR fetched IS NULL AND time < ?) AND id NOT IN (SELECT file FROM mail WHERE file IS NOT NULL AND status IN ('new', 'unread', 'held'))", now - 30 * day, now - 90 * day)
+            self.forget(self.rows(f"SELECT id FROM files WHERE (fetched < ? OR fetched IS NULL AND time < ? OR size > {SMALL} AND ifnull(fetched, time) < ?) AND {UNUSED}", now - 30 * day, now - 90 * day, now - day))
 
-    def put_file(self, who, name, data):
-        """-> its number, or None when the caller's files take too much already."""
-        if self.row("SELECT total(length(data)) AS n FROM files WHERE owner = ?", who)["n"] + len(data) > FILES:
-            return None
-        return self.run("INSERT INTO files (owner, name, data, time) VALUES (?, ?, ?, ?)", who, name, data, time.time()).lastrowid
+    def part(self, size):
+        """For a file that comes in piece by piece: gone when closed, put_file keeps it. None: no room on the disk."""
+        part = tempfile.NamedTemporaryFile(dir=self.files, prefix="part-")
+        if size > SMALL:
+            try:
+                room = lambda more=0: shutil.disk_usage(self.files).free - more >= FREE
+                full = not room(size) or os.posix_fallocate(part.fileno(), 0, size) or not room()  # taken now: those that come at the same time see it
+            except OSError:
+                full = True
+            if full:
+                return part.close()
+        return part
 
-    def take_file(self, who, i):
-        """Only its owner or the receiver of a message that carries it (not one still held) gets a file."""
+    def store(self, i, data):
+        if not isinstance(data, bytes):
+            data.flush()
+            with contextlib.suppress(FileNotFoundError):  # one that wasn't written down after all
+                os.remove(f"{self.files}/{i}")
+            return os.link(data.name, f"{self.files}/{i}")
+        with open(f"{self.files}/{i}", "wb") as f:
+            f.write(data)
+
+    def forget(self, files):
+        for f in files:
+            self.run("DELETE FROM files WHERE id = ?", f["id"])
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(f"{self.files}/{f['id']}")
+
+    def put_file(self, who, name, data, tg=None):
+        """data: bytes, or a part. -> its number, or None when there is no room. tg: it came from the owner, in Telegram: not counted as the session's own."""
+        size = len(data) if isinstance(data, bytes) else data.tell()
+        alike, most = (f"size > {SMALL}", ALL_BIG) if size > SMALL else (f"size <= {SMALL}", ALL_FILES)
+        taken = lambda where, *a: self.row(f"SELECT total(size) AS n FROM files WHERE {alike} AND {where}", *a)["n"] + size
+        with self.together():
+            if not tg and size <= SMALL and taken("owner = ? AND tg IS NULL", who) > FILES:
+                return None
+            old = iter(self.rows(f"SELECT id FROM files WHERE {alike} AND {UNUSED} ORDER BY ifnull(fetched, time)"))
+            while taken("1") > most:
+                if not (f := next(old, None)):
+                    return None
+                self.forget([f])
+            i = self.run("INSERT INTO files (owner, name, size, time, tg) VALUES (?, ?, ?, ?, ?)", who, name, size, time.time(), tg).lastrowid
+            self.store(i, data)
+        return i
+
+    def file_in_chat(self, who, tg):
+        """The number of a file that was in this session's chat, by Telegram's name of it."""
+        return (self.row("SELECT id FROM files WHERE ? IN (tg, shown) AND owner = ? ORDER BY id DESC", tg, who) or {"id": None})["id"]
+
+    def open_file(self, who, i):
+        """Only its owner or the receiver of a message that carries it (not one still held) gets a file. -> what is known of it, itself open; or None"""
         f = self.row(f"SELECT * FROM files WHERE id = ? AND (owner = ? OR id IN (SELECT file FROM mail WHERE {THEIRS}))", i, who, who, who)
         if f:
-            self.run("UPDATE files SET fetched = ? WHERE id = ?", time.time(), i)
-        return f
+            with contextlib.suppress(FileNotFoundError):  # gone just now
+                data = open(f"{self.files}/{f['id']}", "rb")
+                self.run("UPDATE files SET fetched = ? WHERE id = ?", time.time(), i)
+                return f, data
+
+    def take_file(self, who, i):
+        """All of it in "data"; a big one: None there."""
+        if got := self.open_file(who, i):
+            with got[1] as data:
+                return {**got[0], "data": data.read() if got[0]["size"] <= SMALL else None}
 
     # --- limits
 
@@ -326,15 +403,19 @@ class Mailbox:
             """SELECT * FROM addresses WHERE closed IS NULL AND (? IN ('open', status, pri) OR ? = parent AND ? != 'main') ORDER BY address != 'main', ifnull(pri, ''), ifnull("order", 999) + 0, since, address""", which, which, which)
         brief = lambda a: {k: v for k, v in {
             "address": a["address"], "title": a["title"], "pri": a["pri"], "order": a["order"], "status": a["ended"] or "done" if a["closed"] else a["status"], "since": a["since"], "asker": a["asker"], "size": a["size"], "blocked_by": a["blocked_by"],
-            "state": "closed" if a["closed"] else "working" if a["busy"] else "idle", "you": a["address"] == me, "has_topic": bool(a["topic"]), "asks_if_done": bool(a["proof"])}.items() if v}
+            "state": "closed" if a["closed"] else "working" if a["busy"] else "idle", "you": a["address"] == me, "closed": a["closed"] and time.strftime("%Y-%m-%d %H:%M", time.localtime(a["closed"])), "updated": a["type"] == "task" and not a["closed"] and time.strftime("%Y-%m-%d %H:%M", time.localtime(self.row("SELECT ifnull(max(time), 0) AS t FROM updates WHERE address = ?", a["address"])["t"])), "has_topic": bool(a["topic"]), "asks_if_done": bool(a["proof"])}.items() if v}
         if not one:
             return [brief(a) for a in found]
-        news = self.rows("SELECT * FROM updates WHERE address = ? ORDER BY id DESC LIMIT 30", which)[::-1]
+        news = self.rows("SELECT * FROM updates u WHERE address = ? AND (text NOT LIKE 'checked:%' OR id = (SELECT max(id) FROM updates WHERE address = u.address)) ORDER BY id DESC LIMIT 30", which)[::-1]  # of the daily checks only the last
         return [{**brief(one), **{k: one[k] for k in ("parent", "source", "done_when") if one[k]},
                  "updates": [f"{time.strftime('%m-%d %H:%M', time.gmtime(u['time']))} {u['who']}: {u['text']}" for u in news]}, *(brief(a) for a in found if a["address"] != which)]
 
     def log(self, address, who, text):
         self.run("INSERT INTO updates (address, time, who, text) VALUES (?, ?, ?, ?)", address, time.time(), who, " ".join(str(text).split()))  # one line: it can't imitate another's
+
+    def owner_asks(self, me):
+        """Is its turn about the owner's own words?"""
+        return bool(self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND kind = 'said' AND status = 'taken'", me))
 
     def change(self, me, address=None, update=None, **fields):
         """A task's fields ("": none), and a line of news."""
@@ -342,42 +423,56 @@ class Mailbox:
         boss = me in ("main", a["parent"])
         if address == "main" or a["closed"] or not boss and me != address:
             raise Refused("an open project or task: main's, its project's, or your own")
-        if not boss and set(fields) - OWN:
-            raise Refused(f"you may change {', '.join(sorted(OWN))} and add an update; the goal is main's or your project's: ask them")
+        if not boss and set(fields) - OWN - ({"done_when"} if self.owner_asks(me) else set()):
+            raise Refused(f"you may change {', '.join(sorted(OWN))} and add an update; done_when only while you answer the owner's own words; the rest of the goal is main's or your project's: ask them")
         if a["type"] == "project" and set(fields) & {*GOAL, "order"}:
             raise Refused("a project has no " + ", ".join(GOAL) + " or order: its tasks do")
-        fields, update = {k: "" if v is None else v for k, v in fields.items()}, str(update or "").strip()
+        fields, update = {k: "" if v is None else str(v).strip() for k, v in fields.items()}, str(update or "").strip()
         for k, v in fields.items():
-            if not (v == "" and k not in ("title", "pri", "status", "since") or re.fullmatch(FIELDS[k], str(v))) or k == "since" and not is_day(v):
+            if not (v == "" and k not in ("title", "pri", "status", "since") or re.fullmatch(FIELDS[k], v)) or k == "since" and not is_day(v):
                 raise Refused(f"{k}: must look like {FIELDS[k]}" + (". When it's done: the done tool" if k == "status" else ""))
         if len(update) > 500 or not (update or fields):
             raise Refused("a field, or an update of up to 500 characters")
         with self.together():
             for k, v in fields.items():
-                self.run(f'UPDATE addresses SET "{k}" = ? WHERE address = ?', str(v) or None, address)
-            if fields.get("status", "ready-for-review") != "ready-for-review":  # back to work: the question whether it's done is over
+                self.run(f'UPDATE addresses SET "{k}" = ? WHERE address = ?', v or None, address)
+            if fields.get("status", "ready-for-review") != "ready-for-review" or "done_when" in fields:  # back to work, or done by something else: the question whether it's done is over
                 self.run("UPDATE addresses SET proof = NULL WHERE address = ?", address)
             if update:
                 self.log(address, me, update)
         return "ok"
 
-    def done(self, me, evidence, address=None):
-        """It says a task is done, and why; the owner decides (answer_done)."""
+    def done(self, me, evidence, done_when=None, address=None):
+        """It says a task is done, and why. Its done_when is met: closed, and the owner is told. It has none: they decide (answer_done)."""
         a = self.at(address := address or me)
         if a["type"] == "main" or a["closed"] or me not in (address, "main", a["parent"]):
             raise Refused("an open project or task: main's, its project's, or your own")
         if not 0 < len(evidence := str(evidence).strip()) <= 1000:
             raise Refused("evidence: what shows that it is done, up to 1000 characters")
+        if a["done_when"] and done_when != a["done_when"]:  # the owner may have changed it since the session looked
+            raise Refused(f"its done_when is «{a['done_when']}». Check exactly that; if all of it is met, pass those words as done_when")
         self.none_under(address)
+        if a["done_when"]:
+            if self.row("SELECT 1 FROM mail WHERE recipient = ? AND status IN ('new', 'unread')", address):  # they may say it isn't done
+                self.restatus("new", "keeper", "recipient = ? AND status = 'unread'", address)  # it is woken for them
+                raise Refused("it has new messages, they come first: " + ("read them; the owner's words in your topic come when you end this turn" if me == address else "it is woken to read them; leave it open for now"))
+            self.close(me, address, why=evidence, met=done_when)
+            try:
+                self.on_closed(address, a["title"], done_when, evidence)
+            except Exception as e:  # Telegram's answer
+                if me != "main":
+                    self.put("keeper", "main", "keeper", "note", f"{address} closed by itself, its done_when is met: {evidence}\nThe owner couldn't be told: you do.", "new", "keeper")
+                return f"closed. The keeper couldn't tell the owner ({type(e).__name__}): " + ("you do." if me == "main" else "main does.")
+            return "closed: its done_when is met. The keeper told the owner in the main chat, don't repeat it. If it is you, stop here: what you write now reaches nobody."
         with self.together():
             i = self.shown(me, f"{address} is done: {evidence}")
             self.run("UPDATE addresses SET proof = ?, status = 'ready-for-review' WHERE address = ?", i, address)
         try:
-            self.on_done(i, address, evidence, a["done_when"])
+            self.on_done(i, address, evidence)
         except Exception as e:  # Telegram's answer
             self.run("UPDATE addresses SET proof = ?, status = ? WHERE address = ? AND proof = ?", a["proof"], a["status"], address, i)
             raise Refused(f"the owner couldn't be asked: {type(e).__name__}")
-        return f"The owner is asked, with Done / Not yet buttons in {'its topic' if a['topic'] else 'the main chat'}, not in the keeper bot. It is closed only when they tap Done; if they tap Not yet, it is told. Don't wait."
+        return f"It has no done_when, so the owner is asked, with Done / Not yet buttons in {'its topic' if a['topic'] else 'the main chat'}, not in the keeper bot. It is closed only when they tap Done; if they tap Not yet, it is told. Don't wait."
 
     def answer_done(self, message, yes):
         """The owner's tap -> was it still a question?"""
@@ -386,9 +481,9 @@ class Mailbox:
             self.close("owner", a["address"], why=self.row("SELECT text FROM messages WHERE id = ?", message)["text"].partition(" is done: ")[2])
         elif a:
             with self.together():
-                self.run("UPDATE addresses SET proof = NULL, status = 'preparing' WHERE address = ?", a["address"])
+                self.run("UPDATE addresses SET proof = NULL, done_when = NULL, status = 'preparing' WHERE address = ?", a["address"])
                 self.log(a["address"], "owner", "not done yet")
-                self.hear(a["address"], f"[keeper] The owner was asked whether this is done and tapped: Not yet. If you don't know what is missing, ask them: {'here' if a['topic'] else 'through ' + a['parent']}.", "keeper")
+                self.hear(a["address"], f"[keeper] The owner was asked whether this is done and tapped: Not yet. If you don't know what is missing, ask them (it is the new done_when): {'here' if a['topic'] else 'through ' + a['parent']}.", "keeper")
         return a
 
     def open(self, me, type, name, title, text, parent=None, **fields):
@@ -412,31 +507,36 @@ class Mailbox:
             if self.row("SELECT count(*) AS n FROM addresses WHERE opened > ? AND address != 'main'", self.since(me))["n"] >= OPENS:
                 raise Refused(f"{OPENS} opened since the owner last wrote: ask them first")
             self.check_stopped(self.pair(me, address))
-            if old:
-                self.run("UPDATE addresses SET closed = NULL, ended = NULL, proof = NULL, opened = ?, title = ? WHERE address = ?", time.time(), str(title)[:100], address)
+            if old:  # what it was done by is over: else it would close again at once
+                self.run("UPDATE addresses SET closed = NULL, ended = NULL, proof = NULL, done_when = NULL, opened = ?, title = ? WHERE address = ?", time.time(), str(title)[:100], address)
             else:
                 self.run("INSERT INTO addresses (address, type, title, parent, ai, max, key, opened) VALUES (?, ?, ?, ?, 'claude', 4, ?, ?)", address, type, str(title)[:100], parent, secrets.token_urlsafe(32), time.time())
             if type == "task":
-                self.change(me, address, "opened again" if old else "opened", **{"pri": old and old["pri"] or "P2", "since": time.strftime("%Y-%m-%d", time.gmtime(time.time())), **fields, "status": "new"})
-            return {"address": address, **self.send(me, address, "task", text)}
+                news = "opened" if not old else f"opened again (it was done when: {old['done_when']})" if old["done_when"] else "opened again"
+                self.change(me, address, news, **{"pri": old and old["pri"] or "P2", "since": time.strftime("%Y-%m-%d", time.gmtime(time.time())), **fields, "status": "new"})
+            out = {"address": address, **self.send(me, address, "task", text)}
+            if old and type == "task" and not fields.get("done_when"):
+                out["note"] = "It has no done_when now, the one before is over: ask the owner what it is this time, and set it with change."
+            return out
 
     def may_leave(self, me, address):
         """Who may hide or close it: the owner and main, always (main is only told to wait for the owner's word); its project,
         but with a topic open only while it answers the owner's words; the session itself, only then."""
         a = self.at(address)
-        asked = self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND kind = 'said' AND status = 'taken'", me)
+        asked = self.owner_asks(me)
         if address == "main" or not (me in ("owner", "main") or me == address and asked or me == a["parent"] and (asked or not a["topic"])):
             raise Refused("only main or its project does that; you yourself, or with a topic open, only when the owner asks you to")
         return a
 
-    def leave(self, me, a, text):
-        """Its topic goes; main tells the owner itself."""
+    def leave(self, me, a, text, quiet=False):
+        """Its topic goes; main tells the owner itself. quiet: it closed by itself, told elsewhere; only what the owner wrote and got no answer to is said."""
         if not a["topic"]:
             return
-        lost = self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND (status IN ('new', 'unread') OR status = 'taken' AND ?)", a["address"], me != a["address"])
+        lost = self.row("""SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND (status IN ('new', 'unread') OR status = 'taken' AND ?
+            AND NOT EXISTS (SELECT 1 FROM messages s WHERE s.sender = mail.recipient AND s.kind = 'shown' AND s.id > mail.id))""", a["address"], quiet or me != a["address"])
         text = f"{a['address']} {text}" + " What you wrote there last was not answered." * bool(lost)
         try:
-            self.on_leave(a["address"], text if lost or me != "main" else "")
+            self.on_leave(a["address"], text if lost or me != "main" and not quiet else "")
         except Exception as e:  # Telegram's answer
             self.run("UPDATE addresses SET closed = ?, ended = ? WHERE address = ?", a["closed"], a["ended"], a["address"])
             raise Refused(f"its topic couldn't be deleted ({type(e).__name__}), so nothing changed: try again")
@@ -455,18 +555,23 @@ class Mailbox:
         if still := self.rows("SELECT address FROM addresses WHERE parent = ? AND closed IS NULL", address):
             raise Refused("still open under it: " + ", ".join(a["address"] for a in still))
 
-    def close(self, me, address, how="done", why=""):
+    def close(self, me, address, how="done", why="", met=None):
+        """met (not from the tool): its done_when, which is met; then anyone who may say so closes it, with a topic too."""
         if how not in ("done", "canceled", "merged-into") or how != "done" and not str(why).strip() or len(str(why)) > 1000:
             raise Refused("how: done, canceled (why: the reason) or merged-into (why: the other's address)")
         if how == "merged-into" and (why == address or why == "main" or self.at(why)["closed"]):
             raise Refused("merged-into: another open one")
         with self.leaving:
             with self.together():
-                a = self.may_leave(me, address)
+                a = self.at(address) if met else self.may_leave(me, address)
+                if met and (a["closed"] or a["done_when"] != met):
+                    raise Refused("it was closed or its done_when changed just now: look again")
+                if met and self.row("SELECT 1 FROM mail WHERE recipient = ? AND status IN ('new', 'unread')", address):
+                    raise Refused("a new message came just now: it comes first")
                 self.none_under(address)
                 ended = f"{how} {why}" if how == "merged-into" else f"{how}: {why}" if why else f"{how} (said by {me})"
                 self.run("UPDATE addresses SET closed = ?, ended = ? WHERE address = ? AND closed IS NULL", time.time(), ended, address)
-            self.leave(me, a, "is closed. Ask here to open it again.")
+            self.leave(me, a, "is closed. Ask here to open it again.", quiet=bool(met))
             self.turn(address, False)
             if not a["closed"]:
                 self.run("UPDATE addresses SET proof = NULL WHERE address = ?", address)
@@ -488,6 +593,8 @@ class Mailbox:
             f = file is not None and self.take_file(me, file)
             if not f and (file is not None or not str(text).strip()):
                 raise Refused("a text, or a file's number from: mailfile put <path>")
+            if f and f["data"] is None:
+                raise Refused("Telegram takes up to 50 MB: have a service cut or convert it first")
             if f and len(str(text)) > 500:  # Telegram's captions end at 1024, an emoji counts 2
                 raise Refused("with a file: a text of up to 500 characters")
             self.shown(me, str(text)[:4000], file)
@@ -546,13 +653,14 @@ def tool(name, description, required=(), /, **properties):
 TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
 GOAL = {"pri": {"type": "string", "enum": ["P0", "P1", "P2", "P3"], "description": "P0 broken now, P1 someone waits on the owner today, P2 this week (default), P3 someday"},
         "since": {**TEXT, "description": "YYYY-MM-DD: when who asked started to wait"}, "asker": {**TEXT, "description": "who waits for it"}, "source": {**TEXT, "description": "a link to where it came from"},
-        "done_when": {**TEXT, "description": "what must be true for it to be done"}}
+        "done_when": {**TEXT, "description": "what must be true for it to be done, so that it can be seen from outside, e.g. PR 12 is merged and deployed; Dana has the answer. When all of it is met the task closes by itself"}}
 TOOLS = [
     tool("who", "The sessions of this assistant: main (the owner's chat), projects and tasks, the most urgent first. status is the task's, state its session's. An address: all about that one, with its updates, and its tasks.",
          which={**TEXT, "description": f"open (default), closed, {', '.join(STATUSES)}, P0 to P3, or an address"}),
-    tool("change", "Change a task: its fields (an empty text clears one) and update, a line of news for its log. A task itself: only status, size, blocked_by and update.", (), address={**TEXT, "description": "default: you"}, update=TEXT, title=TEXT, **GOAL,
+    tool("change", "Change a task: its fields (an empty text clears one) and update, a line of news for its log. A task itself: only status, size, blocked_by and update; its done_when when the owner says it there.", (), address={**TEXT, "description": "default: you"}, update=TEXT, title=TEXT, **GOAL,
          status={"type": "string", "enum": list(STATUSES)}, size={**TEXT, "description": "the owner's effort: XS under 15 minutes, S under 1 hour, M half a day, L 1-2 days, XL more; and what it is"}, blocked_by=TEXT, order={**TEXT, "description": "the place among equals, e.g. 1"}),
-    tool("done", "Say that a task is done, with what shows it (checked now, not from memory). The owner gets Done / Not yet buttons; Done closes it.", ("evidence",), evidence=TEXT, address={**TEXT, "description": "default: you"}),
+    tool("done", "Say that a task is done, with what shows it (checked now at the source, not from memory; someone's word that it's done isn't enough). All of its done_when is met: it closes at once and the owner is told. It has none: the owner gets Done / Not yet buttons. In your own topic, answer what they wrote with show first: it is deleted.", ("evidence",), evidence={**TEXT, "description": "what you saw, with the link"},
+         done_when={**TEXT, "description": "the task's done_when that you checked, word for word as who shows it; leave out if it has none"}, address={**TEXT, "description": "default: you"}),
     tool("send", "Send a message to another session. It wakes up, reads it and may answer; you are told when it does, so don't wait or ask again.",
          ("to", "kind", "text"), to=TEXT, kind={"type": "string", "enum": list(KINDS)}, text=TEXT, re={**NUMBER, "description": "the message this answers"},
          file={**NUMBER, "description": "a file's number from: mailfile put <path>"}),
@@ -560,10 +668,10 @@ TOOLS = [
          which={"type": ["string", "integer"], "description": "new, open, or a number"}),
     tool("mark", "Say what happens with a message you got: taken, declined or done. Answering it with re marks it done.",
          ("id", "status"), id=NUMBER, status={"type": "string", "enum": ["taken", "declined", "done"]}),
-    tool("open", "Open a project or a task with its own session, or a closed one again. text: its first message, everything it needs to start.",
+    tool("open", "Open a project or a task with its own session, or a closed one again (with a new done_when: the one before is over). text: its first message, everything it needs to start.",
          ("type", "name", "title", "text"), type={"type": "string", "enum": ["project", "task"]}, name={**TEXT, "description": "short-name-like-this"}, title=TEXT, text=TEXT,
          parent={**TEXT, "description": "a task's project, e.g. website"}, **GOAL),
-    tool("close", "Close a project or a task that is done (you yourself, when the owner says so in your topic: then this is the last you do). Its files and mail stay and it can be opened again; its topic is deleted, with what is written there.", ("address",), address=TEXT,
+    tool("close", "Close a project or a task because the owner said so (else use done). You yourself, when they say so in your topic: then this is the last you do. Its files and mail stay and it can be opened again; its topic is deleted, with what is written there.", ("address",), address=TEXT,
          how={"type": "string", "enum": ["done", "canceled", "merged-into"]}, why={**TEXT, "description": "done: what shows it; canceled: the reason; merged-into: the other's address"}),
     tool("hide", "Put a project or a task away for later, when the owner asks: its topic is deleted as with close, but it stays open, waiting.", ("address",), address=TEXT),
     tool("topic", "Main only, when the owner asks to open a task or a project, or to talk to it: gives it its own topic in their chat, or a word in the one it has.", ("address",), address=TEXT),

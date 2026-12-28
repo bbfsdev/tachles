@@ -1,6 +1,6 @@
 #!/bin/sh
 # A copy of what the bot can't get back by itself: its volumes (keys, sign-ins, conversation, WhatsApp) and secrets.env.
-# Each container is paused while its volume is copied (seconds), so databases are copied whole. Restore: README.md.
+# Each container is paused while its volume is copied (seconds), so databases are copied whole; not the files from the chats. Restore: README.md.
 set -eu
 umask 077   # it holds keys
 P=${PROJECT:-tachles-v2} DIR=${BACKUPS:-$HOME/tachles-v2-backups}
@@ -18,7 +18,7 @@ cp "$secrets" "$new.part/secrets.env"
 for v in $vols; do
   paused=$(docker ps -q --filter "volume=$v" --filter status=running)
   [ -z "$paused" ] || docker pause $paused >/dev/null
-  docker run --rm --network none -v "$v:/d:ro" alpine:3 tar cz -C /d . > "$new.part/$v.tgz"
+  docker run --rm --network none -v "$v:/d:ro" alpine:3 tar cz -C /d --exclude ./mailbox.db.files . > "$new.part/$v.tgz"
   resume
 done
 mv "$new.part" "$new"   # only a complete copy gets its name

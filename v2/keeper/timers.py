@@ -12,7 +12,7 @@ from mail import TEXT, TOOLS, Mailbox, Refused, tool
 
 DIR = os.environ.get("RECIPES", "/recipes")
 BUILT_IN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recipes")
-FIRST = {"morning-summary": "daily 07:15"}  # when the built-in ones run, until the owner says otherwise
+FIRST = {"done-check": "daily 07:00", "morning-summary": "daily 07:15"}  # when the built-in ones run, until the owner says otherwise
 RUNS = 60  # recipes that timers start in a day, and reminders in a day: then the owner is asked whether it goes on
 ZONE, ZONES = "Asia/Jerusalem", "/usr/share/zoneinfo"  # until the owner sets another
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -209,8 +209,8 @@ class Assistant(Mailbox):
                 if m["tries"] >= 2:
                     self.on_remind("Cut off twice, so it is skipped: ", m["text"])
 
-    def close(self, me, address, how="done", why=""):
-        out = super().close(me, address, how, why)
+    def close(self, me, address, how="done", why="", met=None):
+        out = super().close(me, address, how, why, met)
         with self.together():
             gone = self.rows("SELECT name FROM timers WHERE address = ?", address)
             self.run("DELETE FROM timers WHERE address = ?", address)
@@ -235,10 +235,6 @@ class Assistant(Mailbox):
         return text + "\n" * bool(got) + "".join(f"\n[keeper] Before this they got a reminder, {m['text']}" for m in got[-10:])
 
     # --- the sessions' tools
-
-    def owner_asks(self, me):
-        """Is its turn about the owner's own words?"""
-        return bool(self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND kind = 'said' AND status = 'taken'", me))
 
     def may_set(self, me):
         if me != "main" and not self.owner_asks(me):
