@@ -58,7 +58,7 @@ ok("wrong source names the right ones", "Loki" in no("wrong source", g.logs, "Pr
 ok("times", abs(g.unix("now-15m") - time.time() + 900) < 2 and g.unix("2026-01-31T14:00") == g.unix("2026-01-31T16:00+02:00")); no("bad time", g.unix, "yesterday")
 r = g.dashboard("d"); ok("dashboard", "panel 2: Errors" in r and "A from L: sum(x)" in r and "https://g.x.io/grafana/d/d/prod" in r and '"Prod\\nspoof"' in r, r)
 r = g.alerts(); ok("alerts", "Quiet" not in r and '"host": "a"' in r and '"host": "b"' not in r and "Quiet" in g.alerts(everything=True), r)
-for m, p, b in (("GET", "/api/../x", None), ("GET", "/login", None), ("GET", "/api/v1/provisioning/contact-points?decrypt=true", None), ("POST", "/api/serviceaccounts/1/tokens", {}), ("POST", "/api/auth/keys", {}), ("GET", "//evil/api/x", None),
+for m, p, b in (("GET", "/api/../x", None), ("GET", "/login", None), ("GET", "/api/v1/provisioning/contact-points?decrypt=true", None), ("POST", "/api/serviceaccounts/1/tokens", {}), ("POST", "/api/auth/keys", {}), ("GET", "//evil/api/x", None), ("GET", "/api/frontend/settings", None), ("POST", "/api/ruler/grafana/api/v1/rules/f", {"rules": []}),
                 ("POST", "/api/dashboards/db", {"dashboard": DASH, "overwrite": True}), ("POST", "/api/dashboards/db", {"dashboard": DASH, "Dashboard": {}}), ("POST", "/api/dashboards/db", {"dashboard": {"metadata": {"name": "d"}, "spec": {}}}), ("PUT", "/api/folders/f", {"title": "a", "Title": "b"}),
                 ("GET", "/api/v1/provisioning/contact-points/export?%64ecrypt=true", None), ("GET", "/api/%64atasources", None), ("GET", "/api/x@evil/..", None)):
     no(f"api {m} {p}", g.grafana_api, m, p, b)
@@ -75,16 +75,22 @@ g.grafana_api("POST", "/api/dashboards/db", {"dashboard": {**DASH, "id": 99}, "f
 g.grafana_api("POST", "/api/dashboards/db", {"dashboard": {"id": 7, "title": "x"}}); a = asked.pop(); ok("a new one never lands on another's id", "A new dashboard" in a[1] and sent.pop()[2]["dashboard"]["id"] is None, a)
 g.grafana_api("PUT", "/api/v1/provisioning/alert-rules/r1", {"title": "Down", "for": "1m"}); a = asked.pop(); ok("changing a rule", '- "for": "5m"' in a[1] and '+ "for": "1m"' in a[1], a); sent.clear()
 g.grafana_api("DELETE", "/api/folders/f"); a = asked.pop(); ok("deleting a folder", "ALL that is in" in a[1] and '"title": "Prod"' in a[1], a); sent.clear()
+g.grafana_api("DELETE", "/api/v1/provisioning/contact-points/c"); a = asked.pop(); ok("what can't be read isn't called missing", "couldn't be read" in a[1], a); sent.clear()
 g.approve = lambda *a: GET["/api/folders/f"].update(title="Other"); no("changed meanwhile", g.grafana_api, "DELETE", "/api/folders/f")
 LOG = GET["/api/annotations"] = []
 def rec(was, is_, name="Down", folder="Prod", t=None):
     LOG.insert(0, {"id": len(LOG) + 1, "alertName": name, "prevState": was, "newState": is_, "time": int((t or time.time()) * 1000), "text": f"{name} {{alertname={name}, grafana_folder={folder}, host=a}} - B=1"})
 g.cfg["places"] = {"f": now - 1000}; c = g.events("")["cursor"]; look = lambda c: [(e["key"], e["text"].split(":")[0]) for e in g.events(c)["events"]]
 rec("Normal", "Alerting", t=now - 5000); rec("Normal", "Alerting"); rec("Alerting", "Normal (MissingSeries)"); rec("Normal", "Pending"); rec("Normal", "Normal (NoData)"); rec("Alerting", "Recovering"); rec("Recovering", "Alerting"); rec("Error", "Alerting"); rec("Normal", "Alerting", "Quiet", "Home")
-want = [("alert:2", "Alert started (Alerting)"), ("alert:3", "Alert is over (Normal (MissingSeries))"), ("alert:8", "Alert started (Alerting)")]
+want = [("alert:0:2", "Alert started (Alerting)"), ("alert:0:3", "Alert is over (Normal (MissingSeries))"), ("alert:0:8", "Alert started (Alerting)")]
 r = g.events(c); ok("an alert starts and ends between two looks; not before the tick, not another folder", look(c) == want, r); ok("where it belongs", r["events"][0]["place"] == "Alerts: Prod" and r["events"][0]["thread"] == "alert:r1" and r["events"][0]["link"].endswith("/grafana/r1/view"), r); ok("not twice", look(r["cursor"]) == [])
 c = r["cursor"]; g.pick(["h"]); rec("Alerting", "Normal"); ok("unticked: silent", look(c) == [])
 g.cfg["places"] = {"*": 1.0}; [rec("Normal", "Alerting") for _ in range(150)]; r = g.events(c); r2 = g.events(r["cursor"]); ok("100 at a time, none lost", len(r["events"]) == 100 and len(r2["events"]) == 51 and g.events(r2["cursor"])["events"] == [], (len(r["events"]), len(r2["events"])))
+RULES.insert(0, {"folderUid": "e", "file": "Production", "rules": [{"uid": "r3", "name": "Down", "type": "alerting", "state": "inactive", "alerts": []}]}); LOG.clear(); g.cfg["places"] = {"f": 1.0}
+rec("Normal", "Alerting", folder="Production"); rec("Normal", "Alerting"); rec("Normal", "Alerting", "Deleted"); LOG[0].pop("alertName"); r = g.events(c.replace(c.partition("~")[0], "0", 1))["events"]
+ok("a folder named like another's beginning; a deleted rule", [(e["key"], e["thread"]) for e in r] == [("alert:0:2", "alert:r1"), ("alert:0:3", "alert:Deleted")], r)
+g.cfg["began"] = time.time() - 5; ok("another Grafana's cursor", len(g.events(f"500000~{time.time() - 60:.0f}")["events"]) == 2 and g.events(f"500000~{time.time():.0f}")["events"] == [])
 ok("a native histogram", "count" in g.series({"resultType": "vector", "result": [{"metric": {}, "histogram": [1, {"count": "3"}]}]}))
+RULES.pop(0); g.cfg["places"] = {"*": 1.0}
 ok("options", [(x["name"], x["on"]) for x in g.options()] == [("Home", True), ("Prod", True)], g.options())
 sys.exit(bool(bad))

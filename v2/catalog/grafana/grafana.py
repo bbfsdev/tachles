@@ -42,6 +42,8 @@ try:
         cfg = json.load(f)
 except FileNotFoundError:
     cfg = {}
+if cfg.get("api") != API:  # another Grafana now: it doesn't get the old one's token
+    cfg = {}
 
 
 def save(**new):
@@ -255,12 +257,14 @@ def grafana_api(method, path, body=None, page=0):
         raise Refused("method: GET, POST, PUT, PATCH or DELETE; path: like /api/folders or /api/v1/provisioning/alert-rules, no / at the end, letters and digits not %-encoded")
     if body is not None and not isinstance(body, (dict, list)):
         raise Refused("body: an object")
-    if "decrypt" in urllib.parse.unquote(path).lower() or re.search(r"/(tokens|auth/keys|admin/users|user/password)(/|$)", bare, re.I):
+    if "decrypt" in urllib.parse.unquote(path).lower() or re.search(r"/(tokens|auth/keys|admin/users|user/password|frontend/settings)(/|$)", bare, re.I):
         raise Refused("Keys and passwords aren't for the assistant: the owner does this in Grafana")
     if isinstance(body, dict) and len({k.lower() for k in body}) < len(body):  # Grafana takes the last of Name and name
         raise Refused("body: the same name twice, in other letters")
     if method == "GET" and reads(bare):
         return NOTE + cut(json.dumps(call("GET", path), ensure_ascii=False, indent=1), page)
+    if method == "POST" and bare.startswith("/api/ruler/"):  # it silently deletes the group's rules that aren't in the body
+        raise Refused("Use PUT /api/v1/provisioning/folder/<folder uid>/rule-groups/<group>: there the owner sees what changes")
     out, now, fields, saves = [f"{method} {API}{path}"], None, body, bare == "/api/dashboards/db"
     read = lambda: call("GET", f"/api/dashboards/uid/{quote(d['uid'])}" if saves else bare)
     if saves:
@@ -285,10 +289,10 @@ def grafana_api(method, path, body=None, page=0):
         try:
             now = was = read() if reads(bare) else None
             out += ["NOW: not looked at, since even looking could do something"] * (not reads(bare))
-        except Gone:
-            out.append("NOW: there is nothing at this address")
-        except Refused:
+        except Refused:  # a 404 too: some addresses can be deleted but not read
             out.append("NOW: what it touches couldn't be read, so you can't check it here")
+    else:
+        out.append("What is there now isn't shown: this may add to it or replace it")
     if now is not None and fields is not None and (method == "PUT" or saves):
         out += ["What changes (- now, + new):", *(differs(now, fields)[2:] or ["nothing"])]
     else:
@@ -359,22 +363,29 @@ def events(after):
     last, _, since = after.partition("~")  # the last record's id, and when it was looked
     if not after or not picked:
         return {"cursor": f"0~{now:.0f}", "events": []}
-    known = {}
-    for g, r in rules():
-        known.setdefault(r["name"], []).append((g, r))
-    new = sorted((a for a in get("/api/annotations", type="alert", limit=5000, **{"from": int(float(since) - 3600) * 1000, "to": int(now + 60) * 1000}) if a["id"] > int(last)), key=lambda a: a["id"])
+    began_ = cfg.get("began", 0)
+    if float(since) < began_:  # a cursor from another Grafana: its numbers mean nothing here
+        last = "0"
+    all_, got, to = rules(), {}, int(now + 60) * 1000
+    for _ in range(4):  # they come newest first
+        some = get("/api/annotations", type="alert", limit=5000, **{"from": int(float(since) - 3600) * 1000, "to": to})
+        got.update((a["id"], a) for a in some if a["id"] > int(last))
+        if len(some) < 5000:
+            break
+        to = min(a["time"] for a in some)
     out = []
-    for a in new:
+    for _, a in sorted(got.items()):
         if len(out) == 100:  # the rest next time
             break
         last, was, is_, t = a["id"], kind(a["prevState"]), kind(a["newState"]), a["time"] / 1000
-        here = known.get(a["alertName"], [])
-        g, r = next((x for x in here if f"grafana_folder={x[0]['file']}" in a["text"]), here[0] if len(here) == 1 else ({}, {}))
+        name = a.get("alertName") or a["text"].partition(" {")[0]  # a deleted rule's record has only the text
+        g = next((g for g, _ in all_ if re.search(re.escape(f"grafana_folder={g['file']}") + r"(, |\} - |\}$)", a["text"])), {})
+        r = next((r for x, r in all_ if r["name"] == name and x["folderUid"] == g.get("folderUid")), {})
         ticked = min((picked[p] for p in (g.get("folderUid"), "*") if p in picked), default=None)
         starts, ends = is_ in FIRES and is_ != was and "Recovering" not in (is_, was), was in FIRES and is_ not in FIRES
         if ticked and t > ticked and (starts or ends):
-            out.append({"key": f"alert:{a['id']}", "text": f"Alert {'is over' if ends else 'started'} ({a['newState']}): {a['text']}"[:3000], "time": t, "who": "Grafana", "place": f"Alerts: {g.get('file') or 'a folder that is gone'}",
-                        "thread": f"alert:{r.get('uid') or a['alertName']}", **({"link": f"{API}/alerting/grafana/{r['uid']}/view"} if r else {})})
+            out.append({"key": f"alert:{began_:.0f}:{a['id']}", "text": f"Alert {'is over' if ends else 'started'} ({a['newState']}): {a['text']}"[:3000], "time": t, "who": "Grafana", "place": f"Alerts: {g.get('file') or 'a folder without rules now'}",
+                        "thread": f"alert:{r.get('uid') or name}", **({"link": f"{API}/alerting/grafana/{r['uid']}/view"} if r else {})})
     else:
         since = f"{now:.0f}"
     with lock:
@@ -411,7 +422,7 @@ def connect(token):
     if not re.fullmatch(r"[\w.=-]+", token, re.A):
         raise Refused("That isn't a token: only its letters and digits, on one line")
     org, may = check(token)
-    save(token=token, api=API, **({} if API == cfg.get("api") else {"places": {}}))
+    save(token=token, api=API, **({} if API == cfg.get("api") else {"places": {}, "began": time.time()}))
     return {"next": {"text": f"Grafana is connected: {org} at {API}.{may} Next: Events from, to pick which alerts come by themselves."}}
 
 
