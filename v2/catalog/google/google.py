@@ -61,7 +61,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 web = urllib.request.build_opener(NoRedirect)
 lock, asking, began = threading.RLock(), threading.Lock(), threading.local()  # began.at: when this tool call came; began.until: when a look for events must be over
-busy = {}  # a Google address -> until when it said to wait
+busy = {}  # one of Google's APIs -> until when it said to wait
 access = {"token": "", "until": 0}  # the short key, made from the sign-in
 signing = {}  # a sign-in under way
 try:
@@ -112,7 +112,7 @@ def key(new=False):
 
 def call(method, url, body=None, etag=None, again=True, raw=False, kind="application/json"):
     """-> Google's answer, read; raw: as it came. body: an object, or bytes of that kind"""
-    host = urllib.parse.urlsplit(url).netloc
+    host = "/".join(url.split("/")[2:4])
     if (left := busy.get(host, 0) - time.time()) > 0:
         raise Refused(f"Google asked to wait {left:.0f} more seconds")
     if (left := (getattr(began, "until", None) or time.time() + 60) - time.time()) <= 0:
@@ -935,6 +935,8 @@ def touched(service, method, path, body):
             if m[2]:
                 out.append(f"The message: {inside(chat_text(get(f'{CHAT}/{m[1]}{m[2]}')))}")
     if service == "people":
+        if ":copyOther" in path:
+            raise Refused("A new contact is made with /people/people:createContact, so the owner sees whose it is")
         if "contacts" in body:
             raise Refused("Contacts are changed one at a time, so the owner sees each")
         for k in ("resourceNames", "resourceNamesToAdd", "resourceNamesToRemove"):
@@ -1054,13 +1056,17 @@ ODD = (ValueError, LookupError, TypeError, AttributeError)
 
 
 def part_of(place):
-    return "chat" if place == "chat:dm" or place.startswith("spaces/") else "mail" if place in KINDS or place.startswith("Label_") else "calendar"
+    return place[1:] if place[0] == "*" else "chat" if place == "chat:dm" or place.startswith("spaces/") else "mail" if place in KINDS or place.startswith("Label_") else "calendar"
+
+
+def ticks():
+    """place, or "*" and a part (all of it, new ones too) -> since when"""
+    return cfg.get("places", {})
 
 
 def ticked(places):
     """Since when one of these places is ticked, or None"""
-    picked = cfg.get("places", {})
-    return min((picked[p] for p in [*places, "*"] if p in picked), default=None)
+    return min((ticks()[x] for p in places for x in (p, "*" + part_of(p)) if x in ticks()), default=None)
 
 
 def mail_places(m, names):
@@ -1225,16 +1231,25 @@ def events(after):
 
 
 def look(after):
-    now, picked = time.time(), cfg.get("places", {})
+    now, picked, trouble = time.time(), ticks(), {}
     if not after or not picked:
         t = min(picked.values(), default=now)  # ticked before the first look: from then on, by date ("0")
-        return {"cursor": f"{'0' if picked else get(f'{MAIL}/profile')['historyId'] if on('mail') else 0}_{t:.0f}_{t:.0f}_{t:.0f}", "events": []}
+        return {"cursor": f"0_{t:.0f}_{t:.0f}_{t:.0f}", "events": []}
     history, mail_at, cal_at, chat_at = ((p := after.split("_", 3)) + p[2:])[:4]  # a chat's id may have a _
     seen = json.loads(json.dumps(cfg.get("meetings", {})))
-    out, cal_now, trouble, who = [], f"{now:.0f}", "", cfg.get("refresh")
-    looks = {part for part in PARTS if on(part) and any(p == "*" or part_of(p) == part for p in picked)}
-    mails, history, mail_at = new_mail(history, float(mail_at), now + 10) if on("mail") else ([], "0", now)  # on again: by date, from the last look
-    began.until = now + 18  # the keeper waits 30 s for all of it
+    out, cal_now, who = [], f"{now:.0f}", cfg.get("refresh")
+    looks = {part_of(p) for p in picked if on(part_of(p))}
+    began.until = now + 13
+    if "mail" in looks:
+        try:
+            out, history, mail_at = new_mail(history, float(mail_at), now + 10)
+        except Ended:
+            raise
+        except (Refused, *ODD) as e:  # one part's trouble stops no other
+            trouble["mail"] = str(e) if isinstance(e, Refused) else type(e).__name__
+    else:  # ticked again later: by date, from now on
+        history, mail_at = "0", now
+    began.until = now + 19  # the keeper waits 30 s for all of it
     if "calendar" in looks:
         cs = []
         try:
@@ -1242,35 +1257,38 @@ def look(after):
         except Ended:
             raise
         except Refused as e:
-            trouble = str(e)
+            trouble["calendar"] = str(e)
         for c in cs:
             try:
                 out += calendar_news(c, float(cal_at), seen)
             except Ended:
                 raise
             except (Refused, *ODD) as e:
-                trouble = f"{c.get('summary')}: {e if isinstance(e, Refused) else type(e).__name__}"
-        cal_now = cal_at if trouble else cal_now  # one calendar's trouble stops neither mail nor the others; its changes come later
-    chat_trouble, began.until = "", now + 26
+                trouble["calendar"] = f"{c.get('summary')}: {e if isinstance(e, Refused) else type(e).__name__}"
+        cal_now = cal_at if "calendar" in trouble else cal_now  # one calendar's trouble stops neither mail nor the others; its changes come later
+    began.until = now + 26
     if "chat" in looks:
         try:
-            said_, chat_at, chat_trouble = chat_news(chat_at, now, now + 20)
+            said_, chat_at, why = chat_news(chat_at, now, now + 20)
             out += said_
+            trouble.update({"chat": why} if why else {})
         except Ended:
             raise
         except (Refused, *ODD) as e:  # e.g. a private account has no Chat for programs
-            chat_trouble = str(e) if isinstance(e, Refused) else type(e).__name__
+            trouble["chat"] = str(e) if isinstance(e, Refused) else type(e).__name__
     else:
         chat_at = f"{now:.0f}"
-    out = sorted(out + mails, key=lambda e: e["time"])
+    if looks and looks == set(trouble) and not out:  # nothing works: the keeper asks less often then
+        raise Refused("; ".join(trouble.values()))
+    out = sorted(out, key=lambda e: e["time"])
     old = stamp(now - 60 * 86400)
     for had in seen.values():  # long quiet and over: forgotten
         for i in [i for i, x in had.items() if i != "ready" and (x["updated"] or "") < old and re.sub(r".* to ", "", x["was"].get("when", ""))[:10] < old[:10] and "repeats" not in x["was"]]:
             del had[i]
     with lock:
         if cfg.get("refresh") == who:  # not disconnected meanwhile
-            save(meetings=seen, looked=now, trouble=trouble, chat_trouble=chat_trouble)
-    return {"cursor": f"{history}_{mail_at:.0f}_{cal_now}_{chat_at}", "events": out}
+            save(meetings=seen, looked=now, trouble=trouble)
+    return {"cursor": f"{history}_{float(mail_at):.0f}_{cal_now}_{chat_at}", "events": out}
 
 
 # --- the owner's actions
@@ -1362,8 +1380,8 @@ def status():
         return {"next": {"text": "Google no longer takes the sign-in (after a password change; or every 7 days, while its project is in 'Testing': make it 'In production').", "action": again}}
     except Refused as e:
         return {"status": str(e)}
-    picked = cfg.get("places", {})
-    return {"status": f"Connected as {me}.{lacks()}{off()}", **({"turned off": ", ".join(PARTS[p] for p in PARTS if not on(p))} if cfg.get("without") else {}), "events from": "everything" if "*" in picked else f"{len(picked)} places", "last look": stamp(cfg["looked"]) if cfg.get("looked") else "not yet", **({"no calendar events": cfg["trouble"]} if cfg.get("trouble") else {}), **({"no chat events": cfg["chat_trouble"]} if cfg.get("chat_trouble") else {})}
+    picked = ticks()
+    return {"status": f"Connected as {me}.{lacks()}{off()}", **({"turned off": ", ".join(PARTS[p] for p in PARTS if not on(p))} if cfg.get("without") else {}), "events from": f"{len(picked)} places" if not any(p[0] == "*" for p in picked) else "everything" if all("*" + p in picked for p in SOURCES if on(p)) else "all of " + ", ".join(p[1:] for p in picked if p[0] == "*"), "last look": stamp(cfg["looked"]) if cfg.get("looked") else "not yet", **{f"no {part} events": why for part, why in (cfg.get("trouble") or {}).items()}}
 
 
 def parts_on():
@@ -1377,33 +1395,38 @@ def turn(parts):
     return {"next": {"text": "Your assistant may use: " + (", ".join(n for p, n in PARTS.items() if on(p)) or "nothing") + "." + (lacks() + off() if cfg.get("refresh") else "")}}
 
 
+SOURCES = ("mail", "calendar", "chat")
+
+
 def options():
-    picked = cfg.get("places", {})
-    rows = [*KINDS.items(), *sorted((i, f"Mail: {n}") for i, n in labels().items() if i.startswith("Label_"))] if on("mail") else [("chat:dm", KINDS["chat:dm"])]
-    try:
-        rows += [(c["id"], f"Calendar: {c.get('summaryOverride') or c.get('summary')}") for c in (calendars() if on("calendar") else [])]
-    except Refused:  # mail can still be picked; the ticked calendars stay in the list, or saving would drop them
-        rows += [(p, f"Calendar: {p}") for p in picked if p != "*" and p not in dict(rows) and not p.startswith("spaces/")]
-    try:
-        rows += sorted(((s["name"], f"Chat: {s.get('displayName')}") for s in (pages(f"{CHAT}/spaces", "spaces", pageSize=1000) if on("chat") else []) if s.get("spaceType") == "SPACE"), key=lambda x: x[1])
-    except Refused:
-        rows += [(p, f"Chat: {p}") for p in picked if p.startswith("spaces/")]
-    return [{"id": i, "name": n, "on": i in picked or "*" in picked} for i, n in rows if on(part_of(i))]
+    lists = {"mail": lambda: [*((k, n) for k, n in KINDS.items() if part_of(k) == "mail"), *sorted((i, f"Mail: {n}") for i, n in labels().items() if i.startswith("Label_"))],
+             "calendar": lambda: [(c["id"], f"Calendar: {c.get('summaryOverride') or c.get('summary')}") for c in calendars()],
+             "chat": lambda: [("chat:dm", KINDS["chat:dm"]), *sorted(((s["name"], f"Chat: {s.get('displayName')}") for s in pages(f"{CHAT}/spaces", "spaces", pageSize=1000) if s.get("spaceType") == "SPACE"), key=lambda x: x[1])]}
+    rows = []
+    for part in filter(on, SOURCES):
+        try:
+            rows += lists[part]()
+        except Refused:  # the others can still be picked; what is ticked stays in the list, or saving would drop it
+            rows += [(p, KINDS.get(p) or f"{PARTS[part]}: {p}") for p in ticks() if p[0] != "*" and part_of(p) == part]
+    return [{"id": i, "name": n, "on": bool(ticked([i]))} for i, n in rows]
 
 
 def pick(places):
-    if places != "*" and not (isinstance(places, list) and all(isinstance(p, str) for p in places)):
+    if places != "*" and not (isinstance(places, list) and all(isinstance(p, str) and p and p[0] != "*" for p in places)):
         raise Refused("places: a list of ids, or *")
-    old = cfg.get("places", {})
-    save(places={**(old if places == "*" else {p: t for p, t in old.items() if p != "*" and not on(part_of(p))}), **{p: old.get(p, old.get("*", time.time())) for p in places}})  # what was ticked goes on from where it was
+    old, now = ticks(), time.time()
+    keep = {p: t for p, t in old.items() if places == "*" or not on(part_of(p))}  # of a part that is off: for when it is on again
+    new = ["*" + part for part in SOURCES if on(part)] if places == "*" else places
+    save(places={**keep, **{p: old.get(p, old.get("*" + part_of(p), now)) for p in new}})  # what was ticked goes on from where it was
     return {"next": {"text": "All new mail, meetings and chats become events" if places == "*" else f"What is new in {len(places)} places becomes events"}}
 
 
 def disconnect():
     with lock:
+        without = cfg.get("without", [])
         cfg.clear()
         access.update(token="", until=0)
-        save()
+        save(without=without)
     return {"next": {"text": "Google is disconnected; the sign-in is deleted here. To end it at Google too: myaccount.google.com/connections."}}
 
 

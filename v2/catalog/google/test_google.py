@@ -2,7 +2,7 @@
 import sys,os,base64,json,time,email,email.policy,importlib.util as iu
 sys.dont_write_bytecode=True; os.environ['DATA']='/nonexistent'
 sp=iu.spec_from_file_location('gg',os.path.join(os.path.dirname(os.path.abspath(__file__)),'google.py')); g=iu.module_from_spec(sp); sp.loader.exec_module(g)
-g.save=lambda **k:g.cfg.update(k); g.cfg.update(me='olga@x.io',refresh='r',places={'*':1.0}); g.began.at=time.time()
+g.save=lambda **k:g.cfg.update(k); g.cfg.update(me='olga@x.io',refresh='r',places={'*mail':1.0,'*calendar':1.0,'*chat':1.0}); g.began.at=time.time()
 def ok(n,c,x=''):
     print('ok ' if c else 'BAD',n,'' if c else x)
     bad.append(n) if not c else None
@@ -49,7 +49,7 @@ ks={x['key'] for x in r}; time.sleep(1.1); ok('3 same key',{x['key'] for x in lo
 r=look({**S,'id':'s_2','recurrence':[],'recurringEventId':'s','updated':g.stamp(now),'originalStartTime':{'dateTime':'2030-01-15T10:00:00+02:00'},'start':{'dateTime':'2030-01-15T12:00:00+02:00'},'end':{'dateTime':'2030-01-15T13:00:00+02:00'}}); ok('3 moved one',r[0]['text'].startswith('when changed from 2030-01-15T10:00'),r)
 g.new_mail=lambda *a:([{'time':1,'key':'m'}],'7',now)
 def boom(*a): raise g.Refused('403 off')
-g.calendars=boom; r=g.events(f'5_{now:.0f}_123'); ok('6 mail goes on',len(r['events'])==1 and r['cursor'].split('_')[2]=='123' and g.cfg['trouble'],r)
+g.calendars=boom; r=g.events(f'5_{now:.0f}_123'); ok('6 mail goes on',len(r['events'])==1 and r['cursor'].split('_')[2]=='123' and g.cfg['trouble']['calendar'],r)
 g.labels=lambda:{}; g.cfg['places']={'c':1.0}; ok('6 options',any(x['id']=='c' and x['on'] for x in g.options()))
 g.cfg['places']={'SENT':1.0}; g.calendars=lambda:1/0; ok('6 no calendar ticked',len(g.events(f'5_{now:.0f}_123')['events'])==1)
 t0=time.time()-1000; g.cfg['places']={'c':t0}; seen={}; ev=lambda i,up,**k:{'id':i,'summary':i,'updated':g.stamp(up),'created':g.stamp(up),'start':{'dateTime':'2030-01-01T10:00:00+02:00'},**k}
@@ -71,7 +71,7 @@ g.mail_send('see',to='q@x.io',forward='m1'); asked.pop(); m=email.message_from_b
 qs=[]; g.get=lambda u,**q:{'timeZone':'Asia/Jerusalem'}; g.call=lambda m,u,b=None,**k:(qs.append(b),{'calendars':{}})[1]; g.calendars=lambda:[]
 g.free('2030-01-04','2030-01-04'); ok('c1 whole day',qs[0]['timeMin'][:10]=='2030-01-04' and qs[0]['timeMax'][:16]=='2030-01-05T00:00',qs)
 g.pages=lambda u,w,*a,**q:(qs.append(q),[])[1]; g.cal_events('2030-01-04','2030-01-04'); ok('c1 events',qs[-1]['timeMax'][:10]=='2030-01-05',qs[-1])
-g.cfg['places']={'*':now-1200}; c=g.events('')['cursor']; ok('c2 from the tick',c==f'0_{now-1200:.0f}_{now-1200:.0f}_{now-1200:.0f}',c)
+g.cfg['places']={'*mail':now-1200,'*calendar':now-1200,'*chat':now-1200}; c=g.events('')['cursor']; ok('c2 from the tick',c==f'0_{now-1200:.0f}_{now-1200:.0f}_{now-1200:.0f}',c)
 g.get,g.call=get_,call
 g.mail_send('t',to='q@x.io',subject='=?utf-8?q?Hi=0ABcc:_x@y.z?='); a=asked.pop(); ok('c one line','Subject: Hi Bcc: x@y.z' in a[1] and sent[-1][2]['raw'] and '\nBcc' not in base64.urlsafe_b64decode(sent[-1][2]['raw']).decode(),a)
 try: g.people('x@d..jp'); ok('c dots',False)
@@ -147,12 +147,12 @@ def call(m,u,b=None,etag=None,again=True,raw=False,kind=None):
     if '/messages/' in p: return MS['A'][0]
     return next(x for x in SP if x['name']==p)
 g.call=call; g.get=get_; sent.clear(); asked.clear()
-g.cfg['places']={'*':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}',now,now+9); e={x['key']:x for x in r}
+g.cfg['places']={'*mail':now-1000,'*calendar':now-1000,'*chat':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}',now,now+9); e={x['key']:x for x in r}
 ok('chat news',set(e)=={'spaces/A/messages/1.3','spaces/B/messages/1.1','spaces/B/messages/2.2'} and [x['text'] for x in e['spaces/A/messages/1.3']['before']]==['first'] and e['spaces/A/messages/1.3']['to_me'] and e['spaces/B/messages/1.1']['mine'] and not e['spaces/B/messages/1.1']['to_me'] and e['spaces/B/messages/2.2']['to_me'] and 'a.pdf' in e['spaces/B/messages/2.2']['text'] and e['spaces/B/messages/2.2']['place']=='Chat: Bo <bo@x.io>',r)
 ok('chat trouble: again, not forever',c==f'{now-300:.0f}' and 'Off: No answer' in t and g.chat_news(f'{now-90000:.0f}',now,now+9)[1]==f'{now-90000:.0f}',(c,t)); DERR='Google answered 403: no'; ok('chat refused: goes on',g.chat_news(f'{now-90000:.0f}',now,now+9)[1]==f'{now:.0f}'); DERR='Google asked to wait 9 seconds'; ok('quiet chat not read','spaces/C/messages' not in asks_)
 g.cfg['places']={'spaces/A':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}',now,now+9); ok('only the ticked chat',[x['key'] for x in r]==['spaces/A/messages/1.3'] and c==f'{now:.0f}' and not t,(r,c))
-g.cfg['places']={'*':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}',now,now-1); ok('cut short, one at least',len(r)==1 and c==f'{now-300:.0f}~{now:.0f}~spaces/A',(r,c)); r=g.chat_news(f'{now-300:.0f}~{now-20:.0f}~spaces/B',now,now+9); ok('trouble in a later part holds',r[1]==f'{now-300:.0f}',r); g.cfg['places']={'chat:dm':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}~{now-20:.0f}~spaces/A',now,now+9); ok('goes on',len(r)==2 and c==f'{now-20:.0f}',(r,c))
-nm=g.new_mail; g.new_mail=lambda h,s_,u:([],'8',now); r=g.events('7_1_1'); ok('older cursor',len(r['events'])==2 and len(r['cursor'].split('_'))==4,r); cc=g.chat_news; g.chat_news=boom; g.cfg['places']={'chat:dm':1.0,'SENT':1.0}; r=g.events('7_1_1_55'); ok('no Chat stops no mail',r['cursor'].endswith('_55') and 'off' in g.cfg['chat_trouble'],r); seen_=[]; g.chat_news=lambda at,*a:(seen_.append(at),([],at,''))[1]; g.events('7_1_1_5~6~spaces/A_B_c'); ok('an id with _',seen_==['5~6~spaces/A_B_c'],seen_); g.chat_news=cc
+g.cfg['places']={'*mail':now-1000,'*calendar':now-1000,'*chat':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}',now,now-1); ok('cut short, one at least',len(r)==1 and c==f'{now-300:.0f}~{now:.0f}~spaces/A',(r,c)); r=g.chat_news(f'{now-300:.0f}~{now-20:.0f}~spaces/B',now,now+9); ok('trouble in a later part holds',r[1]==f'{now-300:.0f}',r); g.cfg['places']={'chat:dm':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}~{now-20:.0f}~spaces/A',now,now+9); ok('goes on',len(r)==2 and c==f'{now-20:.0f}',(r,c))
+nm=g.new_mail; g.new_mail=lambda h,s_,u:([],'8',now); r=g.events('7_1_1'); ok('older cursor',len(r['events'])==2 and len(r['cursor'].split('_'))==4,r); cc=g.chat_news; g.chat_news=boom; g.cfg['places']={'chat:dm':1.0,'SENT':1.0}; r=g.events('7_1_1_55'); ok('no Chat stops no mail',r['cursor'].endswith('_55') and 'off' in g.cfg['trouble']['chat'],r); seen_=[]; g.chat_news=lambda at,*a:(seen_.append(at),([],at,''))[1]; g.events('7_1_1_5~6~spaces/A_B_c'); ok('an id with _',seen_==['5~6~spaces/A_B_c'],seen_); g.chat_news=cc
 g.began.until=time.time()-1
 try: g_call=callR(g,'GET','https://x.googleapis.com/a'); ok('look over',False)
 except g.Refused as e: ok('look over','No time' in str(e))
@@ -170,7 +170,12 @@ ok('parts: tools',n=={'events','free','event_change','files_search','file_read',
 use=lambda n,**a:g.mcp({'method':'tools/call','params':{'name':n,'arguments':a}}); ok('parts: refused',all('turned' in str(x) and x['isError'] for x in (use('mail_search',query='x'),use('chats'),use('api',method='GET',path='/gmail/labels'),use('api',method='GET',path='/people/people/me'))) and 'turned' not in str(use('api',method='GET',path='/docs/x')))
 g.cfg.update(client='c'); q=g.link()['next']['text']; ok('parts: sign-in asks for them only','auth%2Fdrive' in q and 'userinfo.email' in q and 'gmail' not in q and 'chat' not in q,q); g.cfg['scopes']=[x for x,(w,p) in g.SCOPES.items() if p in (None,'calendar','files')]; ok('parts: nothing missing','every' in g.lacks())
 g.cfg['places']={'SENT':5.0,'spaces/A':6.0,'c':7.0}; ok('parts: list',[x['id'] for x in g.options()]==[],g.options()); g.pick(['c2']); ok('parts: ticks of what is off are kept',set(g.cfg['places'])=={'SENT','spaces/A','c2'} and g.cfg['places']['SENT']==5.0,g.cfg['places'])
-g.cfg['places']={'*':1.0}; g.chat_news=g.new_mail=lambda *a:1/0; r=g.events('7_1_1_1'); ok('parts: events',r['events']==[] and r['cursor'].startswith('0_'),r); g.turn('*'); ok('parts: all again',names()==all_)
+g.cfg['places']={'*mail':1.0,'*calendar':1.0,'*chat':1.0}; g.chat_news=g.new_mail=lambda *a:1/0; r=g.events('7_1_1_1'); ok('parts: events',r['events']==[] and r['cursor'].startswith('0_'),r); g.turn('*'); ok('parts: all again',names()==all_)
 try: g.turn(['x']); ok('parts: unknown',False)
 except g.Refused: ok('parts: unknown',True)
+g.cfg.update(without=['mail'],places={'*mail':5.0,'*calendar':5.0,'*chat':5.0}); g.pick(['c']); ok('all but one, mail off',g.cfg['places']=={'*mail':5.0,'c':5.0},g.cfg['places'])
+g.cfg['places']={'SENT':5.0}; g.pick('*'); ok('all, mail off',set(g.cfg['places'])=={'SENT','*calendar','*chat'},g.cfg['places']); g.turn('*'); ok('not wider',g.ticked(['CATEGORY_PROMOTIONS']) is None and g.ticked(['SENT'])==5.0)
+g.new_mail=boom; g.chat_news=lambda *a:([],'1',''); g.calendar_news=lambda c,*a:[{'time':2,'key':'k'}]; g.calendars=lambda:[C]; r=g.events('7_1_1_1'); ok('mail trouble stops no calendar',len(r['events'])==1 and r['cursor'].startswith('7_1_') and 'mail' in g.cfg['trouble'],r)
+g.cfg['places']={'SENT':5.0}; no('all in trouble says so',g.events,'7_1_1_1'); g.labels=boom; ok('list without mail',{'SENT','c'}<={x['id'] for x in g.options()},g.options()); g.cfg['places']={}; ok('nothing ticked asks nothing',g.events('')['cursor'].startswith('0_'))
+g.cfg['without']=['chat']; g.disconnect(); ok('parts stay after Disconnect',g.cfg=={'without':['chat']},g.cfg)
 sys.exit(bool(bad))
