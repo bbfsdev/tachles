@@ -557,7 +557,7 @@ typed("/passphrase", "Unlocked"); os.remove(L.FILE); L.main = None; check("a gue
 typed("/passphrase", "Choose"); typed("caf\u00e9 long enough", "once more"); tap("x:no:fake", 779); check("a No to something else doesn't end the choice; an accent typed on another keyboard is the same", typed("cafe\u0301 long enough", "Passphrase set."))
 L.main = None; K["MAIL"].source("slow"); K["MAIL"].run("UPDATE sources SET fails = 9, next = ? WHERE name = 'slow'", time.time() + 3600); shut.append(1); sent.clear(); K["run_action"]("fake", {"name": "pick", "title": "Pick", "method": "PUT", "path": "/scope", "input": {"required": ["ids"], "properties": {"ids": {"x-options": "/opts"}}}}, {})
 check("locked: a list says so", says("Pick: Locked: type"))
-shut.clear(); check("unlocked: a source that failed meanwhile is looked at now, not an hour later", typed("caf\u00e9 long enough", "Unlocked.") and K["MAIL"].source("slow")["next"] == 0); K["MAIL"].run("DELETE FROM sources WHERE name = 'slow'")
+shut.clear(); check("unlocked: a source that failed meanwhile is looked at now, not an hour later", typed("caf\u00e9 long enough", "Unlocked.") and [K["MAIL"].source("slow")[k] for k in ("next", "fails")] == [0, 0]); K["MAIL"].run("DELETE FROM sources WHERE name = 'slow'")
 check("a message right behind the right one is not a wrong one", L.unlock("hello"))
 L.main = None; os.remove(L.FILE); K["want"].clear(); acts_, K["actions"] = K["actions"], lambda n, p: (msg("/passphrase"), K["handlers"].update({n: {"0": FEATURES[0]}})); cat_, K["catalog"] = K["catalog"], lambda: {"fake": {"features": "/f"}}
 K["handlers"].pop("fake", None); sent.clear(); n0 = len(calls); K["tap_action"]("fake", "0"); K["actions"], K["catalog"] = acts_, cat_
