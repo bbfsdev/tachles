@@ -236,10 +236,6 @@ class Assistant(Mailbox):
 
     # --- the sessions' tools
 
-    def owner_asks(self, me):
-        """Is its turn about the owner's own words?"""
-        return bool(self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND kind = 'said' AND status = 'taken'", me))
-
     def may_set(self, me):
         if me != "main" and not self.owner_asks(me):
             raise Refused("only while you answer the owner's own words in your topic; otherwise tell main")

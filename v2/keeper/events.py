@@ -196,7 +196,7 @@ class Events(Assistant):
             raise Refused("main is no task")
         what = flat(item["text"], 300)
         if a["closed"]:
-            return self.start(es, a["address"], a["type"], a["address"].rpartition("/")[2], a["title"], what, a["parent"], again=True, **({"done_when": flat(item.get("done_when"), 300)} if a["type"] == "task" else {}))
+            return self.start(es, a["address"], a["type"], a["address"].rpartition("/")[2], a["title"], what, a["parent"], again=True, done_when=flat(item.get("done_when"), 300))
         with self.together():
             self.put("keeper", a["address"], "keeper", "update", self.words(es, what, a["address"]), "new", "keeper")
             self.log(a["address"], self.whence(es), what)
@@ -216,7 +216,9 @@ class Events(Assistant):
     def start(self, es, address, type, name, title, what, parent, again=False, **fields):
         """A new task, or a closed one again, as main opens one: with main's limit on how many without a word from the owner."""
         e = next((e for e in es if not e["mine"]), es[0])
-        if type == "task" and not again:
+        if type != "task":
+            fields = {}
+        elif not again:
             fields.update(asker=self.name(e) if e["who"] or e["mine"] else "", source=flat(e["link"], 500))
         fields = {k: v for k, v in fields.items() if v}
         done = "Opened again" if again else "A new task"

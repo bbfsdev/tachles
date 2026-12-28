@@ -558,8 +558,15 @@ def ask_done(i, address, evidence):
 
 
 MAIL.on_done = ask_done
-MAIL.on_closed = lambda address, title, done_when, evidence: keeper_says(f"Closed by itself: {address}, {quoted(title)}\nDone when: {quoted(done_when)}\nWhat shows it: {quoted(evidence)}\nNot right? Ask here to open it again, and say when it is done.",
-                                                                         disable_notification=True, **thread("main"))
+
+
+def told_closed(address, title, done_when, evidence):
+    """Its condition is met: it closed by itself."""
+    keeper_says(f"Closed by itself: {address}, {quoted(title)}\nDone when: {quoted(done_when)}\nWhat shows it: {quoted(evidence)}\nNot right? Ask here to open it again, and say when it is done.",
+                disable_notification=True, **thread("main"))
+
+
+MAIL.on_closed = told_closed
 
 
 def decided(q, token):

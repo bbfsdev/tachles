@@ -775,8 +775,12 @@ def a_task_says_it_is_done():
     tool("open", type="task", name="fin", title="fin again", text="job: more", done_when="Dana has it")
     ai_result("RESULT: .*main/fin")
     start_over()
+    for _ in range(60):
+        if "did more" in all_mail():
+            break
+        time.sleep(1)
     tool("done", address="main/fin", evidence="old news", done_when="tests pass")
-    ai_result("RESULT: its done_when is: Dana has it")
+    ai_result("RESULT: its done_when is «Dana has it»")
     tool("done", address="main/fin", evidence="Dana wrote thanks", done_when="Dana has it")
     said("Closed by itself: main/fin, «fin again»\\nDone when: «Dana has it»\\nWhat shows it: «Dana wrote thanks»")
 
