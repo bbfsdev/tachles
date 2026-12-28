@@ -1216,7 +1216,7 @@ def grafana_used():
     q = said('What changes .- now, . new.:.*│ - "title": "Prod",\n│ . "title": "Prod 2",')
     assert not fakegrafana("writes")
     tap(q, "^Do it$")
-    assert "success" in done() and fakegrafana("writes")[-1]["body"]["dashboard"]["title"] == "Prod 2"
+    assert "success" in done() and (w := fakegrafana("writes")[-1]["body"])["dashboard"]["title"] == "Prod 2" and w["folderUid"] == "f1"
     done = in_background("api", service="grafana", method="DELETE", path="/api/dashboards/uid/d1")
     tap(said("DELETE /api/dashboards/uid/d1"), "^No$")
     assert "said no" in done() and len(fakegrafana("writes")) == 1
@@ -1229,10 +1229,10 @@ def grafana_alerts():
     said("All alerts become events")
     time.sleep(1)
     fakegrafana("fire", on=True)
-    got = service_events("grafana", first)["events"]
-    assert len(got) == 1 and got[0]["text"].startswith("Alert (Alerting): Down\nhost: web1") and got[0]["place"] == "Alerts: Team", got
+    assert "since" in mcp_text("grafana", "alerts", {})
     fakegrafana("fire", on=False)
-    assert [e["key"] for e in service_events("grafana", first)["events"]] == [got[0]["key"], got[0]["key"] + ":over"]
+    got = service_events("grafana", first)["events"]
+    assert [e["text"].split(": ")[0] for e in got] == ["Alert started (Alerting)", "Alert is over (Normal)"] and got[0]["place"] == "Alerts: Team" and got[0]["thread"] == got[1]["thread"], got
     fakegrafana("revoke")
     tap(said("Grafana no longer takes the token"), "Connect")
     said("^Connect: ")

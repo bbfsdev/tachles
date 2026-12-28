@@ -5,7 +5,7 @@ import urllib.parse
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-writes, state = [], {"firing": None, "revoked": False}
+writes, log, state = [], [], {"firing": None, "revoked": False}
 SOURCES = [{"uid": "L", "name": "Loki", "type": "loki"}, {"uid": "P", "name": "Prom", "type": "prometheus", "isDefault": True}]
 DASH = {"uid": "d1", "title": "Prod", "version": 1, "panels": [{"id": 1, "title": "Errors", "type": "graph", "datasource": {"uid": "P"}, "targets": [{"refId": "A", "expr": "rate(errors[5m])"}]}]}
 
@@ -15,9 +15,11 @@ def answer(path, q):
         return {"data": {"resultType": "streams", "result": [{"stream": {"app": "web"}, "values": [[str(time.time_ns()), "boom " + q["query"]]]}]}}
     if path.startswith("/api/datasources/proxy/uid/P/api/v1/query"):
         return {"data": {"resultType": "vector", "result": [{"metric": {"job": "web"}, "value": [time.time(), "1"]}]}}
+    if path == "/api/annotations":
+        return log[::-1][:int(q["limit"])]
     alert = [{"state": "Alerting", "activeAt": state["firing"], "labels": {"alertname": "Down", "host": "web1"}, "annotations": {"summary": "web is down"}, "value": "1"}] if state["firing"] else []
     return {"/api/org": {"id": 1, "name": "Main"}, "/api/datasources": SOURCES, "/api/search": [{"uid": "d1", "title": "Prod", "folderTitle": "Team"}],
-            "/api/dashboards/uid/d1": {"dashboard": DASH, "meta": {"folderTitle": "Team", "url": "/d/d1/prod"}},
+            "/api/dashboards/uid/d1": {"dashboard": DASH, "meta": {"folderTitle": "Team", "folderUid": "f1", "url": "/d/d1/prod"}},
             "/api/prometheus/grafana/api/v1/rules": {"data": {"groups": [{"folderUid": "f1", "file": "Team", "rules": [
                 {"uid": "r1", "name": "Down", "type": "alerting", "state": "firing" if alert else "inactive", "query": "up == 0", "annotations": {}, "alerts": alert}]}]}}}.get(path)
 
@@ -39,6 +41,7 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, writes)
         if path == "/ctl/fire":
             state["firing"] = datetime.now(timezone.utc).isoformat() if body["on"] else None
+            log.append({"id": len(log) + 1, "alertName": "Down", "prevState": "Normal" if body["on"] else "Alerting", "newState": "Alerting" if body["on"] else "Normal", "time": int(time.time() * 1000), "text": "Down {alertname=Down, grafana_folder=Team, host=web1} - B=1"})
             return self.reply(200)
         if path == "/ctl/revoke":
             state["revoked"] = True

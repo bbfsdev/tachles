@@ -2,7 +2,6 @@
 Reading is free; every change waits for the owner's tap. The token stays here."""
 import datetime
 import difflib
-import hashlib
 import hmac
 import http.client
 import json
@@ -65,7 +64,7 @@ def call(method, path, body=None, token=None):
     unsure = "" if method == "GET" else " It may have been done: look before trying again."
     req = urllib.request.Request(API + path, None if body is None else json.dumps(body).encode(), method=method, headers={"Authorization": f"Bearer {token}", "Accept": "application/json", "Content-Type": "application/json"})
     try:
-        with web.open(req, timeout=60 if getattr(began, "at", None) else 20) as r:
+        with web.open(req, timeout=60 if getattr(began, "at", None) else 12) as r:
             raw = r.read(40_000_000)
     except urllib.error.HTTPError as e:
         why = ""
@@ -161,7 +160,7 @@ def series(r):
     out = []
     for x in r["result"] if isinstance(r["result"], list) and r["resultType"] in ("matrix", "vector") else [{"metric": {}, "value": r["result"]}]:
         name = json.dumps(x["metric"], ensure_ascii=False)
-        out.append(f"{name}: " + (", ".join(f"{stamp(float(t))} {v}" for t, v in x["values"]) if "values" in x else f"{x['value'][1]} at {stamp(float(x['value'][0]))}"))
+        out.append(f"{name}: " + (", ".join(f"{stamp(float(t))} {v}" for t, v in x.get("values") or x.get("histograms") or [x.get("value") or x["histogram"]])))
     return f"{len(out)} series\n" + "\n".join(out)
 
 
@@ -215,14 +214,15 @@ def rules():
     return [(g, r) for g in get("/api/prometheus/grafana/api/v1/rules")["data"]["groups"] for r in g["rules"] if r.get("type") == "alerting"]
 
 
-firing = lambda a: a["state"].startswith("Alerting") or a["state"].split(" ")[0] in ("Error", "NoData")
+FIRES = ("Alerting", "Error", "NoData", "Recovering")
+kind = lambda state: str(state).split(" ")[0]  # "Normal (NoData)" is normal
 shown = lambda a: {k: v for k, v in a["labels"].items() if not k.startswith("__")}
 
 
 def alerts(everything=False, page=0):
     out = []
     for g, r in rules():
-        on = [a for a in r.get("alerts") or [] if firing(a)]
+        on = [a for a in r.get("alerts") or [] if kind(a["state"]) in FIRES]
         if on or everything or r["state"] != "inactive":
             out.append(f"--- {r.get('uid')} | {said(r['name'])} | {r['state']}{', paused' * bool(r.get('isPaused'))} | folder {said(g['file'])} | {json.dumps(r.get('annotations') or {}, ensure_ascii=False)}\n{r.get('query', '')[:1000]}")
             out += [f"{a['state']} since {a['activeAt']}: {json.dumps(shown(a), ensure_ascii=False)} value {a.get('value')}" for a in on]
@@ -232,6 +232,15 @@ def alerts(everything=False, page=0):
 # --- anything else
 
 READS = r"/(loki/)?api/v1/(query|query_range|labels|label/[^/]+/values|series|metadata|rules|alerts|targets|index/(stats|volume|volume_range)|patterns|detected_labels|detected_fields)"  # of a source: some of its other addresses do things even with GET
+
+
+def reads(bare):
+    """A GET of this address changes nothing"""
+    if bare.startswith("/apis"):  # what is deeper than one object can be an action or another system
+        return bool(re.fullmatch(r"/apis(/[^/]+){0,4}|/apis/[^/]+/[^/]+/namespaces(/[^/]+){1,3}", bare))
+    if re.match(r"/api/(datasources/(proxy|uid/[^/]+/resources|[^/]+/resources)|plugin-proxy|plugins/[^/]+/resources|snapshots-delete)(/|$)", bare):
+        return bool(re.fullmatch(r"/api/datasources/proxy/(uid/)?[^/]+" + READS, bare))
+    return True
 
 
 def differs(old, new):
@@ -246,30 +255,41 @@ def grafana_api(method, path, body=None, page=0):
         raise Refused("method: GET, POST, PUT, PATCH or DELETE; path: like /api/folders or /api/v1/provisioning/alert-rules, no / at the end, letters and digits not %-encoded")
     if body is not None and not isinstance(body, (dict, list)):
         raise Refused("body: an object")
-    if "decrypt" in path.lower() or re.search(r"/(tokens|auth/keys|admin/users|user/password)(/|$)", bare, re.I):
+    if "decrypt" in urllib.parse.unquote(path).lower() or re.search(r"/(tokens|auth/keys|admin/users|user/password)(/|$)", bare, re.I):
         raise Refused("Keys and passwords aren't for the assistant: the owner does this in Grafana")
-    if method == "GET" and not (re.match(r"/api/datasources/(proxy|uid/[^/]+/resources|[^/]+/resources)/", bare) and not re.fullmatch(r"/api/datasources/proxy/(uid/)?[^/]+" + READS, bare)):
+    if isinstance(body, dict) and len({k.lower() for k in body}) < len(body):  # Grafana takes the last of Name and name
+        raise Refused("body: the same name twice, in other letters")
+    if method == "GET" and reads(bare):
         return NOTE + cut(json.dumps(call("GET", path), ensure_ascii=False, indent=1), page)
-    out, now, at, fields = [f"{method} {API}{path}"], None, bare, body
-    if isinstance(body, dict) and bare == "/api/dashboards/db":
-        if body.get("overwrite"):
-            raise Refused("Without overwrite: with the version you read, so nobody's change in between is lost")
-        d = body.get("dashboard") or {}
-        fields = d
-        if d.get("id") and not d.get("uid"):
-            raise Refused("dashboard: with its uid, not only its id, so the owner sees which")
-        at = f"/api/dashboards/uid/{quote(d['uid'])}" if d.get("uid") else None
-        out.append(f"Dashboard: {said(d.get('title'))}")
-        out += [f"{said(k)}: {said(v)}" for k, v in body.items() if k != "dashboard"]
-    read = lambda: (lambda r: r["dashboard"] if bare == "/api/dashboards/db" else r)(call("GET", at))
-    if at and (method != "POST" or bare == "/api/dashboards/db"):
+    out, now, fields, saves = [f"{method} {API}{path}"], None, body, bare == "/api/dashboards/db"
+    read = lambda: call("GET", f"/api/dashboards/uid/{quote(d['uid'])}" if saves else bare)
+    if saves:
+        if method != "POST" or not isinstance(body, dict) or set(body) - {"dashboard", "folderUid", "message"} or not isinstance(body.get("dashboard"), dict) or {"metadata", "spec"} & set(body["dashboard"]):
+            raise Refused("POST with body {dashboard, folderUid, message}: dashboard is the whole of it as api gave it, with its uid and the version you read; no overwrite, so nobody's change in between is lost")
+        d = fields = {**body["dashboard"], "id": None}  # the uid says which: an id could name another
+        body = {**body, "dashboard": d}
         try:
-            now = read()
+            was = read() if d.get("uid") else None
+        except Gone:
+            was = None
+        if was:
+            now, folder = was["dashboard"], was["meta"].get("folderUid") or ""
+            d["id"] = now.get("id")
+            body.setdefault("folderUid", folder)  # without it Grafana moves the dashboard out of its folder
+            if body["folderUid"] != folder:
+                out.append(f"IT MOVES from folder {said(folder)} to {said(body['folderUid'])}: others may see or change it there")
+        else:
+            out.append("A new dashboard")
+        out += [f"Dashboard: {said(d.get('title'))}", *(f"{k}: {said(v)}" for k, v in body.items() if k != "dashboard")]
+    elif method != "POST":
+        try:
+            now = was = read() if reads(bare) else None
+            out += ["NOW: not looked at, since even looking could do something"] * (not reads(bare))
         except Gone:
             out.append("NOW: there is nothing at this address")
-        except (Refused, LookupError, TypeError):
+        except Refused:
             out.append("NOW: what it touches couldn't be read, so you can't check it here")
-    if now is not None and fields is not None and (method == "PUT" or bare == "/api/dashboards/db"):
+    if now is not None and fields is not None and (method == "PUT" or saves):
         out += ["What changes (- now, + new):", *(differs(now, fields)[2:] or ["nothing"])]
     else:
         if now is not None:
@@ -277,9 +297,9 @@ def grafana_api(method, path, body=None, page=0):
         out += [f"{said(k)}: {said(v)}" for k, v in fields.items()] if isinstance(fields, dict) else [] if fields is None else [json.dumps(fields, ensure_ascii=False)]
     out += ["ANYONE with the link can see it then"] * bool(re.search(r"/public-dashboards|/snapshots$", bare) and method != "DELETE")
     out += ["ALL that is in the folder is deleted with it, its alert rules too"] * bool(method == "DELETE" and re.fullmatch(r"/api/folders/[^/]+", bare))
-    out += ["This runs at the source itself, beyond Grafana"] * bool(re.match(r"/api/(datasources/.+/|ds/query|tsdb)", bare))
+    out += ["This runs at a source or plugin itself, beyond Grafana"] * bool(re.match(r"/api/(datasources/.+/|ds/query|tsdb|plugin-proxy|plugins/.+/)", bare) or bare.startswith("/apis") and not reads(bare))
     approve(f"{method} {bare}"[:480], "\n".join(out), "Do it")
-    if now is not None and read() != now:
+    if now is not None and read() != was:
         raise Refused("It changed since the owner was shown it. Not done: look again.")
     return NOTE + cut(json.dumps(call(method, path, body), ensure_ascii=False, indent=1), page)
 
@@ -332,34 +352,35 @@ def mcp(msg):
     return {"content": [{"type": "text", "text": text}], "isError": True}
 
 
-# --- events: an alert starts or ends
+# --- events: an alert starts or ends, from Grafana's own records of it (the short ones at night too)
 
 def events(after):
     now, picked = time.time(), cfg.get("places", {})  # folder -> since when it is ticked
+    last, _, since = after.partition("~")  # the last record's id, and when it was looked
     if not after or not picked:
-        return {"cursor": f"{now:.6f}", "events": []}
-    seen = json.loads(json.dumps(cfg.get("alerts", {})))  # what fires or did: noticed at, over at, the event's words
-    here = set()
+        return {"cursor": f"0~{now:.0f}", "events": []}
+    known = {}
     for g, r in rules():
-        t = min((picked[p] for p in (g["folderUid"], "*") if p in picked), default=None)
-        for a in (r.get("alerts") or []) if t else []:
-            if firing(a) and unix(a["activeAt"]) > t:
-                key = f"{r['uid']}:{hashlib.sha256(json.dumps(shown(a), sort_keys=True).encode()).hexdigest()[:16]}:{unix(a['activeAt']):.0f}"
-                here.add(key)
-                words = "\n".join([r["name"], *(f"{k}: {v}" for k, v in {**shown(a), **(a.get("annotations") or {})}.items() if k not in ("alertname", "grafana_folder") and not k.startswith("__"))])[:3000]
-                seen.setdefault(key, {"at": now, "over": None, "text": words, "state": a["state"], "time": unix(a["activeAt"]), "place": g["file"], "uid": r["uid"]})
-    for key, x in seen.items():
-        if key not in here and not x["over"]:
-            x["over"] = now
+        known.setdefault(r["name"], []).append((g, r))
+    new = sorted((a for a in get("/api/annotations", type="alert", limit=5000, **{"from": int(float(since) - 3600) * 1000, "to": int(now + 60) * 1000}) if a["id"] > int(last)), key=lambda a: a["id"])
     out = []
-    for key, x in seen.items():
-        e = {"who": "Grafana", "place": f"Alerts: {x['place']}", "thread": f"alert:{x['uid']}", "link": f"{API}/alerting/grafana/{x['uid']}/view"}
-        out += [{**e, "key": key, "text": f"Alert ({x['state']}): {x['text']}", "time": x["time"]}] * (x["at"] > float(after))
-        out += [{**e, "key": key + ":over", "text": f"Alert is over: {x['text']}", "time": x["over"]}] * bool(x["over"] and x["over"] > float(after))
+    for a in new:
+        if len(out) == 100:  # the rest next time
+            break
+        last, was, is_, t = a["id"], kind(a["prevState"]), kind(a["newState"]), a["time"] / 1000
+        here = known.get(a["alertName"], [])
+        g, r = next((x for x in here if f"grafana_folder={x[0]['file']}" in a["text"]), here[0] if len(here) == 1 else ({}, {}))
+        ticked = min((picked[p] for p in (g.get("folderUid"), "*") if p in picked), default=None)
+        starts, ends = is_ in FIRES and is_ != was and "Recovering" not in (is_, was), was in FIRES and is_ not in FIRES
+        if ticked and t > ticked and (starts or ends):
+            out.append({"key": f"alert:{a['id']}", "text": f"Alert {'is over' if ends else 'started'} ({a['newState']}): {a['text']}"[:3000], "time": t, "who": "Grafana", "place": f"Alerts: {g.get('file') or 'a folder that is gone'}",
+                        "thread": f"alert:{r.get('uid') or a['alertName']}", **({"link": f"{API}/alerting/grafana/{r['uid']}/view"} if r else {})})
+    else:
+        since = f"{now:.0f}"
     with lock:
-        if cfg.get("places") == picked:  # not disconnected or picked anew meanwhile
-            save(alerts={k: x for k, x in seen.items() if not x["over"] or x["over"] > now - 2 * 86400}, looked=now)
-    return {"cursor": f"{now:.6f}", "events": sorted(out, key=lambda e: e["time"])}
+        if cfg.get("places"):  # not disconnected meanwhile
+            save(looked=now)
+    return {"cursor": f"{last}~{since}", "events": out}
 
 
 # --- the owner's actions
@@ -390,7 +411,7 @@ def connect(token):
     if not re.fullmatch(r"[\w.=-]+", token, re.A):
         raise Refused("That isn't a token: only its letters and digits, on one line")
     org, may = check(token)
-    save(token=token, api=API, **({} if API == cfg.get("api") else {"places": {}, "alerts": {}}))
+    save(token=token, api=API, **({} if API == cfg.get("api") else {"places": {}}))
     return {"next": {"text": f"Grafana is connected: {org} at {API}.{may} Next: Events from, to pick which alerts come by themselves."}}
 
 
@@ -403,8 +424,13 @@ def status():
         if str(e).startswith("Grafana answered 401"):
             return {"next": {"text": "Grafana no longer takes the token: connect again.", "action": CONNECT}}
         return {"status": str(e)}
-    picked = cfg.get("places", {})
-    return {"status": f"Connected to {org} at {API}.{may}", "events from": "all alerts" if "*" in picked else f"{len(picked)} folders", "last look": stamp(cfg["looked"]) if cfg.get("looked") else "not yet"}
+    picked, lost = cfg.get("places", {}), ""
+    try:
+        if picked and any(kind(a["state"]) in FIRES for _, r in rules() for a in r.get("alerts") or []) and not get("/api/annotations", type="alert", limit=1):
+            lost = " Alerts fire but this Grafana keeps no records of them as annotations (its state history setting), so they can't come as events."
+    except Refused as e:
+        lost = f" Its alerts can't be read: {e}"
+    return {"status": f"Connected to {org} at {API}.{may}{lost}", "events from": "all alerts" if "*" in picked else f"{len(picked)} folders", "last look": stamp(cfg["looked"]) if cfg.get("looked") else "not yet"}
 
 
 def options():
