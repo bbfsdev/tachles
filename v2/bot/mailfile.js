@@ -8,7 +8,7 @@ const [verb, arg] = process.argv.slice(2), headers = { Authorization: `Bearer ${
   process.chdir(process.env.WORK);
   const file = verb === 'put' && fs.realpathSync(arg);
   if (file && !file.startsWith(process.env.WORK + '/')) throw new Error('only files in your work folder');  // it runs without asking the owner
-  const big = new Error('too big: 50 MB a file, 200 MB in all');
+  const big = new Error('too big: 50 MB a file, 200 MB in all (a bigger one only services can take, by its number)');
   if (file && fs.statSync(file).size > 50e6) throw big;
   const r = await fetch(`${process.env.KEEPER_URL}/file` + (verb === 'put' ? `?name=${encodeURIComponent(path.basename(arg))}` : `/${arg}`),
     verb === 'put' ? { method: 'POST', headers, body: fs.readFileSync(file) } : { headers });

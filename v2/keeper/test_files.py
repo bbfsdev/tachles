@@ -3,6 +3,7 @@ Run: python3 keeper/test_files.py"""
 import json
 import os
 import re
+import socket
 import sqlite3
 import tempfile
 import threading
@@ -82,6 +83,14 @@ class Speech(Quiet):
         self.out(200)
 
 
+def refused(f):
+    try:
+        f()
+    except mail.Refused as e:
+        return str(e)
+    return ""
+
+
 def http(url, body=None, **headers):
     try:
         with urllib.request.urlopen(urllib.request.Request(url, body, headers), timeout=20) as r:
@@ -92,11 +101,13 @@ def http(url, body=None, **headers):
 
 class Mailer(Quiet):
     """A service whose tool takes the files it is told and makes one."""
+    made = b"made"
+
     def do_POST(self):
         q, call = json.loads(self.body()), {"Authorization": "Bearer ADM", "X-Call": self.headers["X-Call"]}
         i = lambda n, **h: http(f"{SVC}/file/{n}", **{**call, **h})
         given.append({"named": i(q["params"]["arguments"].get("file")), "other": i(OTHER)[0], "not its key": i(q["params"]["arguments"].get("file"), Authorization="Bearer ADM2")[0], "call": call,
-                      "new": http(f"{SVC}/file?name=out.pdf", b"made", **call), "huge": http(f"{SVC}/file?name=x", b"x" * (files.OUT + 1), **call)[0] if q["params"]["arguments"].get("huge") else 413})
+                      "new": http(f"{SVC}/file?name=out.pdf", self.made, **call), "huge": http(f"{SVC}/file?name=x", b"x" * 11, **call)[0] if q["params"]["arguments"].get("huge") else 413})
         if q["params"]["arguments"].get("ask"):
             given[-1]["long"] = http(f"{SVC}/ask", json.dumps({"title": "Send it?", "options": ["Yes"], "wait": 1, "text": "w" * 5000, "file": [q["params"]["arguments"]["file"]]}).encode(), **call)
             K["svc_quiet"].clear(); sent.append(("--", b""))
@@ -180,7 +191,7 @@ refuse.add("sendPhoto"); sent.clear(); MAIL.show("main", "w", MAIL.put_file("mai
 OTHER = MAIL.put_file("main/a", "secret.txt", b"secret"); mine = MAIL.put_file("main", "mine.txt", b"mine")
 key = lambda a: MAIL.row("SELECT key FROM addresses WHERE address = ?", a)["key"]
 use = lambda me="main", k=None, **args: http(f"{API}/mcp/post", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "send", "arguments": args}}).encode(), Authorization=f"Bearer {k or key(me)}")
-files.OUT, out = 10, files.OUT; use(file=mine, huge=1); files.OUT, g = out, given[-1]
+big, mail.BIG = mail.BIG, 10; use(file=mine, huge=1); mail.BIG, g = big, given[-1]
 check("a service gets the file its call names, no other, not with another's key", g["named"] == (200, b"mine") and g["other"] == 404 and g["not its key"] == 404 and g["huge"] == 413)
 check("what it makes is the session's that called", MAIL.take_file("main", int(g["new"][1]))["data"] == b"made" and not MAIL.take_file("main/a", int(g["new"][1])))
 check("after the call: nothing", http(f"{SVC}/file/{mine}", **g["call"])[0] == 404 and http(f"{SVC}/file?name=x", b"x", **g["call"])[0] == 404 and http(f"{SVC}/file/{mine}", Authorization="Bearer ADM")[0] == 404)
@@ -197,5 +208,17 @@ mail.ALL_FILES = 5; check("no room at all: none", MAIL.put_file("main", "new", b
 old = tempfile.mkdtemp() + "/m.db"; O = sqlite3.connect(old); O.executescript("CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, name TEXT, data BLOB, time REAL, fetched REAL); INSERT INTO files (owner, name, data, time) VALUES ('main', 'x', x'0102', 1);"); O.commit(); O.close()
 O = mail.Mailbox(old); check("a store from before: its files move out of the database", O.take_file("main", 1)["data"] == b"\1\2" and O.row("SELECT data, size FROM files")["data"] is None and O.row("SELECT size FROM files")["size"] == 2)
 O = mail.Mailbox(old); os.remove(f"{O.files}/1"); check("restored without them: no such file, no crash", O.take_file("main", 1) is None and O.clean() is None)
+
+mail.ALL_FILES, mail.SMALL, mail.FREE = 1e9, 100, 0
+def later(**args): use(**args); return given[-1]["new"][1]
+Mailer.made = b"B" * 3_000_000; b = int(later(file=mine)); use(file=b); check("a big one: a later call's service gets all of it", given[-1]["named"] == (200, Mailer.made))
+check("... not the assistant itself, nor Telegram", http(f"{API}/file/{b}", Authorization=f"Bearer {key('main')}")[0] == 413 and "50 MB" in refused(lambda: MAIL.show("main", "x", b)))
+Mailer.made = b"made"; sent.clear(); use(file=b, ask=1); check("... in a question: its name and size", given[-1]["asked"][-1] == 200 and "out.pdf" in str(sent) and "too big to show" in str(sent) and b"BBB" not in sent[-1][1])
+n_ = MAIL.put_file("main", "small", b"s"); mail.ALL_BIG = 3_000_050; p = MAIL.part(101); p.write(b"n" * 101); c = MAIL.put_file("main", "next", p); p.close()
+check("the big ones have a total of their own: the oldest goes, no small one", c and not MAIL.take_file("main", b) and MAIL.take_file("main", n_) and os.path.getsize(f"{MAIL.files}/{c}") == 101)
+MAIL.clean(time.time() + 86400 + 60); check("... and go after a day", not MAIL.take_file("main", c) and MAIL.take_file("main", n_))
+mail.FREE = 1e18; check("a disk that is nearly full takes none", MAIL.part(101) is None and MAIL.part(100)); mail.FREE = 0
+K["calls"]["HALF"] = "post", "main", set(); s = socket.create_connection(("127.0.0.1", int(SVC.rpartition(":")[2]))); s.sendall(b"POST /file?name=half HTTP/1.1\r\nAuthorization: Bearer ADM\r\nX-Call: HALF\r\nContent-Length: 500\r\n\r\nabc"); s.shutdown(socket.SHUT_WR); s.recv(100); s.close(); time.sleep(0.1)
+check("one that stops halfway leaves nothing", not MAIL.row("SELECT 1 FROM files WHERE name = 'half'") and not [f for f in os.listdir(MAIL.files) if f.startswith("part")])
 print("\nall passed" if not bad else "\nFAILED")
 raise SystemExit(bool(bad))

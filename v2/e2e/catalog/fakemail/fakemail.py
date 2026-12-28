@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 mails = []
 KEEPER = "http://tachles_keeper:8082"
-TOOL = {"name": "attach", "description": "Send a file", "inputSchema": {"type": "object", "properties": {"file": {"type": "integer"}}, "required": ["file"]}}
+TOOL = {"name": "attach", "description": "Send a file", "inputSchema": {"type": "object", "properties": {"file": {"type": "integer"}, "big": {"type": "string"}}}}
 
 
 def keeper(path, call, body=None):
@@ -36,7 +36,10 @@ class H(BaseHTTPRequestHandler):
         if "id" not in q:
             return self.reply(202, {})
         if q["method"] == "tools/call":
-            call, i = self.headers.get("X-Call"), q["params"]["arguments"]["file"]
+            call, i = self.headers.get("X-Call"), q["params"]["arguments"].get("file")
+            if big := q["params"]["arguments"].get("big"):  # make one, or measure the one it gets
+                text = f"made file {keeper('/file?name=big.bin', call, bytes(60_000_000)).decode()}" if big == "make" else f"it has {len(keeper(f'/file/{i}', call))} bytes"
+                return self.reply(200, {"jsonrpc": "2.0", "id": q["id"], "result": {"content": [{"type": "text", "text": text}]}})
             data = keeper(f"/file/{i}", call)
             yes = json.loads(keeper("/ask", call, json.dumps({"title": "Send this file?", "options": ["Send", "No"], "file": i}).encode()))["choice"] == 0
             text = f"sent; the receipt is file {keeper('/file?name=receipt.txt', call, b'receipt for ' + data).decode()}" if yes else "not sent"

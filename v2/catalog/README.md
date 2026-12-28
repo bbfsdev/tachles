@@ -73,7 +73,7 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   - `"wait"`: seconds until the question closes (at most 120), counted from the call. Let the call itself wait 15 seconds more, so an answer in the last second still arrives.
 - **Files:** a tool that takes files has an input `file` (a number) or `files` (a list); one that makes a file answers with its number. While the
   call runs, with its own `ADMIN_TOKEN` and the call's `X-Call` header passed on: `GET http://tachles_keeper:8082/file/<number>` gives one the call
-  names (its name is in the Content-Type), `POST .../file?name=<name>` keeps one for the session that called → its number (50 MB at most). Nothing else, and nothing after the call.
+  names (its name is in the Content-Type), `POST .../file?name=<name>` keeps one for the session that called → its number (1 GB at most, sent and read piece by piece; both ways have a `Content-Length`; 413: too big or no room). One over 50 MB is for services only (Telegram and the assistant take no bigger ones) and goes a day after its last use. Work that takes longer than the call: answer with a job, and let a later call of the same session bring the result. Nothing else, and nothing after the call.
   Before a file leaves the owner's hands: `/ask` with `"file": <number>` (or a list) and the `X-Call` header shows them with the question.
 - **Offering an action: `POST http://tachles_keeper:8082/offer`** with its own `ADMIN_TOKEN`, `{"title", "action": {"name",
   "title", "args"}}` (one of its listed actions, as in an answer's buttons) → 200 without waiting for the owner (the keeper reads the action list meanwhile, so the service must be able to answer).

@@ -1,2 +1,2 @@
-{"title": "Voice to text", "kind": "service", "source": "https://github.com/kolmanv/katzran@b8b625efe09181264c6d6d88c9c1acfaf54a2843",
+{"title": "Voice to text", "kind": "service", "source": "https://github.com/kolmanv/katzran@13b3fab9c8f940dcfd201432f82767ecfc641e4c",
  "keys": ["USER_TOKEN", "ADMIN_TOKEN", "ASSISTANT"], "mcp": true, "hears": "/jobs", "url": "http://{name}:9000"}

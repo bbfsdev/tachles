@@ -866,6 +866,12 @@ def files_in_the_chat():
     send(f"e2e: run mailfile get {r}", token=AT)
     ai_result("RESULT: files/.*receipt.txt")
     assert in_bot("cat", f"/home/bot/work/files/{r}-receipt.txt") == "receipt for milk and eggs"
+    send(f"e2e: use fakemail attach {json.dumps({'big': 'make'})}", token=AT)
+    b = re.search(r"made file (\d+)", ai_result("RESULT: made file")["params"]["text"])[1]
+    send(f"e2e: use fakemail attach {json.dumps({'big': 'measure', 'file': int(b)})}", token=AT)
+    ai_result("RESULT: it has 60000000 bytes")
+    send(f"e2e: run mailfile get {b}", token=AT)
+    ai_result("too big")
 
 
 def recipes_and_reminders():

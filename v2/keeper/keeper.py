@@ -9,6 +9,7 @@ import queue
 import re
 import secrets
 import select
+import shutil
 import socket
 import threading
 import time
@@ -19,6 +20,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import files
+import mail
 from mail import Refused
 from events import Events
 
@@ -1149,6 +1151,8 @@ class Base(BaseHTTPRequestHandler):
                 shown = [MAIL.take_file(me, i) if i in some else None for i in (out if isinstance(out, list) else [out])]
                 if not shown or not all(shown):
                     raise ValueError
+                text += "".join(f"\nWith the file {quoted(f['name'])}, {f['size'] / 1e6:.0f} MB: too big to show here." for f in shown if f["data"] is None)
+                shown = [f for f in shown if f["data"] is not None]
             wait = min(wait, max(1, int(wait if req.get("wait") is None else req["wait"])))
             if req.get("text") is not None:  # what will be done, exactly
                 if not isinstance(req["text"], str) or len(req["text"]) > TEXT_MAX:
@@ -1165,19 +1169,34 @@ class Base(BaseHTTPRequestHandler):
         self.reply(200, json.dumps({"choice": choice}).encode())
         return choice
 
-    def new_file(self, me):
+    def new_file(self, me, most=None):
+        """POST /file?name=...: kept for the session me -> its number. Straight to the disk; one that stops halfway leaves nothing."""
         n = max(0, int(self.headers.get("Content-Length") or 0))
-        return self.file(me, self.rfile.read(n)) if n <= files.OUT else self.reply(413)
-
-    def file(self, me, data=None, only=None):
-        """POST /file?name=...: kept for the session me, to send -> its number. GET /file/<number>: its own or one sent to it. only: no others."""
-        if data is not None:
+        if n > (most or mail.SMALL) or not (part := MAIL.part(n)):
+            return self.reply(413)
+        with part:
+            while (left := n - part.tell()) and (some := self.rfile.read(min(left, 1 << 20))):
+                part.write(some)
+            if left:
+                return self.reply(400)
             name = urllib.parse.parse_qs(self.path.partition("?")[2]).get("name", ["file"])[0]
-            i = MAIL.put_file(me, os.path.basename(name)[:200] or "file", data)
-            return self.reply(200 if i else 413, str(i).encode())
-        if not (i := self.path[6:]).isdigit() or only is not None and int(i) not in only or not (f := MAIL.take_file(me, int(i))):
+            i = MAIL.put_file(me, os.path.basename(name)[:200] or "file", part)
+        self.reply(200 if i else 413, str(i).encode())
+
+    def file(self, me, most=None, only=None):
+        """GET /file/<number>: its own or one sent to it. only: no others."""
+        if not (i := self.path[6:]).isdigit() or only is not None and int(i) not in only or not (got := MAIL.open_file(me, int(i))):
             return self.reply(404)
-        self.reply(200, f["data"], "application/octet-stream; name=" + urllib.parse.quote(f["name"]))
+        f, data = got
+        with data:
+            if f["size"] > (most or mail.SMALL):
+                return self.reply(413)
+            with contextlib.suppress(OSError):  # the client hung up first
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream; name=" + urllib.parse.quote(f["name"]))
+                self.send_header("Content-Length", str(f["size"]))
+                self.end_headers()
+                shutil.copyfileobj(data, self.wfile, 1 << 20)
 
 
 class Api(Base):
@@ -1343,13 +1362,13 @@ class Svc(Base):
 
     def do_GET(self):
         me, some = self.of_call()
-        return self.file(me, only=some) if me and self.path.startswith("/file/") else self.reply(404)
+        return self.file(me, mail.BIG, some) if me and self.path.startswith("/file/") else self.reply(404)
 
     def do_POST(self):
         name, began = service_of(self.key().encode()), time.time()
         if self.path.startswith("/file?"):
             me, _ = self.of_call()
-            return self.new_file(me) if me else self.reply(404)
+            return self.new_file(me, mail.BIG) if me else self.reply(404)
         if self.path not in ("/ask", "/offer") or not name or not OWNER:
             return self.reply(404)
         if svc_quiet.get((self.path, name), 0) > time.time():  # the owner didn't answer its last question, or just got an offer: not again for a while

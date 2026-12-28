@@ -2,12 +2,15 @@
 An address and its inbox stay when its session ends or another AI takes over. The sender comes from the caller's key, never
 from a message; a message's text never changes and is never an approval."""
 import contextlib
+import glob
 import itertools
 import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 
@@ -21,6 +24,9 @@ OPENS = 5  # new sessions without a word from the owner
 SHOWS = 10  # texts, files and topics a session shows the owner without a word from them
 FILES = 200_000_000  # bytes the files one session made may take
 ALL_FILES = 1_000_000_000  # ... and all files together: then the longest unused go
+SMALL, BIG = 50_000_000, 1_000_000_000  # bytes: a bigger file than SMALL is only for services, BIG at most, and goes a day after its last use
+ALL_BIG = 5_000_000_000  # all of those together, apart from the others
+FREE = 5_000_000_000  # bytes a big file leaves free on the disk
 THEIRS = "(sender = ? OR recipient = ? AND status NOT IN ('held', 'stopped'))"  # what a session may see: not what the owner hasn't let through
 UNUSED = "id NOT IN (SELECT file FROM mail WHERE file IS NOT NULL AND status IN ('new', 'unread', 'held'))"  # no message that waits carries it
 SCHEMA = """
@@ -71,6 +77,8 @@ class Mailbox:
                 for f in self.rows("SELECT id FROM files"):  # they were in here
                     self.store(f["id"], self.row("SELECT data FROM files WHERE id = ?", f["id"])["data"])
                 self.run("UPDATE files SET size = length(data), data = NULL")
+            for f in glob.glob(f"{glob.escape(self.files)}/part-*"):  # cut off while it came
+                os.remove(f)
             self.forget([f for f in self.rows("SELECT id FROM files") if not os.path.exists(f"{self.files}/{f['id']}")])  # not in a backup
             if "pri" not in have:
                 self.run("UPDATE addresses SET pri = 'P2', status = 'new', since = date(opened, 'unixepoch') WHERE type = 'task'")
@@ -246,7 +254,7 @@ class Mailbox:
             return m
 
     def clean(self, now=None):
-        """Handled mail goes 90 days after it was handled, a file 30 days after it was fetched (90 if never). Unhandled mail stays."""
+        """Handled mail goes 90 days after it was handled, a file 30 days after it was fetched (90 if never), a big one after a day. Unhandled mail stays."""
         now, day = now or time.time(), 86400
         with self.together():
             old = [m["id"] for m in self.rows("SELECT id, kind, status, (SELECT max(time) FROM statuses WHERE message = mail.id) AS last FROM mail WHERE id NOT IN (SELECT proof FROM addresses WHERE proof IS NOT NULL)")  # a question the owner didn't answer yet stays
@@ -254,9 +262,18 @@ class Mailbox:
             for i in old:
                 self.run("DELETE FROM messages WHERE id = ?", i)
                 self.run("DELETE FROM statuses WHERE message = ?", i)
-            self.forget(self.rows(f"SELECT id FROM files WHERE (fetched < ? OR fetched IS NULL AND time < ?) AND {UNUSED}", now - 30 * day, now - 90 * day))
+            self.forget(self.rows(f"SELECT id FROM files WHERE (fetched < ? OR fetched IS NULL AND time < ? OR size > {SMALL} AND ifnull(fetched, time) < ?) AND {UNUSED}", now - 30 * day, now - 90 * day, now - day))
+
+    def part(self, size):
+        """For a file that comes in piece by piece: gone when closed, put_file keeps it. None: no room on the disk."""
+        if size > SMALL and shutil.disk_usage(self.files).free - size < FREE:
+            return None
+        return tempfile.NamedTemporaryFile(dir=self.files, prefix="part-")
 
     def store(self, i, data):
+        if not isinstance(data, bytes):
+            data.flush()
+            return os.link(data.name, f"{self.files}/{i}")
         with open(f"{self.files}/{i}", "wb") as f:
             f.write(data)
 
@@ -267,17 +284,19 @@ class Mailbox:
                 os.remove(f"{self.files}/{f['id']}")
 
     def put_file(self, who, name, data, tg=None):
-        """-> its number, or None when there is no room. tg: it came from the owner, in Telegram: not counted as the session's own."""
-        taken = lambda where, *a: self.row(f"SELECT total(size) AS n FROM files WHERE {where}", *a)["n"] + len(data)
+        """data: bytes, or a part. -> its number, or None when there is no room. tg: it came from the owner, in Telegram: not counted as the session's own."""
+        size = len(data) if isinstance(data, bytes) else data.tell()
+        alike, most = (f"size > {SMALL}", ALL_BIG) if size > SMALL else (f"size <= {SMALL}", ALL_FILES)
+        taken = lambda where, *a: self.row(f"SELECT total(size) AS n FROM files WHERE {alike} AND {where}", *a)["n"] + size
         with self.together():
-            if not tg and taken("owner = ? AND tg IS NULL", who) > FILES:
+            if not tg and size <= SMALL and taken("owner = ? AND tg IS NULL", who) > FILES:
                 return None
-            old = iter(self.rows(f"SELECT id FROM files WHERE {UNUSED} ORDER BY ifnull(fetched, time)"))
-            while taken("1") > ALL_FILES:
+            old = iter(self.rows(f"SELECT id FROM files WHERE {alike} AND {UNUSED} ORDER BY ifnull(fetched, time)"))
+            while taken("1") > most:
                 if not (f := next(old, None)):
                     return None
                 self.forget([f])
-            i = self.run("INSERT INTO files (owner, name, size, time, tg) VALUES (?, ?, ?, ?, ?)", who, name, len(data), time.time(), tg).lastrowid
+            i = self.run("INSERT INTO files (owner, name, size, time, tg) VALUES (?, ?, ?, ?, ?)", who, name, size, time.time(), tg).lastrowid
             self.store(i, data)
         return i
 
@@ -285,13 +304,20 @@ class Mailbox:
         """The number of a file that was in this session's chat, by Telegram's name of it."""
         return (self.row("SELECT id FROM files WHERE ? IN (tg, shown) AND owner = ? ORDER BY id DESC", tg, who) or {"id": None})["id"]
 
-    def take_file(self, who, i):
-        """Only its owner or the receiver of a message that carries it (not one still held) gets a file."""
+    def open_file(self, who, i):
+        """Only its owner or the receiver of a message that carries it (not one still held) gets a file. -> what is known of it, itself open; or None"""
         f = self.row(f"SELECT * FROM files WHERE id = ? AND (owner = ? OR id IN (SELECT file FROM mail WHERE {THEIRS}))", i, who, who, who)
         if f:
-            with contextlib.suppress(FileNotFoundError), open(f"{self.files}/{f['id']}", "rb") as data:  # gone just now
+            with contextlib.suppress(FileNotFoundError):  # gone just now
+                data = open(f"{self.files}/{f['id']}", "rb")
                 self.run("UPDATE files SET fetched = ? WHERE id = ?", time.time(), i)
-                return {**dict(f), "data": data.read()}
+                return f, data
+
+    def take_file(self, who, i):
+        """All of it in "data"; a big one: None there."""
+        if got := self.open_file(who, i):
+            with got[1] as data:
+                return {**got[0], "data": data.read() if got[0]["size"] <= SMALL else None}
 
     # --- limits
 
@@ -559,6 +585,8 @@ class Mailbox:
             f = file is not None and self.take_file(me, file)
             if not f and (file is not None or not str(text).strip()):
                 raise Refused("a text, or a file's number from: mailfile put <path>")
+            if f and f["data"] is None:
+                raise Refused("Telegram takes up to 50 MB: have a service cut or convert it first")
             if f and len(str(text)) > 500:  # Telegram's captions end at 1024, an emoji counts 2
                 raise Refused("with a file: a text of up to 500 characters")
             self.shown(me, str(text)[:4000], file)
