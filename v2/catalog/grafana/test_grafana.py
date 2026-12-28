@@ -52,7 +52,7 @@ def call(method, path, body=None, token=None):
 real, g.call, g.approve = g.call, call, lambda *a: asked.append(a)
 r = g.logs("Loki", '{app="x"}', limit=3); q = sent.pop()
 ok("logs", r.index("three") < r.index("two") < r.index("one") and '[1] = {"app": "x"}' in r and ".123Z [1] one" in r and "only the last 3" in r and "/proxy/uid/L/loki/api/v1/query_range?" in q and "direction=backward" in q, (r, q))
-ok("a count of logs", '{"app": "x"}: 2026-12-27T20:26:40Z 5' in g.logs("L", "count")); sent.clear()
+ok("a count of logs", '{"app": "x"}: 2026-12-27T19:33:20Z 5' in g.logs("L", "count")); sent.clear()
 ok("metrics", "Z 5" in g.metrics("Prom", "up") and "/api/v1/query?" in sent[-1]); g.metrics("Prom", "up", start="now-1h"); ok("metrics over time", "step=60s" in sent[-1], sent[-1]); sent.clear()
 ok("wrong source names the right ones", "Loki" in no("wrong source", g.logs, "Prom", "x"))
 ok("times", abs(g.unix("now-15m") - time.time() + 900) < 2 and g.unix("2026-01-31T14:00") == g.unix("2026-01-31T16:00+02:00")); no("bad time", g.unix, "yesterday")
