@@ -8,7 +8,7 @@ cat > "$T/bin/docker" <<'D'
 #!/bin/sh
 echo "$*" >> "$LOG"
 [ "$1" = "${FAIL:-}" ] && exit 1
-case "$1 $2" in "volume ls") printf 'p_data\np_more\np_src\np-other_data\n';; "ps -q") echo c1;; "run --rm") echo data;; esac
+case "$1 $2" in "volume ls") printf 'p_data\np_more\np_src\np_ram\np-other_data\n';; "ps -q") echo c1;; "run --rm") echo data;; esac
 D
 chmod +x "$T/bin/docker"
 run() { : > "$T/log"; env "$@" LOG="$T/log" PATH="$T/bin:$PATH" PROJECT=p BACKUPS="$T/my backups" V2_SECRETS="$T/s.env" "$here/backup.sh" >/dev/null 2>&1; }

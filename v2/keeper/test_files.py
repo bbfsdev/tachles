@@ -106,7 +106,7 @@ class Mailer(Quiet):
     def do_POST(self):
         q, call = json.loads(self.body()), {"Authorization": "Bearer ADM", "X-Call": self.headers["X-Call"]}
         i = lambda n, **h: http(f"{SVC}/file/{n}", **{**call, **h})
-        given.append({"named": i(q["params"]["arguments"].get("file")), "other": i(OTHER)[0], "not its key": i(q["params"]["arguments"].get("file"), Authorization="Bearer ADM2")[0], "call": call,
+        given.append({"named": i(q["params"]["arguments"].get("file")), "other": i(OTHER)[0], "not its key": i(q["params"]["arguments"].get("file"), Authorization="Bearer ADM2")[0], "call": call, "session": self.headers["X-Session"],
                       "new": http(f"{SVC}/file?name=out.pdf", self.made, **call), "huge": http(f"{SVC}/file?name=x", b"x" * 11, **call)[0] if q["params"]["arguments"].get("huge") else 413})
         if q["params"]["arguments"].get("ask"):
             given[-1]["long"] = http(f"{SVC}/ask", json.dumps({"title": "Send it?", "options": ["Yes"], "wait": 1, "text": "w" * 5000, "file": [q["params"]["arguments"]["file"]]}).encode(), **call)
@@ -190,13 +190,14 @@ refuse.add("sendPhoto"); sent.clear(); MAIL.show("main", "w", MAIL.put_file("mai
 
 OTHER = MAIL.put_file("main/a", "secret.txt", b"secret"); mine = MAIL.put_file("main", "mine.txt", b"mine")
 key = lambda a: MAIL.row("SELECT key FROM addresses WHERE address = ?", a)["key"]
-use = lambda me="main", k=None, **args: http(f"{API}/mcp/post", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "send", "arguments": args}}).encode(), Authorization=f"Bearer {k or key(me)}")
+use = lambda me="main", k=None, **args: http(f"{API}/mcp/post", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "send", "arguments": args}}).encode(), Authorization=f"Bearer {k or key(me)}", **{"X-Session": "main/other"})
 big, mail.BIG = mail.BIG, 10; use(file=mine, huge=1); mail.BIG, g = big, given[-1]
 check("a service gets the file its call names, no other, not with another's key", g["named"] == (200, b"mine") and g["other"] == 404 and g["not its key"] == 404 and g["huge"] == 413)
 check("what it makes is the session's that called", MAIL.take_file("main", int(g["new"][1]))["data"] == b"made" and not MAIL.take_file("main/a", int(g["new"][1])))
 check("after the call: nothing", http(f"{SVC}/file/{mine}", **g["call"])[0] == 404 and http(f"{SVC}/file?name=x", b"x", **g["call"])[0] == 404 and http(f"{SVC}/file/{mine}", Authorization="Bearer ADM")[0] == 404)
 use(file=OTHER); check("naming a file that isn't the session's gives nothing", given[-1]["named"][0] == 404)
-use(k="wrong", file=mine); check("without a session's key: the call goes on, without files", given[-1]["named"][0] == 404 and given[-1]["new"][0] == 404)
+check("the service is told which session calls, whatever the call says", given[-1]["session"] == "main" and (use("main/a") or 1) and given[-1]["session"] == "main/a")
+use(k="wrong", file=mine); check("... an unknown one: none", given[-1]["session"] is None); check("without a session's key: the call goes on, without files", given[-1]["named"][0] == 404 and given[-1]["new"][0] == 404)
 sent.clear(); use(file=mine, ask=1); after = sent[sent.index(("--", b"")) + 1:]; check("before it goes out the owner sees it, with the question; not one the call didn't name", given[-1]["asked"] == [400, 400, 200] and [m for m, _ in after][:2] == ["sendDocument", "sendMessage"] and b"mine" in after[0][1] and b"reply_parameters" in after[1][1])
 check("a file and a long text: both, each an answer to the one before, as Telegram reads it", [m for m, _ in sent[:3]] == ["sendDocument", "sendDocument", "sendMessage"] and b'{"message_id": 1}' in sent[1][1])
 check("only numbers", files.numbers({"method": "tools/call", "params": {"arguments": {"file": "1", "files": [2, True, "3"]}}}) == {2} and files.numbers([1]) == set() and files.numbers({"method": "tools/call", "params": {"arguments": [1]}}) == set())

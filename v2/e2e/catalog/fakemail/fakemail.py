@@ -5,6 +5,7 @@ import os
 import time
 import http.client
 import base64
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,6 +39,11 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(obj).encode())
 
     def do_GET(self):
+        if self.path == "/ctl/key":  # what the keeper says to this service
+            try:
+                return self.reply(200, json.loads(keeper("/key", "")))
+            except urllib.error.HTTPError as e:
+                return self.reply(200, {"key": e.code})
         if self.headers.get("Authorization") != f"Bearer {os.environ['ADMIN_TOKEN']}":
             return self.reply(401, {})
         if self.path == "/features":

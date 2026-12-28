@@ -75,6 +75,8 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
     written out (⟨U+200B⟩), spaces that could go unnoticed as ␣, a long one as a file. Don't mark or cut it yourself.
   - An option over 40 characters is listed in full in the question, by number; short ones read better. `title` says in a line what it is (500 characters, spaces and line ends are not kept).
   - `"wait"`: seconds until the question closes (at most 120), counted from the call. Let the call itself wait 15 seconds more, so an answer in the last second still arrives.
+- **Which session calls:** `X-Session` on each `POST /mcp`, set by the keeper: `main`, `website` (a project), `website/fix-login` or `main/fix-login` (a task). It stays the same as long as the task lives; a closed task
+  opened again, or a new one given the same name, has the same one. No header: not one of the sessions.
 - **Files:** a tool that takes files has an input `file` (a number) or `files` (a list); one that makes a file answers with its number. While the
   call runs, with its own `ADMIN_TOKEN` and the call's `X-Call` header passed on: `GET http://tachles_keeper:8082/file/<number>` gives one the call
   names (its name is in the Content-Type), `POST .../file?name=<name>` keeps one for the session that called → its number (1 GB at most, sent and read piece by piece; both ways have a `Content-Length`; 413, or a connection that breaks while sending: too big or no room; save what you read first, a pause of 30 seconds ends it, and compare its size). One over 50 MB is for services only (Telegram and the assistant take no bigger ones) and goes a day after its last use. Work that takes longer than the call: answer with a job, and let a later call of the same session bring the result. Nothing else, and nothing after the call.
@@ -105,8 +107,12 @@ session. The keeper never stores them and never forwards them.
 - **The owner manages them** through owner actions: add (with secret, file or link inputs), sign in again, rename,
   remove.
 - **Storage.** On the service's own volume, never in a repo or a log; Turn off keeps the volume, so removing an account
-  (an owner action) is what deletes its secret. Leave room for encrypting it with a key the keeper
-  passes at start, so a copied volume alone reveals nothing.
+  (an owner action) is what deletes its secret. **Encrypt it: `GET http://tachles_keeper:8082/key`** with the
+  `ADMIN_TOKEN` → `{"key": "..."}`, this service's own, always the same, ready for Fernet (Python's `cryptography`); keep it in memory only.
+  404: the owner has set no passphrase: store as is, and ask again before each save and at least every hour; once there is a key, encrypt what is there.
+  423: locked since the machine restarted: what is encrypted can't be read, so say "Locked: type your passphrase in the keeper chat", save nothing over it, and ask again at the next call.
+  Encrypted, and the key doesn't open it or it is 404 (the passphrase was forgotten, or a wrong restore): not connected; set the old file aside once (`.locked`), never write over it; only the owner's
+  Disconnect or Forget deletes it. Any other answer, or none: as 423.
 
 ## Rules
 
