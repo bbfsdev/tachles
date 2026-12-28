@@ -90,6 +90,10 @@ RULES.insert(0, {"folderUid": "e", "file": "Production", "rules": [{"uid": "r3",
 rec("Normal", "Alerting", folder="Production"); rec("Normal", "Alerting"); rec("Normal", "Alerting", "Deleted"); LOG[0].pop("alertName"); r = g.events(c.replace(c.partition("~")[0], "0", 1))["events"]
 ok("a folder named like another's beginning; a deleted rule", [(e["key"], e["thread"]) for e in r] == [("alert:0:2", "alert:r1"), ("alert:0:3", "alert:Deleted")], r)
 g.cfg["began"] = time.time() - 5; ok("another Grafana's cursor", len(g.events(f"500000~{time.time() - 60:.0f}")["events"]) == 2 and g.events(f"500000~{time.time():.0f}")["events"] == [])
+[rec("Normal", "Alerting") for _ in range(247)]; c, n = f"500000~{time.time() - 60:.0f}", []
+for _ in range(4):
+    x = g.events(c); c = x["cursor"]; n.append(len(x["events"]))
+ok("another Grafana's cursor and many events", n == [100, 100, 49, 0], n)
 ok("a native histogram", "count" in g.series({"resultType": "vector", "result": [{"metric": {}, "histogram": [1, {"count": "3"}]}]}))
 RULES.pop(0); g.cfg["places"] = {"*": 1.0}
 ok("options", [(x["name"], x["on"]) for x in g.options()] == [("Home", True), ("Prod", True)], g.options())

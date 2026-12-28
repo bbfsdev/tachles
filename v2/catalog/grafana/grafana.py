@@ -365,7 +365,7 @@ def events(after):
         return {"cursor": f"0~{now:.0f}", "events": []}
     began_ = cfg.get("began", 0)
     if float(since) < began_:  # a cursor from another Grafana: its numbers mean nothing here
-        last = "0"
+        last, since = "0", str(began_)
     all_, got, to = rules(), {}, int(now + 60) * 1000
     for _ in range(4):  # they come newest first
         some = get("/api/annotations", type="alert", limit=5000, **{"from": int(float(since) - 3600) * 1000, "to": to})
@@ -379,8 +379,8 @@ def events(after):
             break
         last, was, is_, t = a["id"], kind(a["prevState"]), kind(a["newState"]), a["time"] / 1000
         name = a.get("alertName") or a["text"].partition(" {")[0]  # a deleted rule's record has only the text
-        g = next((g for g, _ in all_ if re.search(re.escape(f"grafana_folder={g['file']}") + r"(, |\} - |\}$)", a["text"])), {})
-        r = next((r for x, r in all_ if r["name"] == name and x["folderUid"] == g.get("folderUid")), {})
+        inside = [(g, r) for g, r in all_ if re.search(re.escape(f"grafana_folder={g['file']}") + r"(, |\} - |\}$)", a["text"])]
+        g, r = next((x for x in inside if x[1]["name"] == name), (inside[0][0], {}) if inside else ({}, {}))
         ticked = min((picked[p] for p in (g.get("folderUid"), "*") if p in picked), default=None)
         starts, ends = is_ in FIRES and is_ != was and "Recovering" not in (is_, was), was in FIRES and is_ not in FIRES
         if ticked and t > ticked and (starts or ends):
