@@ -21,6 +21,7 @@ in the keeper, the installer or the bot changes for it.
 | `watch` | The name of an owner action (a GET) the keeper runs every 10 minutes; when its answer offers an action, the owner is told once, with its button (e.g. `status`: WhatsApp was unlinked) |
 | `events` | The path that tells the keeper what is new, e.g. `/events`: this service is a source of events (below) |
 | `hosts` | Internet hosts it needs, e.g. `["mmg.whatsapp.net"]`, when it is on no network with internet: it reaches these alone, port 443 (one that differs per owner: `x-host`, below), through the keeper: `HTTPS_PROXY: http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128` |
+| `ssh` | `true`: it may ask the owner for one computer to reach over SSH (`"x-host": "ssh"`, below) |
 | `hears` | It turns audio and video into text: the path for that, as katzran's `/jobs`, with its `USER_TOKEN`. The keeper uses whichever is on when it needs the words itself (an event that is a recording); the assistant uses the service's own tool |
 | `uses` | Other services it calls, e.g. `{"KATZRAN_TOKEN": "katzran"}`: the environment variable that gets that service's `USER_TOKEN`. The keeper makes the key and turns that service on with this one, the first time; they talk directly, at its `url`. Must work while the other is off. A service made to be used lists `USER_TOKEN` in its `keys` |
 | `with_assistant` | `true`: turned on together with the assistant, the first time |
@@ -60,6 +61,10 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
     `https://name.example.com/path`, and the keeper opens that host for this service (each copy its own), while the action runs and, once it
     answers 2xx with JSON (so refuse a wrong one with a 4xx), in place of the one before; one that fails or doesn't answer leaves it as it was. Only what they type opens one, never an `args`, a button or
     an `enum`. Https on port 443 and public names only (IPv4); a redirect to another host stays closed. One per action. A change counts for new connections.
+  - `"x-host": "ssh"`: the same for one computer reached over SSH; only for an entry with `"ssh": true`. The owner types a name or IPv4 address, with a
+    port or not; it comes as `host:port` (22 if none). The keeper opens exactly that: `CONNECT host:port` at the same proxy, as written there. It may be in the
+    owner's own network, or the bot's own machine (by its address there), but no container next to the keeper; the name is looked up again on every connection.
+    A tunnel silent for 5 minutes is closed: use `ServerAliveInterval 60`. On the bot's own machine a login with root, sudo or Docker could read all the keeper's keys: warn, and refuse it if you can.
   - `"enum": [...]`: buttons, one per choice.
   - `"type": "array"` with `"x-options": "<GET path>"`: a tick list. The path answers `[{"id", "name", "on"}]` (ids are strings); the value
     is the ticked ids, or `"*"` for "all, new ones too".
@@ -76,7 +81,8 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   - An option over 40 characters is listed in full in the question, by number; short ones read better. `title` says in a line what it is (500 characters, spaces and line ends are not kept).
   - `"wait"`: seconds until the question closes (at most 120), counted from the call. Let the call itself wait 15 seconds more, so an answer in the last second still arrives.
 - **Which session calls:** `X-Session` on each `POST /mcp`, set by the keeper: `main`, `website` (a project), `website/fix-login` or `main/fix-login` (a task). It stays the same as long as the task lives; a closed task
-  opened again, or a new one given the same name, has the same one. No header: not one of the sessions.
+  opened again, or a new one given the same name, has the same one. No header: no open session (e.g. a task just closed); don't guess one.
+  It tells sessions apart, but is no lock between them: they share one box.
 - **Files:** a tool that takes files has an input `file` (a number) or `files` (a list); one that makes a file answers with its number. While the
   call runs, with its own `ADMIN_TOKEN` and the call's `X-Call` header passed on: `GET http://tachles_keeper:8082/file/<number>` gives one the call
   names (its name is in the Content-Type), `POST .../file?name=<name>` keeps one for the session that called → its number (1 GB at most, sent and read piece by piece; both ways have a `Content-Length`; 413, or a connection that breaks while sending: too big or no room; save what you read first, a pause of 30 seconds ends it, and compare its size). One over 50 MB is for services only (Telegram and the assistant take no bigger ones) and goes a day after its last use. Work that takes longer than the call: answer with a job, and let a later call of the same session bring the result. Nothing else, and nothing after the call.

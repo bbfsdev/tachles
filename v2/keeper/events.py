@@ -15,6 +15,7 @@ GAP = int(os.environ.get("SORT_SECONDS", "300"))  # between runs of the sorter
 FROM, TO = map(int, os.environ.get("EVENTS_HOURS", "7-23").split("-"))  # the owner's hours: what comes at night waits at its source
 RECIPE = "sort-events"  # what matters to the owner; without it nothing is collected
 BATCH = 30  # events in one run
+LOOKS = 200  # runs in a day, then the owner is asked: by default at most one every 5 minutes from 7 to 23: 192
 ROWS = {"key": 300, "place": 200, "thread": 300, "who": 200, "text": 4000, "link": 500}  # an event's texts and how long they may be
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, key TEXT, place TEXT, thread TEXT, who TEXT, text TEXT, link TEXT, time REAL, to_me INTEGER, mine INTEGER, before TEXT,
@@ -107,6 +108,10 @@ class Events(Assistant):
                 print(f"events: {type(e).__name__}")
                 self.run("UPDATE sources SET told = NULL WHERE name = ?", name)
 
+    def look_again(self):
+        """At those that failed, now: the owner unlocked what the services keep."""
+        self.run("UPDATE sources SET next = 0, fails = 0 WHERE fails AND name != 'sorter'")
+
     # --- the sorter
 
     WHAT = {**Assistant.WHAT, "sorter": "looks of the AI at what is new"}
@@ -114,7 +119,7 @@ class Events(Assistant):
     def to_sort(self):
         """The owner's own messages alone are no reason to start it."""
         return (self.row("SELECT 1 FROM events WHERE result IS NULL AND NOT mine") and self.source("sorter")["next"] <= time.time()
-                and (self.version(RECIPE) or {}).get("text") and not self.full("sorter", "new events"))
+                and (self.version(RECIPE) or {}).get("text") and not self.full("sorter", "new events", LOOKS))
 
     def waiting(self, running, failed=()):
         if "sorter" in failed:

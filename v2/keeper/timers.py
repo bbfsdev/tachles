@@ -179,14 +179,14 @@ class Assistant(Mailbox):
 
     WHAT = {"timer": "recipes started by timers", "reminder": "reminders"}  # what is counted
 
-    def full(self, what, name):
+    def full(self, what, name, most=None):
         """As many in a day as may be? The owner is asked once a day whether it goes on."""
-        now = time.time()
-        if self.row("SELECT count(*) AS n FROM messages WHERE pair = ? AND time > ?", what, max(now - 86400, self.time(f"go {what}")))["n"] < RUNS:
+        now, most = time.time(), most or RUNS
+        if self.row("SELECT count(*) AS n FROM messages WHERE pair = ? AND time > ?", what, max(now - 86400, self.time(f"go {what}")))["n"] < most:
             return False
         if self.time(f"full {what}") < now - 86400:
             try:
-                self.on_full(list(self.WHAT).index(what), f"{RUNS} {self.WHAT[what]} in a day. Go on? Until you say so they stop, first: ", name)
+                self.on_full(list(self.WHAT).index(what), f"{most} {self.WHAT[what]} in a day. Go on? Until you say so they stop, first: ", name)
                 self.time(f"full {what}", now)
             except Exception as e:  # Telegram is down: asked the next time
                 print(f"too many: {type(e).__name__}")

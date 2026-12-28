@@ -1,7 +1,7 @@
 """Offline test of keeper.py's owner actions and the services' /ask: the real keeper code, a fake Telegram and a fake
 service, with the owner's taps and messages simulated. Run: python3 keeper/test_keeper.py (no Docker, no network)."""
 import io
-import json, os, socket, sys, tempfile, threading, time, urllib.parse
+import json, os, re, socket, sys, tempfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keeper.py")
@@ -36,6 +36,7 @@ class Svc(BaseHTTPRequestHandler):
         if p == "/watched": return self.out(200, {"next": {"text": "Needs you.", "action": {"name": "status"}}})
         if p == "/menu": return self.out(200, {"next": {"text": "Pick one", "actions": [{"name": "addkey", "title": "Key for a.com", "args": {"label": "a.com"}},
             {"name": "drop", "title": "Drop a.com", "args": {"site": "a.com"}}, {"name": "unlisted", "title": "X"}]}})
+        if p == "/opts" and shut: return self.out(503, {"next": {"text": "Locked: type your passphrase in the keeper chat"}})
         if p == "/opts": return self.out(200, [{"id": "a", "name": "Alpha", "on": True}, {"id": "b", "name": "Beta"}])
         if p == "/redir": return self.out(302, None, {"Location": f"http://127.0.0.1:{LEAK.server_port}/leak"})
         if p == "/start-oauth": return self.out(200, {"next": {"text": "Open https://example.com/auth and sign in.", "action":
@@ -45,6 +46,7 @@ class Svc(BaseHTTPRequestHandler):
         if p == "/loop2": return self.out(200, {"next": {"text": "again", "action": {"name": "loop2", "method": "GET", "path": "/loop2", "args": {"x": 1}, "input": {"required": ["x"]}}}})
         if p == "/boom": return self.out(500, None)
         return self.out(200, {"ok": True, "path": self.path, "body": json.loads(body) if body else None})
+shut = []
 class Leak(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self): calls.append(("LEAKED", self.path, None, self.headers.get("Authorization"))); self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
@@ -508,6 +510,25 @@ FEATURES[:] = [con, other]; K["actions"]("fake", "/features"); ask_for("nowhere.
 one.clear(); K["bg"], bg_ = (lambda f, *a, **k: bg_(lambda: (time.sleep(0.3), f(*a, **k)))), K["bg"]; one.set(); ask_for("two.example.com"); tap("x:menu:nothing", 777); K["bg"] = bg_; time.sleep(0.8); check("another tap ends the lookup, however late it starts", not says("The key?", 0.2) and "action" not in K["want"])
 Net.getaddrinfo = look; kept["fake"]["host"] = "graf.example.com"
 FEATURES[:] = [con]; K["actions"]("fake", "/features"); sent.clear(); K["run_action"]("fake", con, {"url": "https://two.example.com"}); msg("k"); check("one the service filled in itself opens nothing", wait(lambda: "two.example.com" in str(calls[-1][2])) and host() == "graf.example.com")
+# ... and one computer over SSH: exactly the address and port typed, also at home; not the keeper's own neighbours
+ROUTES = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\neth2 00000000 016433C6 0003 0 0 0 00000000 0 0 0\neth2 006433C6 00000000 0001 0 0 0 00FFFFFF 0 0 0\neth0 000200C0 00000000 0001 0 0 0 00FFFFFF 0 0 0\n"
+K["open"] = lambda p, *a, **k: io.StringIO(ROUTES) if p == "/proc/net/route" else open(p, *a, **k)
+Net.getaddrinfo = lambda self, h, *a: [(2, 1, 6, "", (h, 22))] if re.fullmatch(r"[0-9.]+", h) else lookup(h)
+ips.update({"devbox": "203.0.113.5", "installer": "192.0.2.2", "me": "127.0.0.1"})
+box = {"name": "box", "title": "Box", "method": "POST", "path": "/connect", "input": {"required": ["address"], "properties": {"address": {"description": "Its address", "x-host": "ssh"}}}}
+FEATURES[:] = [box]; K["actions"]("fake", "/features"); sent.clear(); tap("h:fake:box"); check("SSH: not for a service whose entry doesn't say so", says("doesn't say it uses SSH") and "action" not in K["want"])
+cat_ = K["bot_catalog"](); cat_["fake"]["ssh"] = True; K["bot_catalog"] = K["catalog"] = lambda *a: cat_
+sent.clear(); tap("h:fake:box"); check("... else asked", says("no other. A name or an IPv4 address"))
+for bad in ("https://203.0.113.5", "a@devbox", "devbox:0", "devbox:65536", "devbox:x", "devbox:22:22", "dev box", "::1", "nowhere", "me", "127.0.0.1", "0.0.0.0", "169.254.169.254", "224.0.0.1", "installer", "192.0.2.2:8000", "198.51.100.2", "192.0.2.1"):
+    n0 = len(sent); msg(bad); check(f"not a computer's address: {bad}", wait(lambda: any("Type it again." in str(e[1]) for e in sent[n0:])) and host() == "graf.example.com")
+n0 = len(calls); msg("DevBox:2222"); check("a good one: the service gets host:port", wait(lambda: host() == "devbox:2222") and json.loads(calls[-1][2]) == {"address": "devbox:2222"})
+went.clear(); check("only that service, only that port", [connect(*a) for a in (("devbox:2222", "FA"), ("devbox:2222", "WA"), ("devbox:2222", "no"), ("devbox:22", "FA"), ("devbox:443", "FA"), ("203.0.113.5:2222", "FA"), ("graf.example.com:443", "FA"))] == [200] + [403] * 6 and went == [("203.0.113.5", 2222)])
+ips["devbox"] = "192.0.2.2"; check("its name points at a container by now: closed", connect("devbox:2222", "FA") == 502)
+def box_at(a): sent.clear(); tap("h:fake:box"); says("Its address?"); msg(a)
+box_at("198.51.100.1"); check("the bot's own machine, port 22 unless typed", wait(lambda: host() == "198.51.100.1:22") and connect("198.51.100.1:22", "FA") == 200)
+FEATURES[:] = [{**box, "path": "/boom"}]; K["actions"]("fake", "/features"); box_at("203.0.113.9"); check("a failed one leaves the old open", says("HTTP 500") and host() == "198.51.100.1:22" and connect("203.0.113.9:22", "FA") == 403)
+box_at("203.0.113.9:443"); says("HTTP 500"); kept["fake"]["host"] = "203.0.113.9:443"; check("SSH on port 443 is still SSH, at home too", connect("203.0.113.9:443", "FA") == 200)
+del K["open"]; Net.getaddrinfo = look; kept["fake"]["host"] = "graf.example.com"
 # the passphrase that locks what the services keep (lock.py)
 L, d = K["lock"], tempfile.mkdtemp(); L.FILE, L.RAM = d + "/lock.json", d + "/ram"; K["want"].clear()
 json.dump({"fake": {"keys": {"ADMIN_TOKEN": "FA"}}, "wa": {"keys": {"ADMIN_TOKEN": "WA"}}}, open(d + "/s", "w")); K["SERVICES"] = d + "/s"
@@ -518,7 +539,7 @@ def getkey(tok):
 def deleted(): return any(e[0] == "deleteMessage" for e in sent)
 def typed(t, answer): sent.clear(); msg(t); return says(answer)
 check("no passphrase yet: services store as is", getkey("FA") == 404)
-check("a new one: too short, typed differently, then twice the same", typed("/passphrase", "Choose a passphrase") and typed("short", "12 characters") and typed("/my secret words", "not starting with /") and typed("correct horse battery", "once more") and wait(deleted) and typed("correct horse batterz", "differ")
+check("a new one: too short, typed differently, then twice the same", typed("/passphrase", "Choose a passphrase") and typed("nine char", "10 characters") and typed("/my secret words", "not starting with /") and typed("correct horse battery", "once more") and wait(deleted) and typed("correct horse batterz", "differ")
       and not os.path.exists(L.FILE) and typed("correct horse battery", "once more") and typed("correct horse battery", "Passphrase set.") and wait(deleted))
 k1 = getkey("FA"); import base64; check("each service gets its own key, for Fernet; nobody else any", len(base64.urlsafe_b64decode(k1)) == 32 and getkey("WA") != k1 and getkey("FA") == k1 and getkey("no") == 401)
 check("on disk no key and no passphrase", set(json.load(open(L.FILE))) == {"salt", "check"} and "horse" not in open(L.FILE).read() and L.main.hex() not in open(L.FILE).read())
@@ -550,9 +571,12 @@ L.main = None; K["say"] = flaky; sent.clear(); K["ask_to_unlock"](); check("aske
 tries.clear(); K["time"].sleep = lambda s: L.unlock("correct horse battery"); K["ask_to_unlock"](); K["say"], K["time"] = say_, time; check("... and not once it is unlocked", len(tries) == 1 and L.state() == "open")
 L.main = None; K["handlers"]["fake"] = {"0": FEATURES[0]}; n0 = len(calls); K["tap_action"]("fake", "0"); says("Password?")
 check("... nor after a tap on the service's action", typed("correct horse battery", "Unlocked.") and wait(deleted) and len(calls) == n0 and "action" in K["want"]); K["want"].clear()
-L.main = None; check("lost: forgotten on the owner's word, then a new one gives other keys", typed("/passphrase forget", "Forgotten") and os.path.exists(L.FILE + ".old") and getkey("FA") == 404 and typed("/passphrase", "Choose") and typed("another long one", "once more") and typed("another long one", "Passphrase set.") and getkey("FA") not in (k1, 404, 423))
+L.main = None; check("lost: forgotten on the owner's word, then a new one gives other keys", typed("/passphrase forget", "Forgotten") and os.path.exists(L.FILE + ".old") and getkey("FA") == 404 and typed("/passphrase", "Choose") and typed("ten chars!", "once more") and typed("ten chars!", "Passphrase set.") and getkey("FA") not in (k1, 404, 423))
 typed("/passphrase", "Unlocked"); os.remove(L.FILE); L.main = None; check("a guess after it was forgotten isn't the new one", not L.unlock("a guess") and L.state() == "off")
 typed("/passphrase", "Choose"); typed("caf\u00e9 long enough", "once more"); tap("x:no:fake", 779); check("a No to something else doesn't end the choice; an accent typed on another keyboard is the same", typed("cafe\u0301 long enough", "Passphrase set."))
+L.main = None; K["MAIL"].source("slow"); K["MAIL"].run("UPDATE sources SET fails = 9, next = ? WHERE name = 'slow'", time.time() + 3600); shut.append(1); sent.clear(); K["run_action"]("fake", {"name": "pick", "title": "Pick", "method": "PUT", "path": "/scope", "input": {"required": ["ids"], "properties": {"ids": {"x-options": "/opts"}}}}, {})
+check("locked: a list says so", says("Pick: Locked: type"))
+shut.clear(); check("unlocked: a source that failed meanwhile is looked at now, not an hour later", typed("caf\u00e9 long enough", "Unlocked.") and [K["MAIL"].source("slow")[k] for k in ("next", "fails")] == [0, 0]); K["MAIL"].run("DELETE FROM sources WHERE name = 'slow'")
 check("a message right behind the right one is not a wrong one", L.unlock("hello"))
 L.main = None; os.remove(L.FILE); K["want"].clear(); acts_, K["actions"] = K["actions"], lambda n, p: (msg("/passphrase"), K["handlers"].update({n: {"0": FEATURES[0]}})); cat_, K["catalog"] = K["catalog"], lambda: {"fake": {"features": "/f"}}
 K["handlers"].pop("fake", None); sent.clear(); n0 = len(calls); K["tap_action"]("fake", "0"); K["actions"], K["catalog"] = acts_, cat_

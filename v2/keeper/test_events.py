@@ -6,6 +6,7 @@ import tempfile
 import time
 
 os.environ.update(RECIPES=tempfile.mkdtemp())
+import events
 import timers
 from events import Events
 from mail import Refused
@@ -184,7 +185,7 @@ sort(lambda i: [{"events": list(i.values()), "is": "nothing"}])
 for h, on in ((6, False), (7, True), (22, True), (23, False)):
     clock[0] = time.mktime((2027, 1, 5 + h // 23, h, 30, 0, 0, 0, -1)); asks.clear(); M.collect({"chat": "Chat"}, get); got.append(bool(asks) == on)
 check("from 7 to 23 where the owner lives", all(got[2:]))
-clock[0] = time.mktime((2027, 1, 8, 9, 0, 0, 0, 0, -1)); timers.RUNS, seen = 3, 0
+clock[0] = time.mktime((2027, 1, 8, 9, 0, 0, 0, 0, -1)); events.LOOKS, seen = 3, 0
 for i in range(8):
     came("chat", f"r{i}", f"r{i}"); look(); seen += sort(lambda i: [{"events": list(i.values()), "is": "nothing"}]) is not None
 check("many runs in a day: the owner is asked, once; the events wait", seen == 3 and len(full) == 1 and full[0][0] == 2 and row("r7")["result"] is None and M.answer_full(2, True) and "r7" in sort(lambda i: [{"events": list(i.values()), "is": "nothing"}]))

@@ -196,7 +196,7 @@ check("a service gets the file its call names, no other, not with another's key"
 check("what it makes is the session's that called", MAIL.take_file("main", int(g["new"][1]))["data"] == b"made" and not MAIL.take_file("main/a", int(g["new"][1])))
 check("after the call: nothing", http(f"{SVC}/file/{mine}", **g["call"])[0] == 404 and http(f"{SVC}/file?name=x", b"x", **g["call"])[0] == 404 and http(f"{SVC}/file/{mine}", Authorization="Bearer ADM")[0] == 404)
 use(file=OTHER); check("naming a file that isn't the session's gives nothing", given[-1]["named"][0] == 404)
-check("the service is told which session calls, whatever the call says", given[-1]["session"] == "main" and (use("main/a") or 1) and given[-1]["session"] == "main/a")
+check("the service is told which session calls, whatever the call says", given[-1]["session"] == "main" and use("main/a") and given[-1]["session"] == "main/a")
 use(k="wrong", file=mine); check("... an unknown one: none", given[-1]["session"] is None); check("without a session's key: the call goes on, without files", given[-1]["named"][0] == 404 and given[-1]["new"][0] == 404)
 sent.clear(); use(file=mine, ask=1); after = sent[sent.index(("--", b"")) + 1:]; check("before it goes out the owner sees it, with the question; not one the call didn't name", given[-1]["asked"] == [400, 400, 200] and [m for m, _ in after][:2] == ["sendDocument", "sendMessage"] and b"mine" in after[0][1] and b"reply_parameters" in after[1][1])
 check("a file and a long text: both, each an answer to the one before, as Telegram reads it", [m for m, _ in sent[:3]] == ["sendDocument", "sendDocument", "sendMessage"] and b'{"message_id": 1}' in sent[1][1])
