@@ -134,6 +134,17 @@ sh("git checkout -qb rev origin/s3; git revert --no-edit HEAD", app); q = pushed
 sh("git checkout -qb pick origin/main; git cherry-pick -x origin/s3", app); q = pushed("pick"); ok("a cherry-pick of one", "+check_auth()" in q, q)
 sh("git checkout -qb none origin/main; git commit -q --allow-empty -m nothing", app); q = pushed("none"); ok("an empty commit", "nothing" in q and "(no change of its own)" in q, q)
 sh("git checkout -qb mode origin/main; git update-index --chmod=+x a.txt; git commit -qm mode; git reset -q --hard", app); q = pushed("mode"); ok("only a mode", "new mode 100755" in q, q)
+def tree(branch, entry):  # a commit whose tree has this entry too
+    t = subprocess.run(["git", "mktree", "--missing"], input=sh("git ls-tree origin/main", app) + "\n" + entry + "\n", cwd=app, check=True, capture_output=True, text=True).stdout.strip()
+    sh(f"git branch {branch} $(git commit-tree -p origin/main -m m {t})", app)
+sh(f"git clone -q {T}/srv/team/app.git {T}/m1; cd {T}/m1; git checkout -qb s4 origin/main; seq 9 > big.txt; echo d > dead.txt; git add .; git commit -qm s4; git push -q origin s4; git checkout -qb s5; echo ten >> big.txt; git rm -q dead.txt; git commit -qam 'SECURITY: remove dead'; git push -q origin s5")
+g.git_get("t1", "team/app")
+sh("git checkout -qb upd origin/s4; echo n > n; git add .; git commit -qm n; git merge -q --no-edit origin/s5", app); q = pushed("upd"); ok("an own commit, then a clean merge", "CONFLICT" not in q and "(no change of its own)" in q and "+n\n" in q, q)
+sh("git checkout -qb undo origin/s4; echo mine >> dead.txt; git commit -qam mine; git merge -q origin/s5 || true; git add dead.txt; git commit -qm 'merge s5'", app); q = pushed("undo"); ok("a merge that undoes a removal", "CONFLICT (modify/delete)" in q and "SECURITY" in q, q)
+tree("hollow", "040000 tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\tHIDDEN"); no("an empty folder", g.git_push, "t1", "team/app", "hollow", why="empty folder")
+with open(app + "/bytes.txt", "wb") as f:
+    f.write("שלום ".encode() + b"\xc1\xcb\n")
+sh("git checkout -qb bytes origin/main; git add bytes.txt; git commit -qm bytes", app); q = pushed("bytes"); ok("bytes that aren't UTF-8 are written out", "+שלום \\xc1\\xcb" in q, q)
 sh("git checkout -qb huge origin/main", app); open(app + "/v.txt", "w").write(("\x0b" * 99 + "\n") * 50000); sh("git add .; git commit -qm v; git checkout -q main", app)
 no("too much once written out: the keeper wouldn't show it", g.git_push, "t1", "team/app", "huge", why="Too much to show")
 g.approve = yes; sh("git checkout -qb big origin/main; echo 'a\u202eb\u200bc \u00e9' > hid; git add .; seq 100000 200000 > big.txt; git add .; git commit -qm big", app); r = g.git_push("t1", "team/app", "big"); ok("a big one: first its file, nothing asked", '"file": 41' in r and not asked, r)

@@ -426,7 +426,7 @@ def git(repo, *args, token=None, stdin=None, timeout=60, most=5_000_000, ok=Fals
         raise Theirs(f"Git: {why.strip()}{hint}")
     if len(said_) > most:
         raise Refused(TOO_MUCH)
-    return said_.decode(errors="replace")
+    return said_.decode(errors="backslashreplace")  # not �: the owner sees that there is something, and what
 
 
 def update(repo, pr=None):
@@ -507,7 +507,7 @@ def patch(repo, *args):
     return re.sub(r"^index \S+\.\.([0-9a-f]{7,40})\b.*\nBinary files .*differ$", binary, git(repo, *args, timeout=120, most=20_000_000), flags=re.M)
 
 
-# A commit whose headers say nothing git wouldn't show: two parents at most, no other encoding (it would change the words shown), nothing unknown
+# A commit whose headers say nothing git wouldn't show: two parents at most, no other encoding (it would change the words shown), nothing unknown. Not shown, and accepted: dates, and what a signature or mergetag holds
 PLAIN = re.compile(r"tree \w+\n(parent \w+\n){0,2}author [^\n]*\ncommitter [^\n]*\n(encoding (?i:utf-?8)\n|(gpgsig|gpgsig-sha256|mergetag) [^\n]*\n( [^\n]*\n)*)*\n[^\0]*")
 
 
@@ -525,7 +525,9 @@ def git_push(task, repo, branch, folder=None, file=None):
         pack.seek(0)
         if sha == old:
             return "Nothing to push: it is there already"
-        git(repo, "index-pack", "--stdin", "--fix-thin", "--strict", f"--max-input-size={BIG}", stdin=pack, timeout=200)
+        git(repo, "index-pack", "--stdin", "--fix-thin", "--strict=badFilemode=error", f"--max-input-size={BIG}", stdin=pack, timeout=200)
+    if git(repo, "cat-file", "-e", sha, ok=True) and git(repo, "cat-file", "-t", sha).strip() != "commit":
+        raise Refused("The machine gave no commit")
     if not git(repo, "rev-list", "--objects", "--quiet", sha, "--not", "--branches", ok=True, timeout=200):
         raise Refused("Commits are missing: fetch with git_get and try again")
     base = old or (git(repo, "merge-base", sha, f"refs/heads/{head}").strip() if git(repo, "merge-base", sha, f"refs/heads/{head}", ok=True) else EMPTY)
@@ -539,15 +541,18 @@ def git_push(task, repo, branch, folder=None, file=None):
     for x in ours:
         if not PLAIN.fullmatch(git(repo, "cat-file", "commit", x)):
             raise Refused(f"Commit {x[:10]} can't be shown as it is (a merge of more than two, another encoding than UTF-8, or unusual headers): make it anew")
+    if f" {EMPTY} " in git(repo, "log", "-m", "--raw", "-t", "--no-abbrev", "--no-renames", "--format=", *new, timeout=120, most=20_000_000):
+        raise Refused("A commit has an empty folder, which can't be shown: make it anew")
     log = re.sub(r"^(\w+ )([^\x01\n]*)\x01([^\x01\n]*)$", lambda m: m[1] + m[2] + (f", committed by {m[3]}" if m[2] != m[3] else ""),
                  git(repo, "log", "--reverse", "--no-color", "--no-mailmap", "--format=%h %an <%ae>%x01%cn <%ce>%n%w(0,4,4)%B%w(0,0,0)", *new), flags=re.M)
     merged = [x for x in git(repo, "log", "--reverse", "--no-color", "--no-mailmap", "--encoding=none", "--format=%H %an: %s", sha, "--not", base).splitlines() if x[:40] not in ours] if base != EMPTY else []
     diff = patch(repo, "diff", *plain, base, sha)
     top = [f"To {repo}, branch {branch} ({'it is there: these are added' if old else 'new'}), commit {sha}", "", "COMMITS", log.rstrip(), *(["", "MERGED IN, at the Git host already:", *(x[:7] + x[40:] for x in merged)] if merged else [])]
     # What one adds and a later one takes away is pushed too. A merge: how it differs from what git would make of its parents
-    each = patch(repo, "log", "--reverse", "-p", "--remerge-diff", "--format=%ncommit %h", *plain, *new)
+    # (newest first: with --reverse git redoes a merge wrongly once it has shown the merge's parents)
+    each = patch(repo, "log", "--topo-order", "-p", "--remerge-diff", "--format=%ncommit %h", *plain, *new)
     if ours and (not diff or each.split("\n", 3)[-1] != diff):  # not the same once more
-        diff += "\nEACH COMMIT BY ITSELF\n" + re.sub(r"^(commit \w+\n)(?=\ncommit |\Z)", r"\1(no change of its own)\n", each, flags=re.M)
+        diff += "\nEACH COMMIT BY ITSELF, THE NEWEST FIRST\n" + re.sub(r"^(commit \w+\n)(?=\ncommit |\Z)", r"\1(no change of its own)\n", each, flags=re.M)
     text = "\n".join([*top, "", "THE CHANGE", diff])
     if len(text) <= 45000:
         file = None
