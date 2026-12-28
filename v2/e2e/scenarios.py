@@ -113,10 +113,11 @@ def record():
     return json.loads(docker("exec", f"{P}-keeper-1", "cat", "/home/keeper/services.json") or "{}")
 
 
-def mcp_text(svc, tool, args, timeout=200):
-    """A tool call as the AI bot makes it, through the keeper -> the answer's text."""
+def mcp_text(svc, tool, args, timeout=200, session="main"):
+    """A tool call as the AI bot's session makes it, through the keeper -> the answer's text."""
+    key = docker("exec", f"{P}-keeper-1", "python", "-c", "import sqlite3, sys; print(*sqlite3.connect('/home/keeper/mailbox.db').execute('SELECT key FROM addresses WHERE address = ?', sys.argv[1:]).fetchone())", session).strip()
     r = urllib.request.Request(f"{AI}/mcp/{svc}", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}}).encode(),
-                               {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+                               {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "Authorization": f"Bearer {key}"})
     with urllib.request.urlopen(r, timeout=timeout) as x:
         out = json.loads(x.read())
     return "".join(c.get("text", "") for c in out.get("result", {}).get("content", [])) or json.dumps(out)

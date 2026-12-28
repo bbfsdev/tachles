@@ -1420,7 +1420,7 @@ class Api(Base):
                 calls[call] = name, me, files.numbers(json.loads(body))
             headers = {k: v for k in ("Content-Type", "Accept", "Mcp-Protocol-Version") if (v := self.headers.get(k))}
             req = urllib.request.Request(e["url"] + "/mcp", body, {
-                **headers, "X-Call": call, "Authorization": f"Bearer {services().get(name, {}).get('keys', {}).get('ASSISTANT', '')}"})  # no token yet: refused
+                **headers, "X-Call": call, **({"X-Session": me} if me else {}), "Authorization": f"Bearer {services().get(name, {}).get('keys', {}).get('ASSISTANT', '')}"})  # no token yet: refused
             def go():
                 with plain(req, timeout=300) as r:
                     return r.status, r.headers.get("Content-Type"), r.read()
