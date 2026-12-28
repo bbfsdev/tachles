@@ -1130,10 +1130,9 @@ def on_keeper(u, _=None):
                         bad = "An address looks like this: https://name.example.com" if isinstance(e, ValueError) else "That address isn't found on the internet."
                     if want.get("action") is not a or a["typed"] is not m:  # they went on to something else, or to another address
                         return
-                    want.pop("action")
                     if bad:
-                        say(bad)
-                        return run_action(a["name"], a["f"], a["args"], host=host)  # asked again
+                        return say(f"{bad} Type it again.")  # the question stays
+                    want.pop("action")
                 run_action(a["name"], a["f"], {**a["args"], a["key"]: v}, True, host)
             if a["hide"] == "file" and "document" not in m:  # a pasted file
                 pasted("action", a, m["text"], go)
