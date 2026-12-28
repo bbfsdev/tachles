@@ -380,6 +380,29 @@ def address(text):
     return f"https://{host}{u.path.rstrip('/')}", host
 
 
+def machine(to):
+    """The address of a computer the owner named (host:port), also one of their own network or this one; never a container next to the keeper."""
+    host, port = to.split(":")
+    ips = [i[4][0] for i in socket.getaddrinfo(host, int(port), socket.AF_INET, socket.SOCK_STREAM)]
+    with open("/proc/net/route") as f:
+        rows = [[ipaddress.ip_address(int(x, 16).to_bytes(4, "little")) for x in (r[1], r[7], r[2])] for r in map(str.split, list(f)[1:])]
+    gateways, nets = [g for net, _, g in rows if int(g)], [ipaddress.ip_network(f"{net}/{mask}") for net, mask, g in rows if not int(g)]
+    for ip in map(ipaddress.ip_address, ips):
+        if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified or ip not in gateways and any(ip in n for n in nets):
+            raise OSError("not a computer of the owner's")
+    return ips[0]
+
+
+def ssh_address(text):
+    """What the owner typed as a computer's address -> it as host:port, twice as address() does."""
+    m = re.fullmatch(r"([a-z0-9-]+(?:\.[a-z0-9-]+)*)(?::([0-9]{1,5}))?", text.lower())
+    if not m or not 0 < int(m[2] or 22) < 65536:
+        raise ValueError
+    to = f"{m[1]}:{int(m[2] or 22)}"
+    machine(to)
+    return to, to
+
+
 opening = []  # (service, host) the owner typed, while the action that got it runs
 
 
@@ -412,7 +435,11 @@ def run_action(name, f, args=None, asked=False, host=None):
                 return say(f"{title}: {why(err)}"[:4000])
             return locked(ticks, q, items, more)
         if p.get("x-host"):
-            q = f"{seen(q)}\nThe address you type is opened for {bot_catalog()[name]['title']}, and no other."
+            e = bot_catalog()[name]
+            if (ssh := p["x-host"] == "ssh") and not e.get("ssh"):
+                return say(f"{title}: its catalog entry doesn't say it uses SSH; not done.")
+            q = f"{seen(q)}\nThe address you type is opened for {e['title']}, and no other." + (
+                " A name or an IPv4 address, also in your own network; port 22, or add another as :2222." if ssh else "")
         for w in [w for w in want if w != "passphrase"]:  # a slow action may ask only now: what is typed is still the new passphrase
             want.pop(w, None)
         want["action"] = {"name": name, "f": f, "args": args, "key": k, "hide": hide, "host": host}
@@ -1186,9 +1213,10 @@ def on_keeper(u, _=None):
                 host, bad = a["host"], ""
                 if x_host:
                     try:
-                        v, host = address(v)  # can take a while
+                        v, host = (ssh_address if x_host == "ssh" else address)(v)  # can take a while
                     except (ValueError, OSError) as e:
-                        bad = "An address looks like this: https://name.example.com" if isinstance(e, ValueError) else "That address isn't found on the internet."
+                        bad = (("An address looks like this: name.example.com, or with a port name.example.com:2222", "That address isn't found, or a service may not reach it.") if x_host == "ssh"
+                               else ("An address looks like this: https://name.example.com", "That address isn't found on the internet."))[isinstance(e, OSError)]
                     if want.get("action") is not a or a["typed"] is not m:  # they went on to something else, or to another address
                         return
                     if bad:
@@ -1525,19 +1553,21 @@ class Svc(Base):
 
 class Proxy(Base):
     """HTTPS tunnel (CONNECT) to the allowed hosts only."""
+    typed = ()  # what the owner typed for this service: a host (https), or host:port (ssh)
     def hosts(self):
         return ALLOW
 
     def where(self, host):
-        return host
+        """Looked up again each time: a typed name may point elsewhere by now."""
+        return machine(self.path) if self.path in self.typed else public(host) if host in self.typed else host
 
     def do_CONNECT(self):
         host, _, port = self.path.rpartition(":")
-        if host not in self.hosts() or port != "443":
+        if (host not in self.hosts() or port != "443") and self.path not in self.typed:
             print(f"proxy: blocked {self.path}")
             return self.reply(403)
         try:
-            up = socket.create_connection((self.where(host), 443), timeout=10)
+            up = socket.create_connection((self.where(host), int(port)), timeout=10)
         except OSError:
             return self.reply(502)
         with up:
@@ -1564,10 +1594,8 @@ class SvcProxy(Proxy):
             self.typed = [*(h for n, h in list(opening) if n == name), services()[name].get("host")]  # in this order: one that is written down meanwhile is in one of them
             return [*bot_catalog()[name].get("hosts", []), *self.typed]
         except (KeyError, ValueError, OSError):  # no key or a wrong one; the installer is down
+            self.typed = ()
             return []
-
-    def where(self, host):
-        return public(host) if host in self.typed else host  # looked up again: its name may point elsewhere by now
 
 
 drop_web_data()

@@ -1,7 +1,7 @@
 """Offline test of keeper.py's owner actions and the services' /ask: the real keeper code, a fake Telegram and a fake
 service, with the owner's taps and messages simulated. Run: python3 keeper/test_keeper.py (no Docker, no network)."""
 import io
-import json, os, socket, sys, tempfile, threading, time, urllib.parse
+import json, os, re, socket, sys, tempfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keeper.py")
@@ -510,6 +510,25 @@ FEATURES[:] = [con, other]; K["actions"]("fake", "/features"); ask_for("nowhere.
 one.clear(); K["bg"], bg_ = (lambda f, *a, **k: bg_(lambda: (time.sleep(0.3), f(*a, **k)))), K["bg"]; one.set(); ask_for("two.example.com"); tap("x:menu:nothing", 777); K["bg"] = bg_; time.sleep(0.8); check("another tap ends the lookup, however late it starts", not says("The key?", 0.2) and "action" not in K["want"])
 Net.getaddrinfo = look; kept["fake"]["host"] = "graf.example.com"
 FEATURES[:] = [con]; K["actions"]("fake", "/features"); sent.clear(); K["run_action"]("fake", con, {"url": "https://two.example.com"}); msg("k"); check("one the service filled in itself opens nothing", wait(lambda: "two.example.com" in str(calls[-1][2])) and host() == "graf.example.com")
+# ... and one computer over SSH: exactly the address and port typed, also at home; not the keeper's own neighbours
+ROUTES = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\neth2 00000000 016433C6 0003 0 0 0 00000000 0 0 0\neth2 006433C6 00000000 0001 0 0 0 00FFFFFF 0 0 0\neth0 000200C0 00000000 0001 0 0 0 00FFFFFF 0 0 0\n"
+K["open"] = lambda p, *a, **k: io.StringIO(ROUTES) if p == "/proc/net/route" else open(p, *a, **k)
+Net.getaddrinfo = lambda self, h, *a: [(2, 1, 6, "", (h, 22))] if re.fullmatch(r"[0-9.]+", h) else lookup(h)
+ips.update({"devbox": "203.0.113.5", "installer": "192.0.2.2", "me": "127.0.0.1"})
+box = {"name": "box", "title": "Box", "method": "POST", "path": "/connect", "input": {"required": ["address"], "properties": {"address": {"description": "Its address", "x-host": "ssh"}}}}
+FEATURES[:] = [box]; K["actions"]("fake", "/features"); sent.clear(); tap("h:fake:box"); check("SSH: not for a service whose entry doesn't say so", says("doesn't say it uses SSH") and "action" not in K["want"])
+cat_ = K["bot_catalog"](); cat_["fake"]["ssh"] = True; K["bot_catalog"] = K["catalog"] = lambda *a: cat_
+sent.clear(); tap("h:fake:box"); check("... else asked", says("no other. A name or an IPv4 address"))
+for bad in ("https://203.0.113.5", "a@devbox", "devbox:0", "devbox:65536", "devbox:x", "devbox:22:22", "dev box", "::1", "nowhere", "me", "127.0.0.1", "0.0.0.0", "169.254.169.254", "224.0.0.1", "installer", "192.0.2.2:8000", "198.51.100.2", "192.0.2.1"):
+    n0 = len(sent); msg(bad); check(f"not a computer's address: {bad}", wait(lambda: any("Type it again." in str(e[1]) for e in sent[n0:])) and host() == "graf.example.com")
+n0 = len(calls); msg("DevBox:2222"); check("a good one: the service gets host:port", wait(lambda: host() == "devbox:2222") and json.loads(calls[-1][2]) == {"address": "devbox:2222"})
+went.clear(); check("only that service, only that port", [connect(*a) for a in (("devbox:2222", "FA"), ("devbox:2222", "WA"), ("devbox:2222", "no"), ("devbox:22", "FA"), ("devbox:443", "FA"), ("203.0.113.5:2222", "FA"), ("graf.example.com:443", "FA"))] == [200] + [403] * 6 and went == [("203.0.113.5", 2222)])
+ips["devbox"] = "192.0.2.2"; check("its name points at a container by now: closed", connect("devbox:2222", "FA") == 502)
+def box_at(a): sent.clear(); tap("h:fake:box"); says("Its address?"); msg(a)
+box_at("198.51.100.1"); check("the bot's own machine, port 22 unless typed", wait(lambda: host() == "198.51.100.1:22") and connect("198.51.100.1:22", "FA") == 200)
+FEATURES[:] = [{**box, "path": "/boom"}]; K["actions"]("fake", "/features"); box_at("203.0.113.9"); check("a failed one leaves the old open", says("HTTP 500") and host() == "198.51.100.1:22" and connect("203.0.113.9:22", "FA") == 403)
+box_at("203.0.113.9:443"); says("HTTP 500"); kept["fake"]["host"] = "203.0.113.9:443"; check("SSH on port 443 is still SSH, at home too", connect("203.0.113.9:443", "FA") == 200)
+del K["open"]; Net.getaddrinfo = look; kept["fake"]["host"] = "graf.example.com"
 # the passphrase that locks what the services keep (lock.py)
 L, d = K["lock"], tempfile.mkdtemp(); L.FILE, L.RAM = d + "/lock.json", d + "/ram"; K["want"].clear()
 json.dump({"fake": {"keys": {"ADMIN_TOKEN": "FA"}}, "wa": {"keys": {"ADMIN_TOKEN": "WA"}}}, open(d + "/s", "w")); K["SERVICES"] = d + "/s"
