@@ -58,8 +58,8 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   - `"x-file": true`: the owner sends a file (or pastes it); its text is the value (e.g. a cookies.txt). Deleted from the chat too.
   - `"x-host": true`: the service's own address, when each owner has another (a Grafana, a Jira of their own). What the owner types comes as
     `https://name.example.com/path`, and the keeper opens that host for this service (each copy its own), while the action runs and, once it
-    answers 200, in place of the one before; one that fails or doesn't answer leaves it as it was. Only what they type opens one, never an `args`, a button or
-    an `enum`. Https on port 443 and public names only (IPv4); a redirect to another host stays closed.
+    answers 2xx with JSON (so refuse a wrong one with a 4xx), in place of the one before; one that fails or doesn't answer leaves it as it was. Only what they type opens one, never an `args`, a button or
+    an `enum`. Https on port 443 and public names only (IPv4); a redirect to another host stays closed. One per action. A change counts for new connections.
   - `"enum": [...]`: buttons, one per choice.
   - `"type": "array"` with `"x-options": "<GET path>"`: a tick list. The path answers `[{"id", "name", "on"}]` (ids are strings); the value
     is the ticked ids, or `"*"` for "all, new ones too".

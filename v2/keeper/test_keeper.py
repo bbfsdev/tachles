@@ -500,6 +500,10 @@ K["gw"] = real_gw; service_ = kept["fake"]; service_["host"] = "graf.example.com
 look, looked = Net.getaddrinfo, threading.Event(); Net.getaddrinfo = lambda self, h, *a: looked.wait(5) and lookup(h)
 other = {"name": "other", "title": "Other", "method": "POST", "path": "/other", "input": {"required": ["pw"], "properties": {"pw": {"description": "Password", "x-secret": True}}}}; FEATURES[:] = [con, other]; K["actions"]("fake", "/features")
 sent.clear(); tap("h:fake:connect"); says("Its address?"); msg("two.example.com"); tap("h:fake:other"); says("Password?"); looked.set(); time.sleep(0.3); n0 = len(calls); msg("pw"); check("another question asked while an address is looked up keeps its answer", wait(lambda: any(c[1] == "/other" and "pw" in c[2] for c in calls[n0:])) and not says("The key?", 0.2)); Net.getaddrinfo = look
+one, two = threading.Event(), threading.Event(); FEATURES[:] = [con]; K["actions"]("fake", "/features"); Net.getaddrinfo = lambda self, h, *a: {"two.example.com": one, "three.example.com": two}.get(h, two).wait(5) and lookup(h)
+def ask_for(h): sent.clear(); tap("h:fake:connect"); says("Its address?"); msg(h); time.sleep(0.1)
+ask_for("two.example.com"); ask_for("three.example.com"); one.set(); time.sleep(0.3); quiet = not says("The key?", 0.1); two.set(); says("The key?"); n0 = len(calls); msg("k"); check("an address typed in place of one still looked up: the key goes to the last", quiet and wait(lambda: any("three.example.com" in str(c[2]) for c in calls[n0:])) and not any("two.example.com" in str(c[2]) for c in calls[n0:]))
+Net.getaddrinfo = look; kept["fake"]["host"] = "graf.example.com"
 FEATURES[:] = [con]; K["actions"]("fake", "/features"); sent.clear(); K["run_action"]("fake", con, {"url": "https://two.example.com"}); msg("k"); check("one the service filled in itself opens nothing", wait(lambda: "two.example.com" in str(calls[-1][2])) and host() == "graf.example.com")
 print(f"\n{sum(ok for _, ok in results)}/{len(results)} passed")
 sys.exit(not all(ok for _, ok in results))

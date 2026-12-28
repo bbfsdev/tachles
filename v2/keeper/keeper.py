@@ -397,10 +397,10 @@ def run_action(name, f, args=None, asked=False, host=None):
         hide = "file" if p.get("x-file") else "secret" if p.get("x-secret") else ""
         if "x-options" in p:
             return locked(ticks, q, gw(name, p["x-options"]), more)
-        want.clear()
-        want["action"] = {"name": name, "f": f, "args": args, "key": k, "hide": hide, "host": host}
         if p.get("x-host"):
             q = f"{seen(q)}\nThe address you type is opened for {bot_catalog()[name]['title']}, and no other."
+        want.clear()
+        want["action"] = {"name": name, "f": f, "args": args, "key": k, "hide": hide, "host": host}
         return say(q + {"file": " Send the file; it is deleted from this chat right away.", "secret": " It is deleted from this chat right away."}.get(hide, ""))
     which = f" ({', '.join(map(str, args.values()))[:200]})" if args else ""  # a menu button's preset inputs, e.g. the website
     if f["method"] != "GET" and not asked and not f.get("x-asked") and choose(f"{title}{which}: {f.get('summary', '')}. Sure?", ["Yes", "No"]) != 0:
@@ -1122,15 +1122,17 @@ def on_keeper(u, _=None):
             def go(v):
                 host = a["host"]
                 if a["f"]["input"]["properties"].get(a["key"], {}).get("x-host"):
+                    want["looking"], bad = a, ""  # it can take a while
                     try:
                         v, host = address(v)
                     except (ValueError, OSError) as e:
-                        say("An address looks like this: https://name.example.com" if isinstance(e, ValueError) else "That address isn't found on the internet.")
-                        v = None
-                    if want:  # looking it up took a while: they went on to something else
+                        bad = "An address looks like this: https://name.example.com" if isinstance(e, ValueError) else "That address isn't found on the internet."
+                    if want.get("looking") is not a:  # they went on to something else, or to another address
                         return
-                    if not v:
-                        return run_action(a["name"], a["f"], a["args"])  # asked again
+                    del want["looking"]
+                    if bad:
+                        say(bad)
+                        return run_action(a["name"], a["f"], a["args"], host=a["host"])  # asked again
                 run_action(a["name"], a["f"], {**a["args"], a["key"]: v}, True, host)
             if a["hide"] == "file" and "document" not in m:  # a pasted file
                 pasted("action", a, m["text"], go)
@@ -1494,7 +1496,7 @@ class SvcProxy(Proxy):
         try:
             key = base64.b64decode(self.headers.get("Proxy-Authorization", "").removeprefix("Basic ")).partition(b":")[2]
             name = service_of(key)
-            self.typed = [services()[name].get("host"), *(h for n, h in opening if n == name)]
+            self.typed = [*(h for n, h in list(opening) if n == name), services()[name].get("host")]  # in this order: one that is written down meanwhile is in one of them
             return [*bot_catalog()[name].get("hosts", []), *self.typed]
         except (KeyError, ValueError, OSError):  # no key or a wrong one; the installer is down
             return []

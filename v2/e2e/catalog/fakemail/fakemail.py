@@ -24,7 +24,8 @@ def reach(host):
     c.set_tunnel(host, 443, {"Proxy-Authorization": "Basic " + base64.b64encode(f"{os.environ['NAME']}:{os.environ['ADMIN_TOKEN']}".encode()).decode()})
     try:
         c.request("HEAD", "/")
-        return "open" if c.getresponse().status else ""
+        c.getresponse()
+        return "open"
     except OSError as e:
         return "closed" if "403" in str(e) else str(e)
 
