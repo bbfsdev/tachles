@@ -873,7 +873,7 @@ def files_in_the_chat():
     send(f"e2e: run mailfile get {b}", token=AT)
     ai_result("too big")
     tap(menu("Fake mail"), "^Connect$")
-    said("Its address\\? It is opened for this service")
+    said("Its address\\?\nThe address you type is opened for Fake mail, and no other")
     send("example.com/mail/")
     said("The key\\? It is deleted")
     send("k3y")

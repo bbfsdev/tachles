@@ -361,7 +361,7 @@ def shown(x):
 
 
 def public(host):
-    """Its address on the internet; never one of a network around here, whatever its name says."""
+    """Its address on the internet (the first, IPv4); never one of a network around here, whatever its name says."""
     ips = [i[4][0] for i in socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)]
     if not all(ipaddress.ip_address(i).is_global for i in ips):
         raise OSError("not public")
@@ -371,20 +371,21 @@ def public(host):
 def address(text):
     """What the owner typed as a service's address -> it, tidy, and its host."""
     u = urllib.parse.urlsplit(text if "://" in text else f"https://{text}")
-    host = (u.hostname or "").encode("idna").decode()
-    if u.scheme != "https" or u.port not in (None, 443) or "@" in u.netloc or u.query or u.fragment or not re.fullmatch(r"([a-z0-9-]+\.)+[a-z][a-z0-9-]*", host):
-        raise ValueError("An address looks like this: https://name.example.com")
-    try:
-        public(host)
-    except OSError:
-        raise ValueError(f"{host} isn't found on the internet.")
+    host = u.hostname or ""
+    if (not re.fullmatch(r"[!-~]+", text) or u.scheme != "https" or u.port not in (None, 443) or "@" in u.netloc or u.query or u.fragment
+            or not re.fullmatch(r"([a-z0-9-]+\.)+[a-z][a-z0-9-]*", host)):
+        raise ValueError
+    public(host)
     return f"https://{host}{u.path.rstrip('/')}", host
+
+
+opening = []  # (service, host) the owner typed, while the action that got it runs
 
 
 def run_action(name, f, args=None, asked=False, host=None):
     """A tap on one: ask each input it needs in the chat (text, a secret, a file, buttons or a tick list), "Sure?" if it
     changes something without asking anything, then show its answer; an answer's "next" says what to do then. host: the owner typed it
-    for an "x-host" input; it is opened for this service, in place of the one before, unless the action fails."""
+    for an "x-host" input; it is opened for this service while the action runs, and then, unless that fails, in place of the one before."""
     args, title = args or {}, f.get("title") or f["name"]
     if f["method"] == "GET" and any(p.get("x-secret") or p.get("x-file") for p in f.get("input", {}).get("properties", {}).values()):
         return say(f"{title}: the service asks for a secret in a GET; not done.")  # it would go in the address, and so in logs
@@ -396,27 +397,27 @@ def run_action(name, f, args=None, asked=False, host=None):
         hide = "file" if p.get("x-file") else "secret" if p.get("x-secret") else ""
         if "x-options" in p:
             return locked(ticks, q, gw(name, p["x-options"]), more)
+        if p.get("x-host"):
+            q = f"{seen(q)}\nThe address you type is opened for {bot_catalog()[name]['title']}, and no other."
         want.clear()
         want["action"] = {"name": name, "f": f, "args": args, "key": k, "hide": hide, "host": host}
-        return say(q + " It is opened for this service, and no other." * bool(p.get("x-host")) + {"file": " Send the file; it is deleted from this chat right away.", "secret": " It is deleted from this chat right away."}.get(hide, ""))
+        return say(q + {"file": " Send the file; it is deleted from this chat right away.", "secret": " It is deleted from this chat right away."}.get(hide, ""))
     which = f" ({', '.join(map(str, args.values()))[:200]})" if args else ""  # a menu button's preset inputs, e.g. the website
     if f["method"] != "GET" and not asked and not f.get("x-asked") and choose(f"{title}{which}: {f.get('summary', '')}. Sure?", ["Yes", "No"]) != 0:
         return say(f"{title}: not done.")
-    before = services().get(name, {}).get("host")
-    if host:
-        service(name, host=host)
+    opening.append((name, host))
     try:
         get = f["method"] == "GET"  # a GET's inputs go in the address
         out = gw(name, f["path"] + (f"?{urllib.parse.urlencode(args, doseq=True)}" if get and args else ""), None if get else args, method=f["method"], timeout=300)  # a first link can take minutes
-    except Exception as err:
         if host:
-            service(name, host=before)
-        if not isinstance(err, urllib.error.HTTPError):
-            raise
+            service(name, host=host)
+    except urllib.error.HTTPError as err:
         try:
             out = json.loads(err.read() or b"{}").get("error") or f"HTTP {err.code}"
         except (ValueError, AttributeError):  # not a JSON object: an HTML error page
             out = f"HTTP {err.code}"
+    finally:
+        opening.remove((name, host))
     nxt = out.pop("next", None) if isinstance(out, dict) else None
     nxt = nxt if isinstance(nxt, dict) else {}
     a = nxt.get("action") or {}
@@ -1083,6 +1084,7 @@ def on_keeper(u, _=None):
             _, act, name = q["data"].split(":")
             if ok := q["message"]["message_id"] not in tapped:
                 tapped.add(q["message"]["message_id"])
+                want.pop("action", None)  # another tap ends a wait for an answer
                 if f := {"on": turn_on, "off": turn_off, "menu": menu, "add": add}.get(act):
                     bg(f, name)  # an old button of a removed act does nothing
             show_choice(q, ok, KEEPER)
@@ -1118,19 +1120,25 @@ def on_keeper(u, _=None):
             if m.get("document", {}).get("file_size", 0) > 200000:
                 bg(say, "That file is too big. Send a smaller one.")
                 return
+            x_host = not a["hide"] and a["f"]["input"]["properties"].get(a["key"], {}).get("x-host")
             def go(v):
-                host = a["host"]
-                if a["f"]["input"]["properties"].get(a["key"], {}).get("x-host"):
+                host, bad = a["host"], ""
+                if x_host:
                     try:
-                        v, host = address(v)
-                    except ValueError as e:
-                        say(str(e) if type(e) is ValueError else "That isn't an address.")
-                        return run_action(a["name"], a["f"], a["args"])  # asked again
+                        v, host = address(v)  # can take a while
+                    except (ValueError, OSError) as e:
+                        bad = "An address looks like this: https://name.example.com" if isinstance(e, ValueError) else "That address isn't found on the internet."
+                    if want.get("action") is not a or a["typed"] is not m:  # they went on to something else, or to another address
+                        return
+                    if bad:
+                        return say(f"{bad} Type it again.")  # the question stays
+                    want.pop("action")
                 run_action(a["name"], a["f"], {**a["args"], a["key"]: v}, True, host)
             if a["hide"] == "file" and "document" not in m:  # a pasted file
                 pasted("action", a, m["text"], go)
             else:
-                want.pop("action")  # here, not in the thread: the next message must not see it
+                a["typed"] = m
+                x_host or want.pop("action")  # here, not in the thread: the next message must not see it; an address may still be typed again
                 bg(lambda: go(file_text(m["document"]) if "document" in m else m["text"] if a["hide"] else m["text"].strip()))
         elif name := want.pop("copy", None):
             bg(add, name, m["text"])
@@ -1489,13 +1497,13 @@ class SvcProxy(Proxy):
         try:
             key = base64.b64decode(self.headers.get("Proxy-Authorization", "").removeprefix("Basic ")).partition(b":")[2]
             name = service_of(key)
-            self.typed = services()[name].get("host")
-            return [*bot_catalog()[name].get("hosts", []), self.typed]
+            self.typed = [*(h for n, h in list(opening) if n == name), services()[name].get("host")]  # in this order: one that is written down meanwhile is in one of them
+            return [*bot_catalog()[name].get("hosts", []), *self.typed]
         except (KeyError, ValueError, OSError):  # no key or a wrong one; the installer is down
             return []
 
     def where(self, host):
-        return public(host) if host == self.typed else host  # looked up again: its name may point elsewhere by now
+        return public(host) if host in self.typed else host  # looked up again: its name may point elsewhere by now
 
 
 drop_web_data()
