@@ -544,9 +544,9 @@ def connect(token):
     token = str(token).strip()
     if not re.fullmatch(r"xoxp-[\w-]+", token, re.A):
         raise Refused("That isn't a user token: it starts with xoxp-, all on one line")
-    r, missing = check(token)
     global people_next
-    with lock:
+    with lock:  # a Disconnect meanwhile waits, and then deletes this one too
+        r, missing = check(token)
         same = (cfg.get("me"), cfg.get("team_id")) == (r["user_id"], r["team_id"])
         people_next = 0
         names.clear(), busy.clear()

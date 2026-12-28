@@ -1324,26 +1324,24 @@ def link(client=None, secret=None):
 
 
 def finish(address):
-    q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(str(address).strip()).query))
-    if not signing or not hmac.compare_digest(q.get("state", "").encode(), signing["state"].encode()) or not q.get("code"):
-        raise Refused(f"Google said: {q['error']}. Tap Connect again" if q.get("error") else "That isn't the address of this sign-in: tap Connect again")
-    r = sign(grant_type="authorization_code", code=q["code"], redirect_uri=BACK, code_verifier=signing["verifier"])
-    signing.clear()
-    if not r.get("refresh_token"):
-        raise Refused("Google gave no lasting sign-in: tap Connect again")
-    with lock:
+    with lock:  # a Disconnect meanwhile waits, and then deletes this one too
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(str(address).strip()).query))
+        if not signing or not hmac.compare_digest(q.get("state", "").encode(), signing["state"].encode()) or not q.get("code"):
+            raise Refused(f"Google said: {q['error']}. Tap Connect again" if q.get("error") else "That isn't the address of this sign-in: tap Connect again")
+        r = sign(grant_type="authorization_code", code=q["code"], redirect_uri=BACK, code_verifier=signing["verifier"])
+        signing.clear()
+        if not r.get("refresh_token"):
+            raise Refused("Google gave no lasting sign-in: tap Connect again")
         access.update(token=r["access_token"], until=time.time() + r.get("expires_in", 3000))
         before = {k: cfg.get(k) for k in ("refresh", "scopes")}
         cfg.update(refresh=r["refresh_token"], scopes=r.get("scope", "").split())
-    try:
-        me, sub = (get(ME)[k] for k in ("email", "sub"))
-    except Refused as e:
-        with lock:
-            if cfg.get("refresh") == r["refresh_token"]:  # not disconnected meanwhile
-                cfg.update(before)
+        try:
+            me, sub = (get(ME)[k] for k in ("email", "sub"))
+        except Refused as e:
+            cfg.update(before)
             access["until"] = 0
-        raise Refused(f"Signed in, but Google didn't say who you are: {e}. Tap Connect again and allow everything") from None
-    save(me=me, sub=sub, off=None, **({} if me == cfg.get("me") else {"places": {}, "meetings": {}}))
+            raise Refused(f"Signed in, but Google didn't say who you are: {e}. Tap Connect again and allow everything") from None
+        save(me=me, sub=sub, off=None, **({} if me == cfg.get("me") else {"places": {}, "meetings": {}}))
     return {"next": {"text": f"Google is connected as {me}.{lacks()}{off()} Next: Events from, to pick what comes by itself."}}
 
 
@@ -1363,7 +1361,9 @@ def off():
             except Refused as e:
                 out += [name] * bool(re.search("has not been used in project|is disabled", str(e))) + ["Chat (its app has no name yet: Google Chat API, Configuration)"] * ("Chat app not found" in str(e))
                 sure = sure and "Google answered 4" in str(e)
-        save(off=out if out or sure else None)
+        with lock:
+            if cfg.get("refresh"):  # not disconnected meanwhile
+                save(off=out if out or sure else None)
     return f" Not switched on in your Google project, so not working yet: {', '.join(cfg['off'])}. Enable each at console.cloud.google.com/apis/library, then tap Status." if cfg.get("off") else ""
 
 
@@ -1425,12 +1425,13 @@ def pick(places):
 
 def disconnect():
     with lock:
-        without = cfg.get("without", [])
+        known, without = cfg.loaded, cfg.get("without", [])
         cfg.forget()
+        signing.clear()
         access.update(token="", until=0)
         if without:
             save(without=without)
-    return {"next": {"text": "Google is disconnected; the sign-in is deleted here. To end it at Google too: myaccount.google.com/connections."}}
+    return {"next": {"text": "Google is disconnected; the sign-in is deleted here. To end it at Google too: myaccount.google.com/connections." + " It was locked, so all its parts are on again: see Parts." * (not known)}}
 
 
 class H(BaseHTTPRequestHandler):

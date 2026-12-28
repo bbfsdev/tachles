@@ -415,8 +415,9 @@ def connect(url, token):
         raise Refused("That isn't an address like https://grafana.example.com")
     global busy
     busy = 0  # the one before asked to wait, maybe
-    org, may = check((url, token))
-    save(token=token, api=url, **({} if url == cfg.get("api") else {"places": {}, "began": time.time()}))
+    with lock:  # a Disconnect meanwhile waits, and then deletes this one too
+        org, may = check((url, token))
+        save(token=token, api=url, **({} if url == cfg.get("api") else {"places": {}, "began": time.time()}))
     return {"next": {"text": f"Grafana is connected: {org} at {url}.{may} Next: Events from, to pick which alerts come by themselves."}}
 
 

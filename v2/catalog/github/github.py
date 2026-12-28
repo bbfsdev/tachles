@@ -513,8 +513,9 @@ def connect(token):
         raise Refused("That is a fine-grained token: GitHub gives notifications to classic ones only (ghp_...)")
     if not re.fullmatch(r"[\w-]+", token, re.A):
         raise Refused("That isn't a token: only its letters and digits, on one line")
-    me, lacks = check(token)
-    save(token=token, me=me, **({} if me == cfg.get("me") else {"places": {}}))
+    with lock:  # a Disconnect meanwhile waits, and then deletes this one too
+        me, lacks = check(token)
+        save(token=token, me=me, **({} if me == cfg.get("me") else {"places": {}}))
     return {"next": {"text": f"GitHub is connected as {me}.{lacks} Next: Events from, to pick what comes by itself."}}
 
 
