@@ -105,8 +105,12 @@ session. The keeper never stores them and never forwards them.
 - **The owner manages them** through owner actions: add (with secret, file or link inputs), sign in again, rename,
   remove.
 - **Storage.** On the service's own volume, never in a repo or a log; Turn off keeps the volume, so removing an account
-  (an owner action) is what deletes its secret. Leave room for encrypting it with a key the keeper
-  passes at start, so a copied volume alone reveals nothing.
+  (an owner action) is what deletes its secret. **Encrypt it: `GET http://tachles_keeper:8082/key`** with the
+  `ADMIN_TOKEN` → `{"key": "..."}`, this service's own, always the same, ready for Fernet (Python's `cryptography`); keep it in memory only.
+  404: the owner has set no passphrase: store as is, and ask again before each save and at least every hour; once there is a key, encrypt what is there.
+  423: locked since the machine restarted: what is encrypted can't be read, so say "Locked: type your passphrase in the keeper chat", save nothing over it, and ask again at the next call.
+  Encrypted, and the key doesn't open it or it is 404 (the passphrase was forgotten, or a wrong restore): not connected; set the old file aside once (`.locked`), never write over it; only the owner's
+  Disconnect or Forget deletes it. The keeper doesn't answer: as 423.
 
 ## Rules
 

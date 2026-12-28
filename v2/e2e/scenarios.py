@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -880,6 +881,44 @@ def files_in_the_chat():
     said("https://example.com/mail: open, example.org: closed")
 
 
+def passphrase_locks():
+    """The services' keys: in memory only, there after the keeper alone restarts, not after everything does, nor in a backup."""
+    port = docker("port", f"{P}-fakemail-fakemail-1", "8000").split()[-1]
+    key = lambda: json.load(urllib.request.urlopen(f"http://{port}/ctl/key", timeout=30))["key"]
+    assert key() == 404
+    send("/passphrase")
+    said("Choose a passphrase")
+    send("e2e long passphrase")
+    said("once more")
+    send("e2e long passphrase")
+    said("^Set\\.")
+    k = key()
+    assert len(k) == 44, k
+    with tempfile.TemporaryDirectory() as d:
+        subprocess.run([os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/backup.sh"], env={**os.environ, "BACKUPS": d}, check=True, capture_output=True)
+        names = [n for _, _, f in os.walk(d) for n in f]
+        assert f"{P}_keeper-data.tgz" in names and f"{P}_ram.tgz" not in names, names
+    docker("restart", f"{P}-keeper-1")
+    wait_for_key = lambda want: next((True for _ in range(60) if time.sleep(1) or answers(key) == want), False)
+    assert wait_for_key(k), "locked after the keeper alone restarted"
+    docker("stop", f"{P}-keeper-1", f"{P}-installer-1")
+    docker("start", f"{P}-installer-1", f"{P}-keeper-1")
+    said("Locked since the restart")
+    assert wait_for_key(423), "open after everything restarted"
+    send("not the passphrase")
+    said("isn't the passphrase")
+    send("e2e long passphrase")
+    said("^Unlocked\\.")
+    assert key() == k, "another key than before"
+
+
+def answers(f):
+    try:
+        return f()
+    except (OSError, KeyError, ValueError):
+        return None
+
+
 def recipes_and_reminders():
     """A recipe: saved by the owner's tap only, then every session has it as a skill it can't change; its timer runs it. A
     reminder comes from the keeper, and the assistant knows of it. All of it outlives a restart."""
@@ -1039,6 +1078,7 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("Claude turned on: the real bot built and started", claude_on),
         ("files: the owner's in the chat, one back, one to a service after a tap and its own back; a voice note", files_in_the_chat),
         ("events from two sources: sorted by an AI without tools into a task, an update and news; only from ticked chats", events_from_two_sources),
+        ("the passphrase: the services' keys in memory only, there after the keeper restarts, not after everything does", passphrase_locks),
     ],
     "slow": [
         ("Claude turned on: the real bot built and started", claude_on),

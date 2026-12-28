@@ -508,5 +508,27 @@ FEATURES[:] = [con, other]; K["actions"]("fake", "/features"); ask_for("nowhere.
 one.clear(); K["bg"], bg_ = (lambda f, *a, **k: bg_(lambda: (time.sleep(0.3), f(*a, **k)))), K["bg"]; one.set(); ask_for("two.example.com"); tap("x:menu:nothing", 777); K["bg"] = bg_; time.sleep(0.8); check("another tap ends the lookup, however late it starts", not says("The key?", 0.2) and "action" not in K["want"])
 Net.getaddrinfo = look; kept["fake"]["host"] = "graf.example.com"
 FEATURES[:] = [con]; K["actions"]("fake", "/features"); sent.clear(); K["run_action"]("fake", con, {"url": "https://two.example.com"}); msg("k"); check("one the service filled in itself opens nothing", wait(lambda: "two.example.com" in str(calls[-1][2])) and host() == "graf.example.com")
+# the passphrase that locks what the services keep (lock.py)
+L, d = K["lock"], tempfile.mkdtemp(); L.FILE, L.RAM = d + "/lock.json", d + "/ram"; K["want"].clear()
+json.dump({"fake": {"keys": {"ADMIN_TOKEN": "FA"}}, "wa": {"keys": {"ADMIN_TOKEN": "WA"}}}, open(d + "/s", "w")); K["SERVICES"] = d + "/s"
+K["services"] = lambda: json.load(open(d + "/s")); LS = ThreadingHTTPServer(("127.0.0.1", 0), K["Svc"]); threading.Thread(target=LS.serve_forever, daemon=True).start()
+def getkey(tok):
+    import http.client
+    c = http.client.HTTPConnection("127.0.0.1", LS.server_port, timeout=5); c.request("GET", "/key", headers={"Authorization": "Bearer " + tok}); r = c.getresponse(); b = r.read(); return json.loads(b)["key"] if r.status == 200 else r.status
+def deleted(): return any(e[0] == "deleteMessage" for e in sent)
+def typed(t, answer): sent.clear(); msg(t); return says(answer)
+check("no passphrase yet: services store as is", getkey("FA") == 404)
+check("a new one: too short, typed differently, then twice the same", typed("/passphrase", "Choose a passphrase") and typed("short", "Too short") and typed("correct horse battery", "once more") and wait(deleted) and typed("correct horse batterz", "differ")
+      and not os.path.exists(L.FILE) and typed("correct horse battery", "once more") and typed("correct horse battery", "Set.") and wait(deleted))
+k1 = getkey("FA"); import base64; check("each service gets its own key, for Fernet; nobody else any", len(base64.urlsafe_b64decode(k1)) == 32 and getkey("WA") != k1 and getkey("FA") == k1 and getkey("no") == 404)
+check("on disk no key and no passphrase", set(json.load(open(L.FILE))) == {"salt", "check"} and "horse" not in open(L.FILE).read() and L.main.hex() not in open(L.FILE).read())
+L.main = None; L.load(); check("the keeper alone restarts: still open", getkey("FA") == k1)
+L.main = None; os.remove(L.RAM); L.load(); check("the machine restarts: locked", getkey("FA") == 423 and L.state() == "locked")
+sent.clear(); K["passphrase"](""); check("... and the owner is asked", says("Type your passphrase here"))
+check("a wrong one opens nothing, and is deleted", typed("correct horse batterz", "isn't the passphrase") and wait(deleted) and getkey("FA") == 423)
+FEATURES[:] = [other]; K["gw"] = real_gw; check("/extensions in between: a passphrase typed later still counts", typed("/extensions", "") and typed("correct horse battery", "Unlocked.") and wait(deleted) and getkey("FA") == k1)
+check("open: it can't be forgotten by mistake; other words are no passphrase", typed("/passphrase forget", "Unlocked. Your services") and getkey("FA") == k1 and typed("hello", "Use /extensions") and not deleted())
+L.main = None; check("lost: forgotten on the owner's word, then a new one gives other keys", typed("/passphrase forget", "Forgotten") and getkey("FA") == 404 and typed("/passphrase", "Choose") and typed("another long one", "once more") and typed("another long one", "Set.") and getkey("FA") not in (k1, 404, 423))
+open(L.RAM, "wb").write(b"x" * 32); L.main = None; L.load(); check("a key in memory that isn't this passphrase's is not used", L.state() == "locked")
 print(f"\n{sum(ok for _, ok in results)}/{len(results)} passed")
 sys.exit(not all(ok for _, ok in results))

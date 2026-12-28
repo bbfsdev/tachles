@@ -21,6 +21,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import files
+import lock
 import mail
 from mail import Refused
 from events import Events
@@ -66,7 +67,7 @@ asks = {}  # open Allow/Deny questions: id -> Queue(1); a tap or the timeout pop
 svc_slots, svc_quiet = {}, {}  # open questions: one per service, three per session of the assistant; (path, service) -> until when it is refused: no answer 10 minutes, an offer 1
 INSTALLER = "http://installer:8081"
 TG = os.environ.get("TG_API", "https://api.telegram.org")  # a stand-in in end-to-end runs (e2e/)
-want = {}  # what the keeper waits for from the owner: token, signin, copy, or an action's input
+want = {}  # what the keeper waits for from the owner: token, passphrase, signin, copy, or an action's input
 offered = {}  # catalog name -> when the bot last offered it
 handlers = {}  # service -> {button name: action}, as its last menu showed them (its features path, with the admin key)
 menus = {}  # short id -> (service, button name, preset inputs): the buttons a service's answer offered (next.actions)
@@ -666,6 +667,37 @@ def timezone(text):
         say(str(e))
 
 
+def passphrase(text):
+    """/passphrase: sets the one that locks what the services keep, or says how it is; "forget" when it is lost."""
+    now = lock.state()
+    if now == "locked" and text.split()[1:] == ["forget"]:
+        lock.forget()
+        return say("Forgotten. Connect each service that was locked again, in /extensions. For a new one: /passphrase")
+    if now == "off":
+        want["passphrase"] = ""
+        return say("Choose a passphrase, 12 characters or more. It encrypts the keys your services keep, on this machine and in the backups. "
+                   "You type it again only after the machine restarts.\nSave it in your password manager first: if it is lost, every service has to be connected again.")
+    say("Unlocked. Your services' keys are encrypted; the passphrase is needed again only after the machine restarts." if now == "open"
+        else "Locked since the restart. Type your passphrase here; it is deleted from the chat.\nLost it? /passphrase forget, then connect each service again.")
+
+
+def typed_passphrase(text, first):
+    """The owner's answer: a new one is typed twice; -> `first`: None when it is to unlock."""
+    if first is None:
+        return say("Unlocked." if lock.unlock(text) else "That isn't the passphrase. Type it again.")
+    if not first and len(text) < 12:
+        want["passphrase"] = ""
+        return say("Too short: 12 characters or more.")
+    if not first:
+        want["passphrase"] = text
+        return say("Type it once more.")
+    if text != first:
+        want["passphrase"] = ""
+        return say("The two differ. Choose it again.")
+    lock.unlock(text)
+    say("Set. Each service encrypts its keys from now on, once it supports it.")
+
+
 def clock():
     while not time.sleep(TICK):
         try:
@@ -1105,6 +1137,9 @@ def on_keeper(u, _=None):
             bg(extensions if m["text"] == "/extensions" else setup)
         elif m["text"].startswith("/timezone"):
             bg(timezone, m["text"])
+        elif m["text"].startswith("/passphrase"):
+            want.clear()
+            bg(passphrase, m["text"])
         elif m["text"] == "/sessions" or m["text"].startswith("/limit"):
             bg(sessions) if m["text"] == "/sessions" else bg(limit, m["text"])
         elif (asked := want.get("action", {}).get("hide")) != "file" and ("document" in m or not asked and re.match(r"\s*(\[\s*\{|# Netscape)|.*\t", m["text"])):
@@ -1114,6 +1149,9 @@ def on_keeper(u, _=None):
         elif want.pop("token", None):
             bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])  # don't keep the token in the chat
             bg(set_token, m["text"].strip())
+        elif (first := want.pop("passphrase", None)) is not None or not want and lock.state() == "locked" and not m["text"].startswith("/"):
+            bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])
+            bg(typed_passphrase, m["text"].strip(), first)
         elif a := want.get("action"):  # an input an action asked for
             if a["hide"]:
                 bg(tg, "deleteMessage", KEEPER, chat_id=OWNER, message_id=m["message_id"])  # not kept in the chat
@@ -1147,7 +1185,7 @@ def on_keeper(u, _=None):
         elif name := want.pop("signin", None):
             bg(turn_on, name, m["text"].strip())
         else:
-            bg(say, "Use /extensions to turn things on or off, /timezone for your time zone; talk to your assistant in its own chat.")
+            bg(say, "Use /extensions to turn things on or off, /timezone for your time zone, /passphrase to lock your services' keys; talk to your assistant in its own chat.")
     elif m and not OWNER and m["text"] == f"/start {PAIR[0]}" and time.time() < PAIR[1]:
         with open(OWNER_FILE, "w") as f:
             f.write(sender)
@@ -1409,6 +1447,9 @@ class Svc(Base):
         return (me, some) if name and name == service_of(self.key().encode()) else (None, ())
 
     def do_GET(self):
+        if self.path == "/key":  # to encrypt what it keeps
+            name, now = service_of(self.key().encode()), lock.state()
+            return self.reply(200, json.dumps({"key": lock.key(name)}).encode()) if name and now == "open" else self.reply(423 if name and now == "locked" else 404)
         me, some = self.of_call()
         return self.file(me, mail.BIG, some) if me and self.path.startswith("/file/") else self.reply(404)
 
@@ -1521,6 +1562,9 @@ if not OWNER:
 else:  # after a restart, ask only for what is missing
     bg(setup)
     bg(main_topic)
+    lock.load()
+    if lock.state() == "locked":
+        bg(passphrase, "")
 threading.Thread(target=watch, daemon=True).start()
 threading.Thread(target=clock, daemon=True).start()
 threading.Thread(target=collect, daemon=True).start()

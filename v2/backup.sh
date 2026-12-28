@@ -5,7 +5,7 @@ set -eu
 umask 077   # it holds keys
 P=${PROJECT:-tachles-v2} DIR=${BACKUPS:-$HOME/tachles-v2-backups}
 secrets=$(realpath "${V2_SECRETS:-$(dirname "$0")/secrets.env}")
-vols=$(docker volume ls -q | grep "^${P}_" | grep -v '_src$') || { echo "no ${P}_ volumes" >&2; exit 1; }   # src: downloaded again when needed
+vols=$(docker volume ls -q | grep "^${P}_" | grep -Ev '_(src|ram)$') || { echo "no ${P}_ volumes" >&2; exit 1; }   # src: downloaded again when needed; ram: the key to all this
 docker image inspect alpine:3 >/dev/null 2>&1 || docker pull -q alpine:3 >/dev/null   # not while a container is paused
 mkdir -p "$DIR"; cd "$DIR"
 exec 9>.lock; flock -n 9 || { echo "another backup is running" >&2; exit 1; }
