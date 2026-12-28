@@ -1335,8 +1335,9 @@ def github_read():
     link = "https://github.com/a/b/actions/runs/7"
     assert "success | lint\nfailure | test / linux" in t("log", run=link)
     r = t("log", run=link + "/job/71")
-    assert "##[error]boom\n" in r and "start=0" in r and "start\n" not in r and "\x1b" not in r and "2026-" not in r and r == t("log", run=link, job="test / linux"), r[:300]
-    assert "start\nmore" in t("log", run=link, job="linux", start=0) and "all fine" in t("log", run=link, job="lint") and "all fine" in t("log", run=link + "/attempts/1", job="lint")
+    assert "##[error]boom\n" in r and "start=0" in r and "start\n" not in r and "\x1b" not in r and "2026-" not in r and "The log of" in r, r[:300]
+    assert "start \nmore" in t("log", run=link + "/job/71", start=0) and "start again\nmore" in t("log", run=link, job="test / linux", start=0)  # each its own attempt
+    assert "0 jobs' logs" in t("log", run=link, job="test") and "all fine" in t("log", run=link, job="lint") and "all fine" in t("log", run=link + "/attempts/1", job="lint")
     assert "There are: lint; test _ linux" in t("log", run=link, job="nope") and "another host" in t("log", run="a/b/actions/runs/8", job="lint") and "as its link" in t("log", run="a/b#5")
     for path in ("/repos/a/b/../c", "/repos/a/..", "/graphql", "//evil", "https://evil/x"):
         assert "path: like" in t("api", method="GET", path=path)

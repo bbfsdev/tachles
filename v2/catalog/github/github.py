@@ -14,6 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 API = os.environ.get("GITHUB_API", "https://api.github.com")
@@ -77,7 +78,7 @@ def call(method, path, body=None, token=None, accept="application/vnd.github+jso
             if logs and to.startswith(LOGS + "/"):
                 try:
                     with web.open(urllib.request.Request(to, headers={"User-Agent": "tachles"}), timeout=60) as r:
-                        return r.read(40_000_000), r.headers
+                        return r.read(20_000_000), r.headers
                 except (OSError, http.client.HTTPException) as e2:
                     raise Refused(f"The log couldn't be fetched ({getattr(e2, 'code', type(e2).__name__)}): try again") from None
             raise Gone(f"It moved: ask for {to.removeprefix(API)}" if to.startswith(API + "/") else "GitHub keeps this (a log, an archive) on another host, which this service can't reach; a run's log: the log tool") from None
@@ -242,33 +243,39 @@ def file(repo, path="", ref=None, start=0):
         return f"Not a text file ({len(raw)} bytes)"
 
 
+one_log = threading.Lock()  # they are big
+
+
 def log(run, job=None, start=None):
-    if not (m := re.search(r"([\w.-]+/[\w.-]+)/actions/runs/(\d+(?:/attempts/\d+)?)(?:/job/(\d+))?", str(run))):
+    if not (m := re.search(r"([\w.-]+/[\w.-]+)/actions/runs/(\d+)(/attempts/\d+)?(?:/job/(\d+))?", str(run))):
         raise Refused("Give a run or a job as its link (read has them, next to a PR's checks), or as owner/repo/actions/runs/123")
     where = f"/repos/{m[1]}/actions"
-    if m[3] and not job:
-        job = get(f"{where}/jobs/{m[3]}")["name"]
+    at = f"{where}/runs/{m[2]}{m[3] or ''}"
+    if m[4] and not job:  # its own attempt, not the newest one
+        j = get(f"{where}/jobs/{m[4]}")
+        job, at = j["name"], f"{where}/runs/{m[2]}/attempts/{j['run_attempt']}"
     if not job:
-        r = get(f"{where}/runs/{m[2]}/jobs", per_page=100)
+        r = get(f"{at}/jobs", per_page=100)
         return NOTE + cut("\n".join([f"{j['conclusion'] or j['status']} | {j['name']}" for j in r["jobs"]] + [f"({r['total_count']} jobs, these are the first)"] * (r["total_count"] > len(r["jobs"])))) + "\nNow with job: one of these names"
-    try:
-        z = zipfile.ZipFile(io.BytesIO(call("GET", f"{where}/runs/{m[2]}/logs", logs=True)[0]))
-    except Gone as e:
-        raise Refused(f"{e} (a run that goes on has no log yet, an old one's is deleted)") from None
-    except zipfile.BadZipFile:
-        raise Refused("The run's log didn't arrive whole, or is over 40 MB") from None
-    all_ = [(x.filename.partition("_")[2].removesuffix(".txt"), x) for x in z.infolist() if "/" not in x.filename]  # 3_build _ linux.txt: a job's whole log
     plain = lambda s: re.sub(r"[\W_]", "", s).lower()  # GitHub leaves signs out of the names there
-    found = [x for n, x in all_ if plain(n) == plain(job)] or [x for n, x in all_ if plain(job) in plain(n)]
-    if len(found) != 1:
-        raise Refused(f"{len(found)} jobs' logs are called like that. There are: " + "; ".join(n for n, _ in all_)[:5000] + ". One that wasn't run again is in an earlier attempt: owner/repo/actions/runs/123/attempts/1")
-    with z.open(found[0]) as f:
-        raw = f.read(20_000_001)
-    if len(raw) > 20_000_000:
-        raise Refused("That job's log is over 20 MB")
-    text = re.sub(r"(?m)^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?|\x1b\[[\d;]*[A-Za-z]", "", raw.decode(errors="replace"))
-    first = max(0, len(text) - MAX) if start is None else start
-    return NOTE + f"(its end; start=0 gives the beginning of {len(text)} characters)\n" * (start is None and first > 0) + cut(text, first)
+    with one_log:
+        try:
+            z = zipfile.ZipFile(io.BytesIO(call("GET", f"{at}/logs", logs=True)[0]))
+            all_ = [(x.filename.partition("_")[2].removesuffix(".txt"), x) for x in z.infolist() if "/" not in x.filename]  # 3_build _ linux.txt: a job's whole log
+            found = [x for x in all_ if plain(x[0]) == plain(job)]
+            if len(found) != 1:
+                raise Refused(f"{len(found)} jobs' logs are called like that. There are: " + "; ".join(n for n, _ in all_)[:5000] + ". One that was skipped has none; one that wasn't run again is in an earlier attempt: owner/repo/actions/runs/123/attempts/1")
+            with z.open(found[0][1]) as f:
+                raw = f.read(10_000_001)
+        except Gone as e:
+            raise Refused(f"{e} (a run that goes on has no log yet, an old one's is deleted)") from None
+        except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError):
+            raise Refused("The run's log didn't arrive whole, or is over 20 MB") from None
+        if len(raw) > 10_000_000:
+            raise Refused("That job's log is over 10 MB")
+        text = re.sub(rb"(?m)^(\xef\xbb\xbf)?\d{4}-\d\d-\d\dT[\d:.]+Z ?|\x1b\[[\d;]*[A-Za-z]", b"", raw).decode(errors="replace")
+        first = max(0, len(text) - MAX) if start is None else start
+        return NOTE + f"The log of {said(found[0][0])}" + f" (its end; start=0 gives the beginning of {len(text)} characters)" * (start is None and first > 0) + "\n" + cut(text, first)
 
 
 def comment(ref, text, reply_to=None):

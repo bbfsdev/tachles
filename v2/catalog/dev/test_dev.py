@@ -228,7 +228,7 @@ def shut(name, f, why="Locked"):
 
 
 a = fresh(); a.save(token="t0p"); ok("no passphrase: as it is", b"t0p" in raw()); says["key"] = K1; a.load(); ok("asked at most once an hour", b"t0p" in raw())
-a.asked = 0; a.load(); ok("a passphrase since: encrypted", raw()[:5] == b"gAAAA" and b"t0p" not in raw() and stat.S_IMODE(os.stat(file).st_mode) == 0o600); b = fresh(); b.load(); ok("read again", b == {"token": "t0p"}); a.save(more=1); b = fresh(); b.load(); ok("saved again", b == {"token": "t0p", "more": 1})
+a.next = 0; a.load(); ok("a passphrase since: encrypted", raw()[:5] == b"gAAAA" and b"t0p" not in raw() and stat.S_IMODE(os.stat(file).st_mode) == 0o600); b = fresh(); b.load(); ok("read again", b == {"token": "t0p"}); a.save(more=1); b = fresh(); b.load(); ok("saved again", b == {"token": "t0p", "more": 1})
 was, says["key"] = raw(), 423; b = fresh(); shut("locked: nothing read", b.load); shut("... nor saved", lambda: b.save(token="new")); ok("... the file as it was", raw() == was and b == {}); a.save(more=2); ok("one that has the key goes on", raw() != was); was = raw()
 for odd in (401, 500, "not a key"):
     says["key"] = odd; shut(f"an odd answer isn't 'nothing there': {odd}", fresh().load, "" if odd != 500 else "gives no key"); ok("... kept", raw() == was)
@@ -236,6 +236,13 @@ srv_, b = os.environ["KEEPER"], g.Kept(file, "http://127.0.0.1:1"); shut("no kee
 for new in (404, K2):  # forgotten, then none or another one
     says["key"] = new; b = fresh(); b.load(); aside = [x for x in os.listdir(T + "/data") if x.endswith(".locked")]; ok("forgotten: empty, the old file set aside", b == {} and len(aside) == 1 and open(f"{T}/data/{aside[0]}", "rb").read() == was and not os.path.exists(file), aside)
     b.save(token="x"); ok("... and stays", os.path.exists(f"{T}/data/{aside[0]}")); b.forget(); ok("Forget deletes that too", os.listdir(T + "/data") == []); open(file, "wb").write(was)
+for code in (423, 500):  # a token that was refreshed must not get lost
+    says["key"] = 404; b = fresh(); b.save(token="old"); says["key"] = code; shut(f"saving while the keeper gives {code}", lambda: b.save(token="NEW"), ""); ok("... holds in memory", b["token"] == "NEW" and b"old" in raw())
+    b.load(); ok("... not asked again at once", b"old" in raw()); says["key"] = K1; b.next = 0; b.load(); c = fresh(); c.load(); ok("... and is written later", c == {"token": "NEW"} and raw()[:5] == b"gAAAA"); b.forget()
+says["key"] = 404; b = fresh(); b.save(token="t0p"); w, g.Kept.write = g.Kept.write, lambda self: (_ for _ in ()).throw(OSError(28, "full")); says["key"] = K1; c = fresh(); c.load(); ok("no room to encrypt it: goes on", c["token"] == "t0p" and b"t0p" in raw())
+g.Kept.write = w; c.next = 0; c.load(); ok("... encrypted later", raw()[:5] == b"gAAAA"); says["key"] = K2; c.next = 0; c.load(); b = fresh(); b.load(); ok("a new passphrase while it runs: under the new key", b["token"] == "t0p"); b.forget()
+for broken in (b"", b'{"token": "t'):
+    open(file, "wb").write(broken); b = fresh(); b.load(); ok("a broken file is set aside", b == {} and [open(f"{T}/data/{x}", "rb").read() for x in os.listdir(T + "/data")] == [broken]); b.forget()
 says["key"] = 423; b = fresh(); b.forget(); ok("Forget works while locked", os.listdir(T + "/data") == [])
 call = lambda session, name="run", **a: g.mcp({"method": "tools/call", "params": {"name": name, "arguments": a}}, "c", session)["content"][0]["text"]
 ok("locked: the assistant is told", call("main", command="true").startswith("Locked: type your passphrase")); says["key"] = K1; g.cfg.save(host="ssh-ed25519 AAAA"); pub = g.key(); ok("the key: only encrypted on the disk, in memory for ssh", "PRIVATE" in g.cfg["key"] and pub == g.key() and b"PRIVATE" not in raw() and not subprocess.run(["grep", "-rl", "PRIVATE", T + "/data"], capture_output=True).stdout)
