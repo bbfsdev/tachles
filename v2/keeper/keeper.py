@@ -1084,6 +1084,7 @@ def on_keeper(u, _=None):
             _, act, name = q["data"].split(":")
             if ok := q["message"]["message_id"] not in tapped:
                 tapped.add(q["message"]["message_id"])
+                want.pop("action", None)  # another tap ends a wait for an answer
                 if f := {"on": turn_on, "off": turn_off, "menu": menu, "add": add}.get(act):
                     bg(f, name)  # an old button of a removed act does nothing
             show_choice(q, ok, KEEPER)
@@ -1119,25 +1120,26 @@ def on_keeper(u, _=None):
             if m.get("document", {}).get("file_size", 0) > 200000:
                 bg(say, "That file is too big. Send a smaller one.")
                 return
+            x_host = not a["hide"] and a["f"]["input"]["properties"].get(a["key"], {}).get("x-host")
             def go(v):
-                host = a["host"]
-                if a["f"]["input"]["properties"].get(a["key"], {}).get("x-host"):
-                    want["looking"], bad = a, ""  # it can take a while
+                host, bad = a["host"], ""
+                if x_host:
                     try:
-                        v, host = address(v)
+                        v, host = address(v)  # can take a while
                     except (ValueError, OSError) as e:
                         bad = "An address looks like this: https://name.example.com" if isinstance(e, ValueError) else "That address isn't found on the internet."
-                    if want.get("looking") is not a:  # they went on to something else, or to another address
+                    if want.get("action") is not a or a["typed"] is not m:  # they went on to something else, or to another address
                         return
-                    del want["looking"]
+                    want.pop("action")
                     if bad:
                         say(bad)
-                        return run_action(a["name"], a["f"], a["args"], host=a["host"])  # asked again
+                        return run_action(a["name"], a["f"], a["args"], host=host)  # asked again
                 run_action(a["name"], a["f"], {**a["args"], a["key"]: v}, True, host)
             if a["hide"] == "file" and "document" not in m:  # a pasted file
                 pasted("action", a, m["text"], go)
             else:
-                want.pop("action")  # here, not in the thread: the next message must not see it
+                a["typed"] = m
+                x_host or want.pop("action")  # here, not in the thread: the next message must not see it; an address may still be typed again
                 bg(lambda: go(file_text(m["document"]) if "document" in m else m["text"] if a["hide"] else m["text"].strip()))
         elif name := want.pop("copy", None):
             bg(add, name, m["text"])
