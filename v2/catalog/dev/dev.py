@@ -146,7 +146,7 @@ def main():
     elif do == "take":  # objects and refs from the service
         if not os.path.exists(path + "/.git"): os.makedirs(path, exist_ok=True); git("init", "-q", "-b", q["head"], cwd=path); git("remote", "add", "origin", q["url"], cwd=path)
         if q["size"]: git("index-pack", "--stdin", "--fix-thin", cwd=path, stdin=i)
-        new = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=path, stdout=subprocess.DEVNULL).returncode  # also one that broke off
+        new = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=path, stdout=subprocess.DEVNULL).returncode and not git("for-each-ref", "--count=1", "refs/heads", cwd=path)  # also one that broke off
         refs = q["refs"]
         old = [r for r in git("for-each-ref", "--format=%(refname)", "refs/remotes/origin", cwd=path).split() if r not in refs and r != "refs/remotes/origin/HEAD" and "/pull/" not in r]
         for lines in (["delete %s\n" % r for r in old], ["update %s %s\n" % x for x in refs.items()]):  # deleted first: "release" may be in the way of "release/1.2"
@@ -224,7 +224,7 @@ def ssh(ask, send=None, save=None, timeout=60):
         try:
             r = json.loads(first)
             assert isinstance(r, dict)
-        except (ValueError, AssertionError):
+        except (ValueError, AssertionError, RecursionError):
             err.seek(0)
             why = err.read(2000).decode(errors="replace").strip()
             if "connect to host" in why:
@@ -260,7 +260,10 @@ def run(task, command, wait=100):
     if not isinstance(command, str) or not command.strip() or "\0" in command or len(command) > 200_000:
         raise Refused("command: a shell command or script")
     job, secs = secrets.token_hex(8), max(0, min(int(wait), 200))
-    return told(ssh({"do": "run", "task": name_of(task), "job": job, "command": command, "secs": secs, "max": MAX}, timeout=secs + 40), job)
+    try:
+        return told(ssh({"do": "run", "task": name_of(task), "job": job, "command": command, "secs": secs, "max": MAX}, timeout=secs + 40), job)
+    except Theirs as e:
+        raise Theirs(f"{e}\nIt may be running there all the same: ask with the job tool, job {job}") from None
 
 
 def job(job, start=None, stop=False, wait=0):
@@ -377,6 +380,7 @@ def approve(title, text, yes, file=None):
 
 work = concurrent.futures.ThreadPoolExecutor(4)
 fetching, repo_locks = {}, {}
+TOO_MUCH = "Too much to show: push it in smaller parts"
 EMPTY = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's empty tree: as the attributes' source, so no .gitattributes hides a change
 
 
@@ -405,10 +409,13 @@ def git(repo, *args, token=None, stdin=None, timeout=60, most=5_000_000, ok=Fals
             **({f"http.{GIT}/.extraHeader": "Authorization: Basic " + base64.b64encode(f"x-access-token:{token}".encode()).decode()} if token else {})}
     env = {"PATH": os.environ["PATH"], "HOME": "/tmp", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": GIT.partition(":")[0], "GIT_ATTR_NOSYSTEM": "1",
            "GIT_NO_REPLACE_OBJECTS": "1", "HTTPS_PROXY": os.environ.get("HTTPS_PROXY", ""), "GIT_CONFIG_COUNT": str(len(conf)), **{k: v for i, (a, b) in enumerate(conf.items()) for k, v in ((f"GIT_CONFIG_KEY_{i}", a), (f"GIT_CONFIG_VALUE_{i}", b))}}
-    try:
-        p = subprocess.run(["git", "--git-dir", f"{DATA}/git/{repo}.git", f"--attr-source={EMPTY}", *args], stdin=stdin or subprocess.DEVNULL, capture_output=True, timeout=timeout, env=env)
-    except subprocess.TimeoutExpired:
-        raise Refused("Git took too long") from None
+    with tempfile.TemporaryFile(dir=DATA) as out:  # not in memory: a change can be huge
+        try:
+            p = subprocess.run(["git", "--git-dir", f"{DATA}/git/{repo}.git", f"--attr-source={EMPTY}", *args], stdin=stdin or subprocess.DEVNULL, stdout=out, stderr=subprocess.PIPE, timeout=timeout, env=env)
+        except subprocess.TimeoutExpired:
+            raise Refused("Git took too long") from None
+        out.seek(0)
+        said_ = out.read(most + 1)
     if ok:
         return p.returncode == 0
     if p.returncode:
@@ -417,9 +424,9 @@ def git(repo, *args, token=None, stdin=None, timeout=60, most=5_000_000, ok=Fals
             why = why.replace(x, "…") if x else why
         hint = " The owner taps Git sign-in in /extensions, Development, for this owner's repositories." if re.search(r"Authentication|could not read Username|not found|\b40[134]\b", why) else ""
         raise Theirs(f"Git: {why.strip()}{hint}")
-    if len(p.stdout) > most:
-        raise Refused("Too much to show: push it in smaller parts")
-    return p.stdout.decode(errors="replace")
+    if len(said_) > most:
+        raise Refused(TOO_MUCH)
+    return said_.decode(errors="replace")
 
 
 def update(repo, pr=None):
@@ -448,6 +455,14 @@ def updated(repo, pr=None):
         return f.result(timeout=150)
     except concurrent.futures.TimeoutError:
         raise Refused("Still being fetched from the Git host: ask again in a minute or two") from None
+
+
+def unlock():
+    """At the start: what a git that was killed left locked"""
+    for d, _, names in os.walk(DATA + "/git"):
+        for x in names:
+            if x.endswith(".lock"):
+                os.remove(f"{d}/{x}")
 
 
 def refs(repo, *where):
@@ -492,6 +507,10 @@ def patch(repo, *args):
     return re.sub(r"^index \S+\.\.([0-9a-f]{7,40})\b.*\nBinary files .*differ$", binary, git(repo, *args, timeout=120, most=20_000_000), flags=re.M)
 
 
+# A commit whose headers say nothing git wouldn't show: two parents at most, no other encoding (it would change the words shown), nothing unknown
+PLAIN = re.compile(r"tree \w+\n(parent \w+\n){0,2}author [^\n]*\ncommitter [^\n]*\n(encoding (?i:utf-?8)\n|(gpgsig|gpgsig-sha256|mergetag) [^\n]*\n( [^\n]*\n)*)*\n[^\0]*")
+
+
 def git_push(task, repo, branch, folder=None, file=None):
     task, repo, folder, branch = name_of(task), repo_of(repo), folder_of(folder, repo), branch_of(branch)
     head = updated(repo)
@@ -513,20 +532,31 @@ def git_push(task, repo, branch, folder=None, file=None):
     if old and not git(repo, "merge-base", "--is-ancestor", old, sha, ok=True):
         raise Refused(f"{branch} at the Git host has commits this one lacks: merge them first (no force push)")
     new = [sha, "--not", "--branches"]
-    plain = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-renames")
+    plain = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none")
+    ours = git(repo, "rev-list", *new).split()
+    if len(ours) > 1000:
+        raise Refused(TOO_MUCH)
+    for x in ours:
+        if not PLAIN.fullmatch(git(repo, "cat-file", "commit", x)):
+            raise Refused(f"Commit {x[:10]} can't be shown as it is (a merge of more than two, another encoding than UTF-8, or unusual headers): make it anew")
     log = re.sub(r"^(\w+ )([^\x01\n]*)\x01([^\x01\n]*)$", lambda m: m[1] + m[2] + (f", committed by {m[3]}" if m[2] != m[3] else ""),
                  git(repo, "log", "--reverse", "--no-color", "--no-mailmap", "--format=%h %an <%ae>%x01%cn <%ce>%n%w(0,4,4)%B%w(0,0,0)", *new), flags=re.M)
-    ours = git(repo, "rev-list", *new).split()
-    merged = [x for x in git(repo, "log", "--reverse", "--no-color", "--no-mailmap", "--format=%H %an: %s", sha, "--not", base).splitlines() if x[:40] not in ours] if base != EMPTY else []
+    merged = [x for x in git(repo, "log", "--reverse", "--no-color", "--no-mailmap", "--encoding=none", "--format=%H %an: %s", sha, "--not", base).splitlines() if x[:40] not in ours] if base != EMPTY else []
     diff = patch(repo, "diff", *plain, base, sha)
     top = [f"To {repo}, branch {branch} ({'it is there: these are added' if old else 'new'}), commit {sha}", "", "COMMITS", log.rstrip(), *(["", "MERGED IN, at the Git host already:", *(x[:7] + x[40:] for x in merged)] if merged else [])]
-    if len(ours) > 1:  # what one adds and a later one takes away is pushed too. -c: of a merge, what none of its parents has
-        diff += "\nEACH COMMIT BY ITSELF\n" + patch(repo, "log", "--reverse", "-p", "-c", "--format=%ncommit %h", *plain, *new)
+    # What one adds and a later one takes away is pushed too. A merge: how it differs from what git would make of its parents
+    each = patch(repo, "log", "--reverse", "-p", "--remerge-diff", "--format=%ncommit %h", *plain, *new)
+    if ours and (not diff or each.split("\n", 3)[-1] != diff):  # not the same once more
+        diff += "\nEACH COMMIT BY ITSELF\n" + re.sub(r"^(commit \w+\n)(?=\ncommit |\Z)", r"\1(no change of its own)\n", each, flags=re.M)
     text = "\n".join([*top, "", "THE CHANGE", diff])
     if len(text) <= 45000:
         file = None
     else:  # all of it as a file; the keeper shows only files the call names, so this takes two calls
-        data = seen(text).encode("utf-8-sig")  # sig: phones then read any language right
+        data = bytearray(b"\xef\xbb\xbf")  # phones then read any language right
+        for n in range(0, len(text), 1 << 20):
+            data += seen(text[n:n + (1 << 20)]).encode()
+            if len(data) > 50_000_000:  # the keeper wouldn't show it, and still ask
+                raise Refused(TOO_MUCH)
         if file is None:
             with tempfile.TemporaryFile(dir=DATA) as f:
                 f.write(data)
@@ -615,7 +645,7 @@ def mcp(msg, call=None):
         return {"content": [{"type": "text", "text": TOOLS[params["name"]][0](**args)}]}
     except Refused as e:
         text = str(e)
-    except (TypeError, ValueError, LookupError, AttributeError, OSError, subprocess.SubprocessError) as e:
+    except (TypeError, ValueError, LookupError, AttributeError, ArithmeticError, OSError, subprocess.SubprocessError) as e:
         print(f"{params.get('name')}: {type(e).__name__}")
         text = "Wrong arguments, or an answer from the machine that wasn't expected"
     return {"content": [{"type": "text", "text": text}], "isError": True}
@@ -709,7 +739,7 @@ def owners(does, *args):
             ("Git: ", "The Git host didn't take that token for that repository.")) if k in str(e)), "The machine doesn't answer as it should.")
     except Refused as e:
         text = str(e)
-    except (TypeError, ValueError, LookupError, AttributeError, OSError, subprocess.SubprocessError) as e:
+    except (TypeError, ValueError, LookupError, AttributeError, ArithmeticError, OSError, subprocess.SubprocessError) as e:
         print(f"an owner's action: {type(e).__name__}")
         text = "Not done: an answer that wasn't expected"
     return {"next": {"text": text}}
@@ -811,4 +841,5 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    unlock()
     ThreadingHTTPServer(("", 8000), H).serve_forever()
