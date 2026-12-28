@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ME = "olga@example.com"
-SCOPES = "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic https://www.googleapis.com/auth/calendar " + " ".join(f"https://www.googleapis.com/auth/{s}" for s in ("drive", "contacts", "contacts.other.readonly", "directory.readonly", "chat.messages", "chat.spaces", "chat.memberships"))
+SCOPES = "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic https://www.googleapis.com/auth/calendar " + " ".join(f"https://www.googleapis.com/auth/{s}" for s in ("userinfo.email", "drive", "contacts", "contacts.other.readonly", "chat.messages", "chat.spaces", "chat.memberships"))
 LABELS = {"INBOX": "INBOX", "UNREAD": "UNREAD", "TRASH": "TRASH", "SENT": "SENT", "CATEGORY_PROMOTIONS": "CATEGORY_PROMOTIONS", "Label_1": "Work"}
 mails, events, writes, state = [], {}, [], {"access": 0, "refresh": "r1", "busy": 0, "old": 0, "challenge": None}
 b64 = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
@@ -92,9 +92,9 @@ def chat(method, path, q, body):
     if method != "GET":
         return {"name": "spaces/A/messages/9.9"}
     if path == "/v1/spaces/A/messages":
-        after = re.search(r'createTime > "(.+?)"', q.get("filter", ""))
+        after = re.search(r'create_time > "(.+?)"', q.get("filter", ""))
         got = [m for m in CHAT if not after or m["createTime"] > after[1]]
-        return {"messages": got[::-1] if q.get("orderBy") == "createTime DESC" else got}
+        return {"messages": got[::-1] if q.get("orderBy") == "create_time DESC" else got}
     if path == "/ctl":
         return CHAT.append({"name": f"spaces/A/messages/{len(CHAT) + 1}.1", "thread": {"name": "spaces/A/threads/1"}, "sender": bob, "text": body["text"], "createTime": now()})
     return {"/v1/spaces": {"spaces": spaces}, "/v1/spaces/A": spaces[0], "/v1/spaces/A/members": {"memberships": [{"member": bob}, {"member": {"name": "users/1", "email": ME}}]}}.get(path)
@@ -152,6 +152,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply(401, {"error": {"code": 401, "message": "Invalid Credentials"}})
         if state["busy"] > time.time():
             return self.reply(429, {"error": {"code": 429, "message": "Too many", "errors": [{"reason": "rateLimitExceeded"}]}}, Retry_After="3")
+        if path == "/oauth2/v3/userinfo":
+            return self.reply(200, {"email": ME, "sub": "1"})
         side = gmail if path.startswith("/gmail/v1/users/me/") else calendar if path.startswith("/calendar/") else chat if path.startswith("/v1/spaces") else drive
         inner = path.removeprefix("/gmail/v1/users/me").removeprefix("/calendar/v3")
         if self.command != "GET" and inner != "/freeBusy" and not inner.endswith(":search"):

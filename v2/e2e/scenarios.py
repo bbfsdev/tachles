@@ -1313,6 +1313,21 @@ def google_writes_ask():
     assert len(wrote()) == n
 
 
+def google_parts():
+    t = lambda tool, **a: mcp_text("google", tool, a)
+    tap(menu("Google"), "^Parts$")
+    lst = said("^Parts: What may your assistant use")
+    tap(lst, "Google Chat")
+    time.sleep(1)
+    tap(current(lst), r"^Only the ticked \(4\)$")
+    said("Your assistant may use: Mail, Calendar, Files .*, Contacts. It has every permission")
+    assert "turned Google Chat off" in t("chats") and "turned Google Chat off" in t("api", method="GET", path="/chat/spaces") and "INBOX" in t("mail_search", query="x")
+    tap(menu("Google"), "^Parts$")
+    tap(said("^Parts: What may your assistant use"), "^All")
+    said("Your assistant may use: Mail, Calendar, Files .*, Contacts, Google Chat")
+    assert "Dev" in t("chats")
+
+
 def google_events_picked():
     look = lambda after: service_events("google", after)
     first = look("")["cursor"]
@@ -1461,6 +1476,7 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("Google read: mail, threads, meetings, free time, other paths; nothing changed", google_read),
         ("each change in Google asks first, all of it shown; No does nothing", google_writes_ask),
         ("Google files and chat: a doc, a sheet, a new file, a message, sharing: each asks first; No does nothing", google_files_ask),
+        ("Google's parts: one turned off is refused, on again it works", google_parts),
         ("Google events: new mail, changed meetings and chat messages of the ticked places only; one becomes a task", google_events_picked),
         ("Google's sign-in ends: the owner is told, with Connect; Disconnect deletes it", google_sign_in_ends),
     ],

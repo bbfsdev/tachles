@@ -6,7 +6,7 @@ g.save=lambda **k:g.cfg.update(k); g.cfg.update(me='olga@x.io',refresh='r',place
 def ok(n,c,x=''):
     print('ok ' if c else 'BAD',n,'' if c else x)
     bad.append(n) if not c else None
-bad=[]
+bad=[]; real=g.call; callR=lambda g_,*a:real(*a)
 ok('1 html end',g.plain('<p>Q&A')=='Q&A' and g.plain('Discuss R&D')=='Discuss R&D',g.plain('Discuss R&D'))
 asked=[];sent=[]; g.approve=lambda *a:asked.append(a)
 E1={'id':'e1','kind':'calendar#event','status':'confirmed','summary':'Board meeting','start':{'dateTime':'2030-01-01T10:00:00+02:00'},'end':{'dateTime':'2030-01-01T11:00:00+02:00'},'attendees':[{'email':'b@x.io'}]}
@@ -126,14 +126,14 @@ def dis(m,u,*a,**k):
 g.call=dis; g.cfg['off']=None
 def down(*a,**k): raise g.Refused('No answer from Google (TimeoutError).')
 g.call=down; ok('not sure',g.off()=='' and g.cfg['off'] is None); g.call=dis; r=g.off(); ok('switched off',': Docs, Forms.' in r,r); g.call=call; ok('switched on',g.off()=='' and g.cfg['off']==[])
-g.time.sleep=lambda s:None; g.get=lambda u,**q: {'results':[{'person':{'resourceName':'people/c1','names':[{'displayName':'Dan'}],'emailAddresses':[{'value':'d@x.io'}]}}]} if 'searchContacts' in u else (_ for _ in ()).throw(g.Refused('403')) if 'Directory' in u or 'other' in u else {}
+g.time.sleep=lambda s:None; g.get=lambda u,**q: {'results':[{'person':{'resourceName':'people/c1','names':[{'displayName':'Dan'}],'emailAddresses':[{'value':'d@x.io'}]}}]} if 'searchContacts' in u else (_ for _ in ()).throw(g.Refused('403')) if 'other' in u else {}
 r=g.people_find('da'); ok('people','people/c1 | contact | Dan | d@x.io' in r and 'not searched, wrote to: 403' in r,r)
 # chat
 U=lambda n,e,**k:{'name':'users/'+n,'displayName':n,'email':e,**k}; ME_,BO=U('Olga','Olga@x.io'),U('Bo','bo@x.io'); now=time.time(); T=lambda d:g.stamp(now+d)
 SP=[{'name':'spaces/A','spaceType':'SPACE','displayName':'Dev','lastActiveTime':T(-5),'spaceUri':'U'},{'name':'spaces/B','spaceType':'DIRECT_MESSAGE','lastActiveTime':T(-5)},{'name':'spaces/C','spaceType':'SPACE','displayName':'Old','lastActiveTime':T(-9e4)},{'name':'spaces/D','spaceType':'SPACE','displayName':'Off','lastActiveTime':T(-5)}]
 MS={'A':[{'name':'spaces/A/messages/1.1','thread':{'name':'spaces/A/threads/1'},'sender':BO,'text':'first','createTime':T(-9000)},{'name':'spaces/A/messages/2.2','thread':{'name':'spaces/A/threads/2'},'sender':BO,'text':'else','createTime':T(-8000)},
   {'name':'spaces/A/messages/1.3','thread':{'name':'spaces/A/threads/1'},'sender':BO,'text':'@Olga?','createTime':T(-50),'annotations':[{'userMention':{'user':ME_}}]}],'B':[{'name':'spaces/B/messages/1.1','thread':{'name':'t'},'sender':ME_,'text':'mine','createTime':T(-60)},{'name':'spaces/B/messages/2.2','sender':BO,'createTime':T(-50),'attachment':[{'contentName':'a.pdf'}]}]}
-asks_=[]
+asks_=[]; DERR='No answer from Google (TimeoutError).'
 def call(m,u,b=None,etag=None,again=True,raw=False,kind=None):
     p=g.urllib.parse.unquote(u.partition('?')[0]).split('/v1/')[1]; asks_.append(p)
     if m!='GET': sent.append((m,u,b)); return {'name':'spaces/N'}
@@ -142,21 +142,35 @@ def call(m,u,b=None,etag=None,again=True,raw=False,kind=None):
         if 'bo%40' in u: return {'name':'spaces/B'}
         raise g.Gone('404')
     if p.endswith('/members'): return {'memberships':[{'member':ME_},{'member':BO}]}
-    if p=='spaces/D/messages': raise g.Refused('403 no')
+    if p=='spaces/D/messages': raise g.Refused(DERR)
     if p.endswith('/messages'): return {'messages':[dict(x) for x in MS[p[7]]]}
     if '/messages/' in p: return MS['A'][0]
     return next(x for x in SP if x['name']==p)
 g.call=call; g.get=get_; sent.clear(); asked.clear()
 g.cfg['places']={'*':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}',now,now+9); e={x['key']:x for x in r}
 ok('chat news',set(e)=={'spaces/A/messages/1.3','spaces/B/messages/1.1','spaces/B/messages/2.2'} and [x['text'] for x in e['spaces/A/messages/1.3']['before']]==['first'] and e['spaces/A/messages/1.3']['to_me'] and e['spaces/B/messages/1.1']['mine'] and not e['spaces/B/messages/1.1']['to_me'] and e['spaces/B/messages/2.2']['to_me'] and 'a.pdf' in e['spaces/B/messages/2.2']['text'] and e['spaces/B/messages/2.2']['place']=='Chat: Bo <bo@x.io>',r)
-ok('chat trouble: again, not forever',c==f'{now-300:.0f}' and 'Off: 403' in t and g.chat_news(f'{now-90000:.0f}',now,now+9)[1]==f'{now:.0f}',(c,t)); ok('quiet chat not read','spaces/C/messages' not in asks_)
+ok('chat trouble: again, not forever',c==f'{now-300:.0f}' and 'Off: No answer' in t and g.chat_news(f'{now-90000:.0f}',now,now+9)[1]==f'{now-90000:.0f}',(c,t)); DERR='Google answered 403: no'; ok('chat refused: goes on',g.chat_news(f'{now-90000:.0f}',now,now+9)[1]==f'{now:.0f}'); DERR='Google asked to wait 9 seconds'; ok('quiet chat not read','spaces/C/messages' not in asks_)
 g.cfg['places']={'spaces/A':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}',now,now+9); ok('only the ticked chat',[x['key'] for x in r]==['spaces/A/messages/1.3'] and c==f'{now:.0f}' and not t,(r,c))
-g.cfg['places']={'*':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}~{now-20:.0f}~spaces/B',now,now-1); ok('cut short',not r and c==f'{now-300:.0f}~{now-20:.0f}~spaces/B',c); g.cfg['places']={'chat:dm':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}~{now-20:.0f}~spaces/A',now,now+9); ok('goes on',len(r)==2 and c==f'{now-20:.0f}',(r,c))
-nm=g.new_mail; g.new_mail=lambda h,s_,u:([],'8',now); r=g.events('7_1_1'); ok('older cursor',len(r['events'])==2 and len(r['cursor'].split('_'))==4,r); cc=g.chat_news; g.chat_news=boom; g.cfg['places']={'chat:dm':1.0,'SENT':1.0}; r=g.events('7_1_1_55'); ok('no Chat stops no mail',r['cursor'].endswith('_55') and 'off' in g.cfg['chat_trouble'],r); g.chat_news=cc
+g.cfg['places']={'*':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}',now,now-1); ok('cut short, one at least',len(r)==1 and c==f'{now-300:.0f}~{now:.0f}~spaces/A',(r,c)); r=g.chat_news(f'{now-300:.0f}~{now-20:.0f}~spaces/B',now,now+9); ok('trouble in a later part holds',r[1]==f'{now-300:.0f}',r); g.cfg['places']={'chat:dm':now-1000}; r,c,t=g.chat_news(f'{now-300:.0f}~{now-20:.0f}~spaces/A',now,now+9); ok('goes on',len(r)==2 and c==f'{now-20:.0f}',(r,c))
+nm=g.new_mail; g.new_mail=lambda h,s_,u:([],'8',now); r=g.events('7_1_1'); ok('older cursor',len(r['events'])==2 and len(r['cursor'].split('_'))==4,r); cc=g.chat_news; g.chat_news=boom; g.cfg['places']={'chat:dm':1.0,'SENT':1.0}; r=g.events('7_1_1_55'); ok('no Chat stops no mail',r['cursor'].endswith('_55') and 'off' in g.cfg['chat_trouble'],r); seen_=[]; g.chat_news=lambda at,*a:(seen_.append(at),([],at,''))[1]; g.events('7_1_1_5~6~spaces/A_B_c'); ok('an id with _',seen_==['5~6~spaces/A_B_c'],seen_); g.chat_news=cc
+g.began.until=time.time()-1
+try: g_call=callR(g,'GET','https://x.googleapis.com/a'); ok('look over',False)
+except g.Refused as e: ok('look over','No time' in str(e))
+g.began.until=None
 sent.clear(); g.chat_send('spaces/A/threads/1','hi\nSeen by: x'); a=asked.pop(); q=sent.pop(); ok('chat send','Seen by: Bo <bo@x.io>' in a[1] and 'In the thread of: Bo <bo@x.io>: first' in a[1] and 'to Dev' in a[0] and q[2]['thread']=={'name':'spaces/A/threads/1'} and 'OR_FAIL' in q[1],(a,q))
 g.chat_send('bo@x.io','hi'); a=asked.pop(); ok('chat dm','direct message' in a[1] and sent.pop()[1].endswith('spaces/B/messages') and not sent,a); g.chat_send('Eve <eve@x.io>','hi'); a=asked.pop(); ok('chat new dm','Seen by: eve@x.io' in a[1] and sent[0][2]['memberships'][0]['member']['name']=='users/eve@x.io' and sent[1][1].endswith('spaces/N/messages'),(a,sent)); sent.clear()
 no('bad chat',g.chat_send,'spaces/A/../B','x'); no('api chat send',g.google_api,'POST','/chat/spaces/A/messages',{'text':'x'}); no('api chat setup',g.google_api,'POST','/chat/spaces:setup',{}); no('tasks',g.google_api,'GET','/tasks/lists')
-g.google_api('POST','/chat/spaces/A/messages/1.1/reactions',{'emoji':{'unicode':'x'}}); a=asked.pop(); ok('api reaction','Chat: Dev' in a[1] and 'The message: first' in a[1],a); g.google_api('DELETE','/chat/spaces/A'); ok('api delete space','ALL its messages' in asked.pop()[1]); sent.clear()
+g.google_api('POST','/chat/spaces/A/messages/1.1/reactions',{'emoji':{'unicode':'x'}}); a=asked.pop(); ok('api reaction','Chat: Dev' in a[1] and 'The message: first' in a[1],a); sent.clear(); no('api delete space',g.google_api,'DELETE','/chat/spaces/A'); no('api verb hidden',g.google_api,'POST','/chat/spaces%3Asetup',{}); no('api add a number',g.google_api,'POST','/chat/spaces/A/members',{'member':{'name':'users/123'}}); no('api add a group',g.google_api,'POST','/chat/spaces/A/members',{'member':{'name':'users/a@x.io'},'groupMember':{}})
+g.google_api('POST','/chat/spaces/A/members',{'member':{'name':'users/eve@x.io','type':'HUMAN'}}); ok('api add a person','users/eve@x.io' in asked.pop()[1]); SP[0]['accessSettings']={'audience':'audiences/default'}; ok('chat audience','ANYONE in its audience' in g.chat_line('spaces/A')[1]); g.cfg['sub']='77'; ok('me by id',g.is_me({'name':'users/77'}) and not g.is_me({'name':'users/7'}) and not g.is_me(None))
 r=g.chats(); ok('chats','spaces/B | "Bo <bo@x.io>" | direct message' in r,r); r=g.chat_read('spaces/A'); ok('chat read','Bo <bo@x.io>\n' in r and '@Olga?' in r,r); sent.clear()
 g.labels=lambda:{}; g.calendars=lambda:[]; ok('chat options',[x['name'] for x in g.options()][-4:]==['Chat: all direct messages and groups','Chat: Dev','Chat: Off','Chat: Old'],g.options())
+# parts
+names=lambda:{t['name'] for t in g.mcp({'method':'tools/list'})['tools']}; all_=names(); g.cfg.update(refresh=None,without=[]); g.turn(['calendar','files']); n=names()
+ok('parts: tools',n=={'events','free','event_change','files_search','file_read','file_create','doc_change','sheet_change','file_change','api'} and len(all_)==len(g.TOOLS),n)
+use=lambda n,**a:g.mcp({'method':'tools/call','params':{'name':n,'arguments':a}}); ok('parts: refused',all('turned' in str(x) and x['isError'] for x in (use('mail_search',query='x'),use('chats'),use('api',method='GET',path='/gmail/labels'),use('api',method='GET',path='/people/people/me'))) and 'turned' not in str(use('api',method='GET',path='/docs/x')))
+g.cfg.update(client='c'); q=g.link()['next']['text']; ok('parts: sign-in asks for them only','auth%2Fdrive' in q and 'userinfo.email' in q and 'gmail' not in q and 'chat' not in q,q); g.cfg['scopes']=[x for x,(w,p) in g.SCOPES.items() if p in (None,'calendar','files')]; ok('parts: nothing missing','every' in g.lacks())
+g.cfg['places']={'SENT':5.0,'spaces/A':6.0,'c':7.0}; ok('parts: list',[x['id'] for x in g.options()]==[],g.options()); g.pick(['c2']); ok('parts: ticks of what is off are kept',set(g.cfg['places'])=={'SENT','spaces/A','c2'} and g.cfg['places']['SENT']==5.0,g.cfg['places'])
+g.cfg['places']={'*':1.0}; g.chat_news=g.new_mail=lambda *a:1/0; r=g.events('7_1_1_1'); ok('parts: events',r['events']==[] and r['cursor'].startswith('0_'),r); g.turn('*'); ok('parts: all again',names()==all_)
+try: g.turn(['x']); ok('parts: unknown',False)
+except g.Refused: ok('parts: unknown',True)
 sys.exit(bool(bad))
