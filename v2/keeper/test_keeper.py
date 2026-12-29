@@ -226,13 +226,14 @@ K["tg"] = slow_tg; sent.clear(); r = ask("ADM", {"title": "Slow?", "wait": 1, "o
 real_cat, K["bot_catalog"] = K["bot_catalog"], lambda: time.sleep(1.5) or real_cat(); K["tg"] = plain_tg; t0 = time.time(); ask("ADM", {"title": "From the call?", "wait": 3, "options": ["Send"]}); check("the wait counts from the call", time.time() - t0 < 4); K["bot_catalog"] = real_cat; K["svc_quiet"].clear()
 K["tg"] = plain_tg; sent.clear(); t0 = time.time(); r = ask("ADM", {"title": "Quick?", "text": "x", "wait": 1, "options": ["Send"]})
 check("wait: the question closes then, and a late tap does nothing", r == (200, {"choice": None}) and time.time() - t0 < 4 and any(x[0] == "editMessageText" and "no answer" in x[1] for x in sent) and not K["asks"])
-check("... and then a refusal that says why", ask("ADM", {"title": "Again?", "options": ["Send"]})[0] == 429 and (r_ := json.loads(refused[0])).pop("until") == time.strftime("%H:%M", time.localtime(K["svc_quiet"]["/ask", "fake"] + 59)) and re.fullmatch(r"\d\d:\d\d", r_.pop("asked")) and r_ == {"refused": "unanswered"}); K["svc_quiet"].clear()
+check("... and then a refusal that says why", ask("ADM", {"title": "Again?", "options": ["Send"]})[0] == 429 and (r_ := json.loads(refused[0])).pop("until") == time.strftime("%H:%M", time.localtime(K["svc_quiet"]["/ask", "fake"] + 59)) and r_.pop("asked") in [time.strftime("%H:%M", time.localtime(t0 + d)) for d in (0, 1)] and r_ == {"refused": "unanswered"}); K["svc_quiet"].clear()
 # the owner writes instead of tapping: only the question that session waits for closes
-def written(me, wait=20):
-    sent.clear(); out = {}; K["calls"]["c"] = "fake", me, (); t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "Save?", "wait": wait, "options": ["Save", "No"]}))); t.start(); says("Fake: «Save?»")
+def written(me, wait=20, service="fake"):
+    sent.clear(); out = {}; K["calls"]["c"] = service, me, (); t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "Save?", "wait": wait, "options": ["Save", "No"]}))); t.start(); says("Fake: «Save?»")
     t0 = time.time(); K["on_words"]("What are the CC?"); t.join(wait + 5); K["calls"].clear(); return out.get("r"), time.time() - t0
 r, took = written("main"); check("the owner writes instead: closed at once, said so, no pause, and the assistant gets the words", r == (200, {"choice": None, "wrote": True}) and took < 3 and any(x[0] == "editMessageText" and "you wrote instead" in x[1] for x in sent) and not K["asks"] and not K["svc_quiet"] and K["inbox"].get() == "What are the CC?")
 r, took = written("main/other", 2); check("... another session's question stays open", r == (200, {"choice": None}) and ("/ask", "fake") in K["svc_quiet"]); K["svc_quiet"].clear(); K["inbox"].get()
+r, took = written("main", 2, "other"); check("... and so does one of a service it isn't calling", r == (200, {"choice": None})); K["svc_quiet"].clear(); K["inbox"].get()
 K["TOKEN"] = "t"; sent.clear(); toks.clear(); out = {}
 t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "May it read b.example?", "options": ["Allow", "Deny"]}))); t.start()
 check("with the assistant: asked in its chat, marked 🔒, typing goes to the assistant", says("🔒 Keeper: Fake: «May it read b.example?»") and says("Anything you type here goes to your assistant.") and ("sendMessage", "t") in toks)
@@ -332,7 +333,11 @@ ts = [threading.Thread(target=ask, args=("main/a",)) for _ in range(2)]; [t.star
 check("main opens its topic, once; again: a word there", intopic("What you write here goes to this task") and intopic("🔒 Keeper: Here.") and MAIL.at("main/a")["topic"] == 501 and sum(m == "createForumTopic" and p["name"] == "main/a" for m, p in topics) == 1)
 r = api("/next?fresh", me="main/a"); check("the task is asked where it stands", "[keeper] The owner opened a topic" in r[1])
 api("/reply", "🔒 Keeper: all\ngood".encode(), me="main/a"); check("its answer comes there, not as the keeper", intopic("all\ngood") and not intopic("🔒 Keeper: all", 0.1))
-owner("faster please", 501); check("the owner's words there go to the task, not to the main chat", api("/next", me="main/a")[1] == "faster please" and K["inbox"].empty())
+K["calls"].update(c=("fake", "main/a", ()), d=("fake", "main", ())); out = {}
+def asks_(): r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{A.server_port}/ask", b'{"title": "Push?", "options": ["Yes"], "wait": 15}', {"Authorization": "Bearer ADM", "X-Call": "c"}), timeout=20); out["r"] = json.load(r)
+t = threading.Thread(target=asks_); t.start(); check("a service's question for its call shows in its topic", intopic("Fake: «Push?»")); K["wrote"]("main"); t.join(0.5); check("... and words to another session that calls the same service don't close it", t.is_alive())
+owner("faster please", 501); t.join(5); check("... words there do", out.get("r") == {"choice": None, "wrote": True}); K["calls"].clear()
+check("the owner's words there go to the task, not to the main chat", api("/next", me="main/a")[1] == "faster please" and K["inbox"].empty())
 api("/reply", b"line 1\nline 2", me="main/a"); check("the whole answer", intopic("line 1\nline 2"))
 MAIL.send("main", "main/a", "note", "fyi"); api("/next", me="main/a"); api("/reply", ("did it\n" + "x" * 900).encode(), me="main/a")
 check("work it did by itself: a line", intopic("did it xxx") and len(topics[-1][1]["text"]) == 301 and topics[-1][1]["text"].endswith("…"))

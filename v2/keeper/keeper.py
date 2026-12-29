@@ -614,12 +614,12 @@ def post(text, rows, ai=False, file=None, shown=(), **where):
     return KEEPER, text, say(text, rows, **under(KEEPER))
 
 
-def choose(text, options, wait=230, ai=False, service=None, **where):
+def choose(text, options, wait=230, ai=False, asker=(None, None), **where):
     """A question with buttons (post) -> the index tapped, None if no answer in time, or WROTE (both = no)."""
     ask_id, choice = secrets.token_hex(4), None
     asks[ask_id] = answer = queue.Queue(1)
     answer.until = deadline = time.time() + wait
-    answer.service = service
+    answer.service, answer.me = asker
     try:  # a send that timed out but arrived leaves both chats asking: the first tap wins, the other says too late
         tok, t, msg = post(text, [button(flat(o, 40) or str(i + 1), f"{ask_id}:{i}") for i, o in enumerate(options)], ai, **where)
         try:
@@ -637,9 +637,11 @@ def choose(text, options, wait=230, ai=False, service=None, **where):
 
 
 def wrote(address):
-    """The owner writes to a session instead of tapping: the question its call to a service waits for is closed, so the session can read them."""
+    """The owner writes to a session instead of tapping: the question its call to a service waits for is closed, so the session can read them.
+    Which call asked is known if the service passed its X-Call; else any of the session's calls to that service."""
     for i, answer in list(asks.items()):
-        if any((service, me) == (answer.service, address) for service, me, _ in list(calls.values())) and asks.pop(i, None):
+        its = [answer.me] if answer.me else [me for service, me, _ in list(calls.values()) if service == answer.service]
+        if address in its and asks.pop(i, None):
             answer.put(WROTE)
 
 
@@ -1556,7 +1558,8 @@ class Svc(Base):
         body = self.rfile.read(min(n, 20000 if self.path == "/offer" else 1_000_000)).decode(errors="replace")
         if self.path == "/offer":
             return self.offer(name, title, body)
-        if self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began, service=name) is None:
+        me, _ = self.of_call()
+        if self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began, asker=(name, me), **(thread(me) if me else {})) is None:
             svc_asked[name], svc_quiet["/ask", name] = began, time.time() + 600
 
     def offer(self, name, title, body):
