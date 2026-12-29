@@ -227,13 +227,23 @@ real_cat, K["bot_catalog"] = K["bot_catalog"], lambda: time.sleep(1.5) or real_c
 K["tg"] = plain_tg; sent.clear(); t0 = time.time(); r = ask("ADM", {"title": "Quick?", "text": "x", "wait": 1, "options": ["Send"]})
 check("wait: the question closes then, and a late tap does nothing", r == (200, {"choice": None}) and time.time() - t0 < 4 and any(x[0] == "editMessageText" and "no answer" in x[1] for x in sent) and not K["asks"])
 check("... and then a refusal that says why", ask("ADM", {"title": "Again?", "options": ["Send"]})[0] == 429 and (r_ := json.loads(refused[0])).pop("until") == time.strftime("%H:%M", time.localtime(K["svc_quiet"]["/ask", "fake"] + 59)) and r_.pop("asked") in [time.strftime("%H:%M", time.localtime(t0 + d)) for d in (0, 1)] and r_ == {"refused": "unanswered"}); K["svc_quiet"].clear()
+# after no answer: the owner's next words let it ask again, once; it can't by itself
+def again(me, to):
+    K["calls"]["c"] = "fake", me, (); K["spoke"].clear(); K["svc_quiet"]["/ask", "fake"] = time.time() + 600; K["svc_asked"]["fake"] = time.time() - 60; before = ask("ADM", {"title": "Send?", "wait": 1, "options": ["Send"]})[0]
+    if to: K["wrote"](to)
+    r = before, ask("ADM", {"title": "Send?", "wait": 1, "options": ["Send"]})[0], ask("ADM", {"title": "Send?", "wait": 1, "options": ["Send"]})[0]; K["calls"].clear(); K["svc_quiet"].clear(); return r
+for n in ("quiet", "other"): K["MAIL"].run("INSERT INTO addresses (address, type, parent) VALUES (?, 'task', 'main')", f"main/{n}")
+check("no answer, then the owner writes: asks again, but only once more by itself", again("main", "main") == (429, 200, 429))
+check("... they wrote to another session, or not at all: still refused", again("main", "main/other") == again("main", None) == (429, 429, 429))
+check("... a task without a topic asks in the main chat: words there count", again("main/quiet", "main") == (429, 200, 429))
+check("... the closed question says how to get it again", any(x[0] == "editMessageText" and "To be asked again, write to your assistant" in x[1] for x in sent))
 # the owner writes instead of tapping: only the question that session waits for closes
 def written(me, wait=20, service="fake"):
     sent.clear(); out = {}; K["calls"]["c"] = service, me, (); t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "Save?", "wait": wait, "options": ["Save", "No"]}))); t.start(); says("Fake: «Save?»")
     t0 = time.time(); K["on_words"]("What are the CC?"); t.join(wait + 5); K["calls"].clear(); return out.get("r"), time.time() - t0
 r, took = written("main"); check("the owner writes instead: closed at once, said so, no pause, and the assistant gets the words", r == (200, {"choice": None, "wrote": True}) and took < 3 and any(x[0] == "editMessageText" and "you wrote instead" in x[1] for x in sent) and not K["asks"] and not K["svc_quiet"] and K["inbox"].get() == "What are the CC?")
 r, took = written("main/other", 2); check("... another session's question stays open", r == (200, {"choice": None}) and ("/ask", "fake") in K["svc_quiet"]); K["svc_quiet"].clear(); K["inbox"].get()
-r, took = written("main", 2, "other"); check("... and so does one of a service it isn't calling", r == (200, {"choice": None})); K["svc_quiet"].clear(); K["inbox"].get()
+r, took = written("main", 2, "other"); check("... and so does one of a service it isn't calling", r == (200, {"choice": None})); K["svc_quiet"].clear(); K["inbox"].get(); K["MAIL"].run("DELETE FROM addresses WHERE parent = 'main'")
 K["TOKEN"] = "t"; sent.clear(); toks.clear(); out = {}
 t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "May it read b.example?", "options": ["Allow", "Deny"]}))); t.start()
 check("with the assistant: asked in its chat, marked 🔒, typing goes to the assistant", says("🔒 Keeper: Fake: «May it read b.example?»") and says("Anything you type here goes to your assistant.") and ("sendMessage", "t") in toks)

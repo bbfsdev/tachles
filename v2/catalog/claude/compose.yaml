@@ -17,7 +17,7 @@ services:
       HTTPS_PROXY: http://keeper:3128   # the keeper lets through only the AI provider
       NO_PROXY: keeper
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
-      MCP_TOOL_TIMEOUT: "310000"   # ms; else Claude gives up after 60 s, while the owner is still asked. The keeper itself ends a call at 300 s
+      MCP_TOOL_TIMEOUT: "410000"   # ms; else Claude gives up after 60 s, while the owner is still asked. The keeper itself ends a call at 400 s
       ENABLE_CLAUDEAI_MCP_SERVERS: "false"   # don't load the owner's claude.ai connectors; the proxy blocks them too
     volumes: [bot-data:/home/bot, "recipes:/etc/claude-code/.claude/skills:ro"]   # the owner's recipes, where Claude looks for managed skills
     networks: [inner]

@@ -66,6 +66,7 @@ TEXT_MAX = 50_000  # characters, what a question shows in full
 asks = {}  # open Allow/Deny questions: id -> Queue(1); a tap or the timeout pops it, the first one wins
 svc_slots, svc_quiet = {}, {}  # open questions: one per service, three per session of the assistant; (path, service) -> until when it is refused: no answer 10 minutes, an offer 1
 svc_asked = {}  # service -> when it asked the question that got no answer
+spoke = {}  # session -> when the owner last wrote to it
 WROTE = "wrote"  # instead of a tap: the owner wrote to the session that waits for it
 INSTALLER = "http://installer:8081"
 TG = os.environ.get("TG_API", "https://api.telegram.org")  # a stand-in in end-to-end runs (e2e/)
@@ -628,7 +629,7 @@ def choose(text, options, wait=230, ai=False, asker=(None, None), **where):
             if not asks.pop(ask_id, None):  # a tap won at this very moment
                 choice = answer.get(timeout=5)
         if choice in (None, WROTE):
-            tg("editMessageText", tok, chat_id=OWNER, message_id=msg["message_id"], text=f"{t.removesuffix(TAIL)}\n→ {'you wrote instead (not done)' if choice else 'no answer (denied)'}")
+            tg("editMessageText", tok, chat_id=OWNER, message_id=msg["message_id"], text=f"{t.removesuffix(TAIL)}\n→ {'you wrote instead (not done)' if choice else 'no answer, not done. To be asked again, write to your assistant.' if ai else 'no answer (denied)'}")
     except Exception as e:
         print(f"telegram: {e}")
     finally:
@@ -639,6 +640,7 @@ def choose(text, options, wait=230, ai=False, asker=(None, None), **where):
 def wrote(address):
     """The owner writes to a session instead of tapping: the question its call to a service waits for is closed, so the session can read them.
     Which call asked is known if the service passed its X-Call; else any of the session's calls to that service."""
+    spoke[address] = time.time()
     for i, answer in list(asks.items()):
         its = [answer.me] if answer.me else [me for service, me, _ in list(calls.values()) if service == answer.service]
         if address in its and asks.pop(i, None):
@@ -1298,7 +1300,7 @@ class Base(BaseHTTPRequestHandler):
         except OSError:  # the client hung up first
             pass
 
-    def ask(self, text, body, wait=230, *, pool, began=None, **where):
+    def ask(self, text, body, wait=230, *, pool, began=None, most=None, **where):
         """{title, options: [names], text?, file?, wait?} -> buttons in the assistant's chat (else the keeper's) -> {"choice": index, or null if no answer in time; "wrote": true if they wrote instead}."""
         began, file, shown = began or time.time(), None, []
         if not pool.acquire(False):  # a looping bot or service must not hold threads or flood the owner
@@ -1318,7 +1320,7 @@ class Base(BaseHTTPRequestHandler):
                     raise ValueError
                 text += "".join(f"\nWith the file {quoted(seen(f['name']))}, {f['size'] / 1e6:.0f} MB: too big to show here." for f in shown if f["data"] is None)
                 shown = [f for f in shown if f["data"] is not None]
-            wait = min(wait, max(1, int(wait if req.get("wait") is None else req["wait"])))
+            wait = min(most or wait, max(1, int(wait if req.get("wait") is None else req["wait"])))
             if req.get("text") is not None:  # what will be done, exactly
                 if not isinstance(req["text"], str) or len(req["text"]) > TEXT_MAX:
                     raise ValueError
@@ -1510,7 +1512,7 @@ class Api(Base):
             req = urllib.request.Request(e["url"] + "/mcp", body, {
                 **headers, "X-Call": call, **({"X-Session": me} if me else {}), "Authorization": f"Bearer {services().get(name, {}).get('keys', {}).get('ASSISTANT', '')}"})  # no token yet: refused
             def go():
-                with plain(req, timeout=300) as r:
+                with plain(req, timeout=400) as r:  # the owner may take 5 minutes to answer
                     return r.status, r.headers.get("Content-Type"), r.read()
             code, ctype, body = starting(go)  # right after a (re)start the service may not listen yet
         except urllib.error.HTTPError as err:
@@ -1560,6 +1562,10 @@ class Svc(Base):
             return self.new_file(me, mail.BIG) if me else self.reply(404)
         if self.path not in ("/ask", "/offer") or not name or not OWNER:
             return self.reply(404)
+        me, _ = self.of_call()
+        callers = [me] if me else [a for service, a, _ in list(calls.values()) if service == name]
+        if self.path == "/ask" and any(spoke.get(a if MAIL.at(a)["topic"] else "main", 0) > svc_asked.get(name, 0) for a in callers):
+            svc_quiet.pop(("/ask", name), None)  # the owner wrote since, in the chat where it asks: "send it again"
         if svc_quiet.get((self.path, name), 0) > time.time():  # the owner didn't answer its last question, or just got an offer: not again for a while
             hour = lambda t: time.strftime("%H:%M", time.localtime(t))  # the owner's; until: rounded up
             return self.reply(429, json.dumps({"refused": "unanswered", "until": hour(svc_quiet["/ask", name] + 59), "asked": hour(svc_asked[name])}).encode() if self.path == "/ask" else b"")
@@ -1573,8 +1579,7 @@ class Svc(Base):
         body = self.rfile.read(min(n, 20000 if self.path == "/offer" else 1_000_000)).decode(errors="replace")
         if self.path == "/offer":
             return self.offer(name, title, body)
-        me, _ = self.of_call()
-        if self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began, asker=(name, me), **(thread(me) if me else {})) is None:
+        if self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began, most=300, asker=(name, me), **(thread(me) if me else {})) is None:
             svc_asked[name], svc_quiet["/ask", name] = began, time.time() + 600
 
     def offer(self, name, title, body):
