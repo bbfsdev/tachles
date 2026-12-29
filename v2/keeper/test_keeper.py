@@ -236,6 +236,9 @@ for n in ("quiet", "other"): K["MAIL"].run("INSERT INTO addresses (address, type
 check("no answer, then the owner writes: asks again, but only once more by itself", again("main", "main") == (429, 200, 429))
 check("... they wrote to another session, or not at all: still refused", again("main", "main/other") == again("main", None) == (429, 429, 429))
 check("... a task without a topic asks in the main chat: words there count", again("main/quiet", "main") == (429, 200, 429))
+waits = []; real_choose = K["choose"]; K["choose"] = lambda t, o, wait, **k: waits.append(round(wait)) or 0
+for w in (300, 999, None): ask("ADM", {"title": "Long?", "wait": w, "options": ["Send"]})
+K["choose"] = real_choose; check("a service may give the owner 5 minutes, not more; 2 if it doesn't say", waits == [300, 300, 120])
 check("... the closed question says how to get it again", any(x[0] == "editMessageText" and "To be asked again, write to your assistant" in x[1] for x in sent))
 # the owner writes instead of tapping: only the question that session waits for closes
 def written(me, wait=20, service="fake"):
@@ -386,7 +389,8 @@ check("it runs as long as it is open, with no mail too", [s["address"] for s in 
 owner("hello", 501); check("its topic takes nothing meanwhile", intopic("write there, " + LINK) and not MAIL.said("main/a"))
 check("a line for the owner: not to Telegram", tool("show", me="main/a", text="x").startswith("refused")); f = MAIL.put_file("main/a", "r.txt", b"r")
 check("... a file: to the main chat", tool("show", me="main/a", text="report", file=f) == "shown" and any(m == "sendDocument" and p.get("message_thread_id") == 900 for m, p in topics))
-check("hiding itself: only when the owner wrote there", tool("hide", me="main/a", address="main/a").startswith("refused") and app({"spoke": True}) == 200 and tool("hide", me="main/a", address="main/a").startswith("hidden") and inmain("you archive it there: " + LINK))
+K["spoke"].clear()
+check("hiding itself: only when the owner wrote there (then a service may ask again too)", tool("hide", me="main/a", address="main/a").startswith("refused") and not K["spoke"] and app({"spoke": True}) == 200 and list(K["spoke"]) == ["main/a"] and tool("hide", me="main/a", address="main/a").startswith("hidden") and inmain("you archive it there: " + LINK))
 check("hidden: it ends there, and doesn't start by itself", app({}) == 401 and MAIL.at("main/a")["status"] == "waiting" and "main/a" not in [s["address"] for s in MAIL.waiting(["main"])])
 MAIL.turn("main/a", False); tool("app", address="main/a"); app({"link": LINK}); check("main hides it: told what stays there", "until the owner archives it there: " + LINK in tool("hide", address="main/a"))
 tool("app", address="main/a"); app({"link": LINK}); MAIL.set_topic("main/a", None); check("its topic asked for: back in Telegram", "no longer open in claude.ai" in ask("main/a") and app({}) == 401 and MAIL.at("main/a")["topic"] == 501)

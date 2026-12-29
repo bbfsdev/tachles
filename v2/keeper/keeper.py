@@ -129,7 +129,7 @@ def tg(method, token=None, file=None, **params):
                 wait = json.load(e)["parameters"]["retry_after"]
             except Exception:  # it didn't say how long
                 pass
-            if wait > 30:  # an open question must end before the bot gives up on it (300 s)
+            if wait > 30:  # an open question must end before its asker gives up on it
                 raise
             time.sleep(wait)
         except OSError as e:  # the connection dropped: again; not after a timeout (long enough), polling (goes on by itself) or a new topic (there could be two)
@@ -1473,7 +1473,10 @@ class Api(Base):
             return self.reply(401)
         if self.path == "/app":
             q = json.loads(text)
-            return self.reply(200 if MAIL.in_app(me, q.get("link"), bool(q.get("spoke"))) else 401)
+            ok = MAIL.in_app(me, q.get("link"), bool(q.get("spoke")))
+            if ok and q.get("spoke"):  # in claude.ai: a service may ask again; an open question stays, it may be about these words
+                spoke[me] = time.time()
+            return self.reply(200 if ok else 401)
         if self.path == "/ask":
             return self.ask("The bot asks" if me == "main" else f"Session {me} asks", text, pool=svc_slots.setdefault(("bot", me), threading.BoundedSemaphore(3)), **thread(me))  # stays under the bridge's 300 s fetch limit
         where, asked = thread(me), me == "main" or MAIL.answering(me)
@@ -1562,21 +1565,21 @@ class Svc(Base):
             return self.new_file(me, mail.BIG) if me else self.reply(404)
         if self.path not in ("/ask", "/offer") or not name or not OWNER:
             return self.reply(404)
+        n = max(0, int(self.headers.get("Content-Length") or 0))
+        body = self.rfile.read(min(n, 20000 if self.path == "/offer" else 1_000_000)).decode(errors="replace")  # first: a slow one can't pass the pause below
         me, _ = self.of_call()
         callers = [me] if me else [a for service, a, _ in list(calls.values()) if service == name]
-        if self.path == "/ask" and any(spoke.get(a if MAIL.at(a)["topic"] else "main", 0) > svc_asked.get(name, 0) for a in callers):
+        if self.path == "/ask" and any(spoke.get(w, 0) > svc_asked.get(name, 0) for a in callers for w in (a, a if MAIL.at(a)["topic"] else "main")):
             svc_quiet.pop(("/ask", name), None)  # the owner wrote since, in the chat where it asks: "send it again"
         if svc_quiet.get((self.path, name), 0) > time.time():  # the owner didn't answer its last question, or just got an offer: not again for a while
             hour = lambda t: time.strftime("%H:%M", time.localtime(t))  # the owner's; until: rounded up
             return self.reply(429, json.dumps({"refused": "unanswered", "until": hour(svc_quiet["/ask", name] + 59), "asked": hour(svc_asked[name])}).encode() if self.path == "/ask" else b"")
         if self.path == "/offer":
             svc_quiet["/offer", name] = time.time() + 60  # now, not once sent: offers sent at the same time count too
-        n = max(0, int(self.headers.get("Content-Length") or 0))
         try:
             title = bot_catalog()[name]["title"]
         except Exception:  # the installer is down: still asks
             title = name
-        body = self.rfile.read(min(n, 20000 if self.path == "/offer" else 1_000_000)).decode(errors="replace")
         if self.path == "/offer":
             return self.offer(name, title, body)
         if self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began, most=300, asker=(name, me), **(thread(me) if me else {})) is None:
