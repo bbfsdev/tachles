@@ -20,6 +20,8 @@ FIELDS = {  # what a task is, as in v1 -> what it looks like
     "status": "|".join(STATUSES), "size": r".{1,200}", "blocked_by": r".{1,200}"}
 OWN = {"status", "size", "blocked_by"}  # what a task may change itself; the rest is its goal
 OPENS = 5  # new sessions without a word from the owner
+APPS = 12  # open in claude.ai at once: each runs all the time, about 300 MB
+OPENING = "opening"
 SHOWS = 10  # texts, files and topics a session shows the owner without a word from them
 FILES = 200_000_000  # bytes the files one session made may take
 ALL_FILES = 1_000_000_000  # ... and all files together: then the longest unused go
@@ -66,7 +68,7 @@ class Mailbox:
         self.leaving = threading.Lock()  # one hide or close at a time: Telegram is asked in the middle
         with self.together():
             have = {c["name"] for c in self.rows("SELECT name FROM pragma_table_info('addresses')")}
-            for c in {"topic", *FIELDS, "ended", "proof"} - have:  # topic: the owner's Telegram topic for it; ended: how it was closed; proof: the message that says it's done, not answered yet
+            for c in {"topic", "app", *FIELDS, "ended", "proof"} - have:  # topic: the owner's Telegram topic for it; app: its link in the AI's own app (claude.ai), while it is open there (OPENING: not up yet); ended: how it was closed; proof: the message that says it's done, not answered yet
                 self.run(f'ALTER TABLE addresses ADD COLUMN "{c}"')
             self.run("UPDATE addresses SET done_when = nullif(trim(done_when), '')")  # it is compared word for word
             if moved := "size" not in {c["name"] for c in self.rows("SELECT name FROM pragma_table_info('files')")}:
@@ -86,6 +88,7 @@ class Mailbox:
         self.tell = lambda address, text: None  # the keeper's word in that topic
         self.on_show = lambda text, file, topic: None  # a session shows the owner something
         self.on_topic = lambda address: None  # the owner wants to talk to it directly
+        self.on_app = lambda address, link: None  # it is open there: tell the owner
         self.on_done = lambda message, address, text: None  # ask the owner whether it is done
         self.on_closed = lambda address, title, done_when, text: None  # it closed by itself: tell the owner
         self.on_leave = lambda address, text: None  # its topic goes; text: for the owner, in the main chat
@@ -199,7 +202,7 @@ class Mailbox:
         return main
 
     def waiting(self, running, failed=()):
-        """Sessions to start: main always, another one when it has new mail, or once more when it failed. failed: those whose
+        """Sessions to start: main always, another one when it has new mail or is open in the app, or once more when it failed. failed: those whose
         process just ended with an error."""
         with self.together():
             for a in self.rows("SELECT * FROM addresses WHERE address != 'main' AND closed IS NULL"):
@@ -208,13 +211,14 @@ class Mailbox:
                 elif a["address"] in failed:
                     self.run("UPDATE addresses SET busy = 0, cuts = 1 WHERE address = ?", a["address"])
             want = {"main", *(r["recipient"] for r in self.rows("SELECT recipient FROM mail WHERE status = 'new'")),
-                    *(a["address"] for a in self.rows("SELECT address FROM addresses WHERE busy OR cuts"))} - set(running)
-            return [a for a in self.rows("SELECT address, type, title, parent, ai, key FROM addresses WHERE closed IS NULL ORDER BY address != 'main'") if a["address"] in want]
+                    *(a["address"] for a in self.rows("SELECT address FROM addresses WHERE busy OR cuts OR app"))} - set(running)
+            return [a for a in self.rows("SELECT address, type, title, parent, ai, key, app FROM addresses WHERE closed IS NULL ORDER BY address != 'main'") if a["address"] in want]
 
     def give_up(self, a):
         """It failed twice in a row: it waits for a new message, and its parent is told."""
         self.restatus("unread", "keeper", "recipient = ? AND (status = 'new' OR status = 'read' AND kind IN ('question', 'task') OR status = 'taken' AND kind = 'said')", a["address"])  # told again, but only when something new comes
         self.turn(a["address"], False)
+        self.run("UPDATE addresses SET app = NULL WHERE address = ?", a["address"])
         self.put("keeper", a["parent"], "keeper", "note", f"{a['address']} failed twice in a row (an error, or no end after 15 minutes) and stopped. Its messages stay open. A new message makes it try again.", "new", "keeper")
         self.tell(a["address"], "This failed twice in a row and stopped. Write here to try again.")
 
@@ -403,7 +407,7 @@ class Mailbox:
             """SELECT * FROM addresses WHERE closed IS NULL AND (? IN ('open', status, pri) OR ? = parent AND ? != 'main') ORDER BY address != 'main', ifnull(pri, ''), ifnull("order", 999) + 0, since, address""", which, which, which)
         brief = lambda a: {k: v for k, v in {
             "address": a["address"], "title": a["title"], "pri": a["pri"], "order": a["order"], "status": a["ended"] or "done" if a["closed"] else a["status"], "since": a["since"], "asker": a["asker"], "size": a["size"], "blocked_by": a["blocked_by"],
-            "state": "closed" if a["closed"] else "working" if a["busy"] else "idle", "you": a["address"] == me, "closed": a["closed"] and time.strftime("%Y-%m-%d %H:%M", time.localtime(a["closed"])), "updated": a["type"] == "task" and not a["closed"] and time.strftime("%Y-%m-%d %H:%M", time.localtime(self.row("SELECT ifnull(max(time), 0) AS t FROM updates WHERE address = ?", a["address"])["t"])), "has_topic": bool(a["topic"]), "asks_if_done": bool(a["proof"])}.items() if v}
+            "state": "closed" if a["closed"] else "working" if a["busy"] else "idle", "you": a["address"] == me, "closed": a["closed"] and time.strftime("%Y-%m-%d %H:%M", time.localtime(a["closed"])), "updated": a["type"] == "task" and not a["closed"] and time.strftime("%Y-%m-%d %H:%M", time.localtime(self.row("SELECT ifnull(max(time), 0) AS t FROM updates WHERE address = ?", a["address"])["t"])), "has_topic": bool(a["topic"]), "in_app": a["app"], "asks_if_done": bool(a["proof"])}.items() if v}
         if not one:
             return [brief(a) for a in found]
         news = self.rows("SELECT * FROM updates u WHERE address = ? AND (text NOT LIKE 'checked:%' OR id = (SELECT max(id) FROM updates WHERE address = u.address)) ORDER BY id DESC LIMIT 30", which)[::-1]  # of the daily checks only the last
@@ -483,7 +487,7 @@ class Mailbox:
             with self.together():
                 self.run("UPDATE addresses SET proof = NULL, done_when = NULL, status = 'preparing' WHERE address = ?", a["address"])
                 self.log(a["address"], "owner", "not done yet")
-                self.hear(a["address"], f"[keeper] The owner was asked whether this is done and tapped: Not yet. If you don't know what is missing, ask them (it is the new done_when): {'here' if a['topic'] else 'through ' + a['parent']}.", "keeper")
+                self.hear(a["address"], f"[keeper] The owner was asked whether this is done and tapped: Not yet. If you don't know what is missing, ask them (it is the new done_when): {'here' if a['topic'] or a['app'] else 'through ' + a['parent']}.", "keeper")
         return a
 
     def open(self, me, type, name, title, text, parent=None, **fields):
@@ -530,26 +534,35 @@ class Mailbox:
 
     def leave(self, me, a, text, quiet=False):
         """Its topic goes; main tells the owner itself. quiet: it closed by itself, told elsewhere; only what the owner wrote and got no answer to is said."""
-        if not a["topic"]:
-            return
+        archive = f" In claude.ai it stays in the list until the owner archives it there: {a['app']}" * str(a["app"]).startswith("https")
+        if not a["topic"] and not a["app"]:
+            return ""
         lost = self.row("""SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND (status IN ('new', 'unread') OR status = 'taken' AND ?
             AND NOT EXISTS (SELECT 1 FROM messages s WHERE s.sender = mail.recipient AND s.kind = 'shown' AND s.id > mail.id))""", a["address"], quiet or me != a["address"])
-        text = f"{a['address']} {text}" + " What you wrote there last was not answered." * bool(lost)
+        text = f"{a['address']} {text}" + " What you wrote there last was not answered." * bool(lost and a["topic"]) + archive.replace("the owner archives", "you archive")
         try:
-            self.on_leave(a["address"], text if lost or me != "main" and not quiet else "")
+            self.on_leave(a["address"], text if lost and a["topic"] or archive and quiet or me != "main" and not quiet else "")
         except Exception as e:  # Telegram's answer
             self.run("UPDATE addresses SET closed = ?, ended = ? WHERE address = ?", a["closed"], a["ended"], a["address"])
             raise Refused(f"its topic couldn't be deleted ({type(e).__name__}), so nothing changed: try again")
+        self.leave_app(a)
+        return archive
+
+    def leave_app(self, a):
+        """Not open there any more: it ends, after its last words; that isn't a turn cut off."""
+        if a["app"]:
+            self.run("UPDATE addresses SET app = NULL WHERE address = ?", a["address"])
+            self.turn(a["address"], False)
 
     def hide(self, me, address):
         """Not now: no topic, still open, waiting (as v1's hide)."""
         with self.leaving:
             if (a := self.may_leave(me, address))["closed"]:
                 raise Refused("it is closed already; closing it again removes its topic")
-            self.leave(me, a, "is hidden, not closed. Ask here to open it.")
+            archive = self.leave(me, a, "is hidden, not closed. Ask here to open it.")
             self.run("UPDATE addresses SET status = 'waiting', proof = NULL WHERE address = ?", address)
             self.log(address, me, "hidden")
-        return "hidden"
+        return "hidden" + archive
 
     def none_under(self, address):
         if still := self.rows("SELECT address FROM addresses WHERE parent = ? AND closed IS NULL", address):
@@ -571,12 +584,12 @@ class Mailbox:
                 self.none_under(address)
                 ended = f"{how} {why}" if how == "merged-into" else f"{how}: {why}" if why else f"{how} (said by {me})"
                 self.run("UPDATE addresses SET closed = ?, ended = ? WHERE address = ? AND closed IS NULL", time.time(), ended, address)
-            self.leave(me, a, "is closed. Ask here to open it again.", quiet=bool(met))
+            archive = self.leave(me, a, "is closed. Ask here to open it again.", quiet=bool(met))
             self.turn(address, False)
             if not a["closed"]:
                 self.run("UPDATE addresses SET proof = NULL WHERE address = ?", address)
                 self.log(address, me, ended)
-        return "closed"
+        return "closed" + archive
 
     def shown(self, me, text, file=None):
         with self.together():
@@ -587,8 +600,12 @@ class Mailbox:
     def show(self, me, text="", file=None):
         """To the owner, in its topic (main: in the main chat)."""
         with self.together():
-            topic = self.at(me)["topic"]
-            if me != "main" and not topic:
+            topic, app = (a := self.at(me))["topic"], a["app"]
+            if app and file is None:
+                raise Refused("the owner has you open in claude.ai: write it there, as your answer")
+            if app:
+                topic = self.at("main")["topic"]
+            elif me != "main" and not topic:
                 raise Refused("the owner has no topic open for you: send it to your parent")
             f = file is not None and self.take_file(me, file)
             if not f and (file is not None or not str(text).strip()):
@@ -609,14 +626,44 @@ class Mailbox:
         if me != "main" or address == "main" or self.at(address)["closed"]:
             raise Refused("only main opens a topic, for an open project or task")
         self.shown(me, f"topic {address}")
-        had = self.at(address)["topic"]
+        had = (a := self.at(address))["topic"]
         try:
             self.on_topic(address)
         except Exception as e:  # Telegram's answer
             raise Refused(f"it couldn't be opened: {type(e).__name__}")
         if not had:  # no longer hidden
             self.run("UPDATE addresses SET status = 'preparing' WHERE address = ? AND status = 'waiting'", address)
-        return f'Its topic is "{address}", in the list of topics of this chat (the panel icon).'
+        self.leave_app(a)
+        return f'Its topic is "{address}", in the list of topics of this chat (the panel icon).' + " It is no longer open in claude.ai." * bool(a["app"])
+
+    def app(self, me, address):
+        """The owner asked main for it: a project or a task open in claude.ai (bot/app.js), until they hide or close it, or want its topic."""
+        with self.together():
+            if me != "main" or address == "main" or (a := self.at(address))["closed"]:
+                raise Refused("only main opens one there, an open project or task")
+            if str(a["app"]).startswith("https"):
+                return f"It is open there already: {a['app']}"
+            if len(others := self.rows("SELECT address FROM addresses WHERE app IS NOT NULL AND address != ?", address)) >= APPS:
+                raise Refused(f"{APPS} are open there, each takes memory: the owner hides or closes one first, or takes it to a topic: " + ", ".join(o["address"] for o in others))
+            self.run("UPDATE addresses SET app = ?, status = CASE status WHEN 'waiting' THEN 'preparing' ELSE status END WHERE address = ?", OPENING, address)
+            if not self.row("SELECT 1 FROM mail WHERE recipient = ? AND status = 'new'", address):  # e.g. just opened: its task comes first
+                self.hear(address, "[keeper] The owner opened you in claude.ai and reads all you write there. In two or three lines: where this stands, and what you need from them, if anything.", "keeper")
+        return "It opens in claude.ai, after what it is doing now. The keeper gives the owner the link here in a moment: don't wait for it, and don't look for it."
+
+    def in_app(self, me, link=None, spoke=False):
+        """From bot/app.js: its link, the owner wrote there. -> is it still to be open there?"""
+        with self.together():
+            if not (a := self.at(me))["app"]:
+                return False
+            if new := link != a["app"] and re.fullmatch(r"https://claude\.ai/code/session_\w{1,100}", str(link)):
+                self.run("UPDATE addresses SET app = ? WHERE address = ?", link, me)
+            if spoke:  # as in a topic: what they ask for there, it may do
+                self.status(self.put("owner", me, "owner", "said", "(what they wrote last in claude.ai, above)", "new", "owner"), "taken", me)
+                self.owner_spoke(me)
+                self.turn(me, True)
+        if new:
+            self.on_app(me, link)
+        return True
 
     def set_max(self, address, n):
         """The owner's setting: messages in one conversation without them."""
@@ -675,6 +722,7 @@ TOOLS = [
          how={"type": "string", "enum": ["done", "canceled", "merged-into"]}, why={**TEXT, "description": "done: what shows it; canceled: the reason; merged-into: the other's address"}),
     tool("hide", "Put a project or a task away for later, when the owner asks: its topic is deleted as with close, but it stays open, waiting.", ("address",), address=TEXT),
     tool("topic", "Main only, when the owner asks to open a task or a project, or to talk to it: gives it its own topic in their chat, or a word in the one it has.", ("address",), address=TEXT),
+    tool("app", "Main only, when the owner asks to open a task or a project in claude.ai (to work there, on the computer or in the Claude app): it goes on there, not in its topic, until they hide or close it or ask for its topic. who shows the link of each (in_app).", ("address",), address=TEXT),
     tool("show", "Show the owner a file or a line of progress now, in your topic (the main chat: there). Your answer to what they wrote reaches them by itself: don't show it. After a [mailbox] line only a short line does: show a result they wait for.",
          text=TEXT, file={**NUMBER, "description": "a file's number from: mailfile put <path>"}),
 ]

@@ -4,13 +4,14 @@ const { fork } = require('child_process');
 const fs = require('fs');
 
 const { KEEPER_URL: keeper, BOT_KEY: key, ...env } = process.env;
-const running = new Map(), MAX = env.MAX_SESSIONS || 6;  // about 300 MB each while running
+const running = new Map(), apps = new Set(), MAX = env.MAX_SESSIONS || 6;  // about 300 MB each while running; those open in the app don't count, the keeper limits them
 let failed = [];
 const pause = ms => new Promise(ok => setTimeout(ok, ms));
 
 function start(s) {
   console.log(`start ${s.address}`);
-  running.set(s.address, fork('/app/bridge.js', [], { env: { ...env, KEEPER_URL: keeper, SESSION: JSON.stringify(s) } })
+  if (s.app) apps.add(s.address); else apps.delete(s.address);
+  running.set(s.address, fork(s.app ? '/app/app.js' : '/app/bridge.js', [], { env: { ...env, KEEPER_URL: keeper, SESSION: JSON.stringify(s) } })
     .on('error', e => { console.log(`${s.address}: ${e.message}`); running.delete(s.address); })
     .on('exit', async code => {
       console.log(`end ${s.address}: ${code}`);
@@ -30,7 +31,7 @@ function start(s) {
         .catch(e => { failed.push(...told); throw e; });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const wanted = await r.json();
-      for (const s of wanted) if (s.address === 'main' || running.size < MAX) start(s);
+      for (const s of wanted) if (s.address === 'main' || s.app || [...running.keys()].filter(a => !apps.has(a)).length < MAX) start(s);
       if (wanted.some(s => !running.has(s.address))) {  // no place: the idle ones end early
         for (const child of running.values()) child.connected && child.send('full', () => {});  // it may just be ending
         await pause(5e3);

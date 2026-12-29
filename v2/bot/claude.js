@@ -1,10 +1,14 @@
+const fs = require('fs');
+
+const LIMITS = ['WebFetch', 'EnterPlanMode', 'ExitPlanMode'];
+
 // What is Claude's own: how it starts, its limits, its modes and its tools' names. Another AI = another file like this one.
 module.exports = {
   command: 'claude-agent-acp',
   // The limits, given to each session too: an organization's own settings replace the image's managed-settings.json.
   // Its own settings files don't count: the bot can write those, and an allow rule or a hook in one would widen its limits.
   // No plan mode: leaving it would end auto mode.
-  _meta: { claudeCode: { options: { disallowedTools: ['WebFetch', 'EnterPlanMode', 'ExitPlanMode'], settingSources: [], allowDangerouslySkipPermissions: false } } },
+  _meta: { claudeCode: { options: { disallowedTools: LIMITS, settingSources: [], allowDangerouslySkipPermissions: false } } },
   // The sorter reads what strangers wrote: no tools at all, nothing kept, a cheaper model
   sorter: { claudeCode: { options: { tools: [], settingSources: [], allowDangerouslySkipPermissions: false, model: 'sonnet', persistSession: false } } },
   modes: { unasked: 'auto', ask: 'default' },
@@ -18,4 +22,32 @@ module.exports = {
     service: name.match(/^mcp__(.+?)__/)?.[1],
     writes: ['Write', 'Edit'].includes(name) ? i.file_path : undefined,
   }),
+  // Open in claude.ai (app.js): the same conversation as a regular session with Remote Control
+  app: {
+    command: 'claude',
+    env: ({ CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, ...env }) => env,  // it turns Remote Control off too
+    args: ({ id, old, name, servers, about }) => [old ? '--resume' : '--session-id', id, '--name', name, '--remote-control', name,
+      '--permission-mode', 'auto', '--setting-sources', '', '--strict-mcp-config', '--append-system-prompt', about,
+      '--mcp-config', JSON.stringify({ mcpServers: Object.fromEntries(servers.map(({ name, headers, ...s }) => [name, { ...s, headers: Object.fromEntries(headers.map(h => [h.name, h.value])) }])) }),
+      '--tools', 'Agent,AskUserQuestion,Bash,Edit,Glob,Grep,Read,Skill,ToolSearch,WebSearch,Write', '--disallowedTools', LIMITS.join(),
+      '--allowedTools', ['WebSearch', 'Bash(catalog:*)', 'Bash(mailfile:*)', ...servers.map(s => `mcp__${s.name}`)].join()],
+    file: (id, cwd) => `${process.env.HOME}/.claude/projects/${cwd.replace(/[^a-zA-Z0-9]/g, '-')}/${id}.jsonl`,
+    prepare(cwd) {  // what it asks at its first start, answered before
+      const f = `${process.env.HOME}/.claude.json`, c = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f)) : {};
+      if (c.hasCompletedOnboarding && c.projects?.[cwd]?.hasTrustDialogAccepted) return;
+      const projects = { ...c.projects, [cwd]: { ...c.projects?.[cwd], hasTrustDialogAccepted: true } };
+      fs.writeFileSync(`${f}.new`, JSON.stringify({ theme: 'dark', ...c, hasCompletedOnboarding: true, projects }, null, 2), { mode: 0o600 });
+      fs.renameSync(`${f}.new`, f);
+    },
+    line(m) {  // of its transcript -> { link, said, owner, end }
+      const c = m.message?.content, text = typeof c === 'string' ? c : c?.filter?.(b => b.type === 'text').map(b => b.text).join('\n');
+      const stopped = m.type === 'user' && /^\[Request interrupted/.test(text);
+      return {
+        link: m.bridgeSessionId && `https://claude.ai/code/session_${m.bridgeSessionId.replace(/^[a-z]+_/, '')}`,
+        said: m.type === 'user' && !m.isMeta && !m.isSidechain && !stopped && text,
+        owner: m.promptSource !== 'system',  // e.g. a sub-agent that ended
+        end: stopped || m.type === 'assistant' && !m.isSidechain && m.message.stop_reason && m.message.stop_reason !== 'tool_use',
+      };
+    },
+  },
 };

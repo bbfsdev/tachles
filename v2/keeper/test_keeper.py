@@ -283,9 +283,9 @@ check("still busy the third time: gives up", busy("sendMessage", *[(429, 0)] * 5
 check("told to wait too long, a refused message, the poller, an edit: no retry", [busy("sendMessage", (429, 31)), busy("sendMessage", (400, None)), busy("getUpdates", (502, None)), busy("editMessageText", (429, 0))] == [(429, 1), (400, 1), (502, 1), (429, 1)])
 B = ThreadingHTTPServer(("127.0.0.1", 0), K["Api"]); threading.Thread(target=B.serve_forever, daemon=True).start()
 MAIL = K["MAIL"]; key = lambda a: MAIL.row("SELECT key FROM addresses WHERE address = ?", a)["key"]
-def api(path, body=None, me="main", k=None):
+def api(path, body=None, me="main", k=None, headers={}):
     try:
-        with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{B.server_port}{path}", body, {"Authorization": f"Bearer {k or key(me)}"}), timeout=20) as r: return r.status, r.read().decode()
+        with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{B.server_port}{path}", body, {"Authorization": f"Bearer {k or key(me)}", **headers}), timeout=20) as r: return r.status, r.read().decode()
     except K["urllib"].error.HTTPError as e: return e.code, ""
 json.dump({**json.load(open(svcfile)), "claude": {"keys": {"BOT_KEY": "BOT"}}}, open(svcfile, "w"))
 check("no key or a wrong one: nothing", {api(p, b, k="wrong")[0] for p, b in (("/next", None), ("/wake?running=", None), ("/reply", b"x"), ("/ask", b"{}"), ("/file?name=x", b"x"), ("/file/1", None), ("/mcp/mailbox", b"{}"))} == {401})
@@ -343,6 +343,27 @@ t = threading.Thread(target=lambda: K["choose"]("a service asks", ["Yes"], 8, ai
 check("in view, made only by the keeper", ("setMySettings", {"has_topics_enabled": True, "has_topic_sidebar": True, "allows_users_to_create_topics": False}) in topics)
 owner("who are you", 999); check("a topic of no task: said so there", wait(lambda: any(p.get("message_thread_id") == 999 and "belongs to no task" in p["text"] for m, p in topics if m == "sendMessage")))
 K["TG"] = f"http://127.0.0.1:{T.server_port}"; codes.clear(); hits.clear(); K["tg"] = real_tg; MAIL.show("main/a", "the \"list\"", MAIL.put_file("main/a", 'a"b.txt', b"x")); check("a file for the owner", hits == ["/bott/sendDocument"]); K["tg"] = tg2
+# open in claude.ai
+LINK = "https://claude.ai/code/session_01Ab"; X = {"X-App": "1"}
+def app(what, me="main/a"): return api("/app", json.dumps(what).encode(), me=me)[0]
+def tool(name, me="main", **a): r = json.loads(api("/mcp/mailbox", json.dumps({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": name, "arguments": a}}).encode(), me=me)[1])["result"]; return ("refused: " if r["isError"] else "") + r["content"][0]["text"]
+check("not open there: nothing to tell", app({"link": LINK}) == 401 and api("/next", me="main/a", headers=X)[0] == 401)
+check("only main opens one there, not itself", tool("app", me="main/a", address="main/a").startswith("refused") and tool("app", address="main").startswith("refused"))
+MAIL.read("main/a"); MAIL.turn("main/a", False); topics.clear(); r = tool("app", address="main/a")
+check("main opens it there: started again, that way, with its name", "It opens in claude.ai" in r and api("/next", me="main/a")[0] == 401 and [(s["name"], bool(s["app"])) for s in json.loads(api("/wake?running=main", k="BOT")[1]) if s["address"] == "main/a"] == [("main/a", True)])
+check("a link of another site isn't one", app({"link": "https://evil.example/code/session_1"}) == 200 and not inmain("evil", 0.2) and MAIL.at("main/a")["app"] == "opening")
+check("its link: the owner gets it, once", app({"link": LINK}) == 200 and inmain(LINK) and app({"link": LINK}) == 200 and sum(LINK in p.get("text", "") for m, p in topics) == 1 and LINK in tool("app", address="main/a") and LINK in tool("who", which="main/a"))
+check("it is asked where it stands", "[keeper] The owner opened you in claude.ai" in api("/next?fresh", me="main/a", headers=X)[1])
+MAIL.turn("main/a", False); owner("hello", 501); check("its topic takes nothing meanwhile", intopic("write there, " + LINK) and not MAIL.said("main/a"))
+check("a line for the owner: not to Telegram", tool("show", me="main/a", text="x").startswith("refused")); f = MAIL.put_file("main/a", "r.txt", b"r")
+check("... a file: to the main chat", tool("show", me="main/a", text="report", file=f) == "shown" and any(m == "sendDocument" and p.get("message_thread_id") == 900 for m, p in topics))
+check("hiding itself: only when the owner wrote there", tool("hide", me="main/a", address="main/a").startswith("refused") and app({"spoke": True}) == 200 and tool("hide", me="main/a", address="main/a").startswith("hidden") and inmain("you archive it there: " + LINK))
+check("hidden: it ends there, and doesn't start by itself", app({}) == 401 and MAIL.at("main/a")["status"] == "waiting" and "main/a" not in [s["address"] for s in MAIL.waiting(["main"])])
+MAIL.turn("main/a", False); tool("app", address="main/a"); app({"link": LINK}); check("main hides it: told what stays there", "until the owner archives it there: " + LINK in tool("hide", address="main/a"))
+tool("app", address="main/a"); app({"link": LINK}); MAIL.set_topic("main/a", None); check("its topic asked for: back in Telegram", "no longer open in claude.ai" in ask("main/a") and app({}) == 401 and MAIL.at("main/a")["topic"] == 501)
+tool("app", address="main/a"); MAIL.waiting(["main"], ["main/a"]); MAIL.waiting(["main"], ["main/a"]); check("it can't open twice in a row: given up, not tried for ever", MAIL.at("main/a")["app"] is None)
+K["mail"].APPS = 0; check("not too many at once", "each takes memory" in tool("app", address="main/a")); K["mail"].APPS = 12
+MAIL.read("main"); MAIL.started("main/a"); MAIL.said("main/a"); MAIL.turn("main/a", False); topics.clear()
 MAIL.close("main", "main/a"); check("closed: its topic goes", MAIL.at("main/a")["topic"] is None and ("deleteForumTopic", {"chat_id": "1", "message_thread_id": 501}) in topics and not inmain("is closed", 0.1))
 REOPEN = lambda: MAIL.run("UPDATE addresses SET closed = NULL, done_when = NULL WHERE address = 'main/a'"); REOPEN(); MAIL.set_topic("main/a", 501); MAIL.hear("main/a", "close this task"); MAIL.said("main/a"); MAIL.close("main/a", "main/a")
 check("closed in its topic: the main chat is told", inmain("main/a is closed") and MAIL.at("main/a")["topic"] is None); REOPEN()

@@ -840,9 +840,13 @@ def username(token):
 topics_lock = threading.Lock()
 
 
+def named(address):
+    return os.environ.get("NAME_PREFIX", "") + address  # beside another assistant: whose sessions are these
+
+
 def new_topic(address):
     tg("setMySettings", has_topics_enabled=True, has_topic_sidebar=True, allows_users_to_create_topics=False)  # topics in the owner's chat, always in view, made and deleted only here
-    topic = tg("createForumTopic", chat_id=OWNER, name=(os.environ.get("NAME_PREFIX", "") + address)[:128])["message_thread_id"]  # NAME_PREFIX: beside another assistant, whose sessions are these
+    topic = tg("createForumTopic", chat_id=OWNER, name=named(address)[:128])["message_thread_id"]
     MAIL.set_topic(address, topic)
     return topic
 
@@ -875,6 +879,13 @@ def open_topic(address):
 
 
 MAIL.on_topic = open_topic
+
+
+def in_app(address, link):
+    bg(keeper_says, f"{address} is open in claude.ai:\n{link}\nWrite to it there. When you are done, tell me here or there to hide or close it.", **thread("main"))
+
+
+MAIL.on_app = in_app
 
 
 def drop_topic(address, text):
@@ -924,6 +935,8 @@ def on_words(text, **where):
             bg(main_topic)
         inbox.put(text)
         MAIL.owner_spoke()
+    elif a and a["app"]:
+        bg(keeper_says, "This is open in claude.ai now: write there, " + (f"{a['app']}\n" if a["app"].startswith("https") else "the link comes in the main chat. ") + "To go on here, ask for its topic in the main chat.", **where)
     elif a and not a["closed"]:
         MAIL.hear(a["address"], text)
     else:
@@ -1340,7 +1353,7 @@ class Base(BaseHTTPRequestHandler):
 class Api(Base):
     """For the bot. start.js, with the bot's key: GET /wake waits for sessions to start. A session, with its own key: GET /next
     waits for the owner's next message (the main chat's, or in its topic) or new mail, POST /reply ends its turn, and sends the text there, POST /ask asks
-    them, /mcp/mailbox and /file are its mail. For any of them: GET /catalog lists what can be turned on, POST /offer suggests one to the owner (buttons here, not in the AI chat)."""
+    them, /app says what happens in claude.ai (bot/app.js), /mcp/mailbox and /file are its mail. For any of them: GET /catalog lists what can be turned on, POST /offer suggests one to the owner (buttons here, not in the AI chat)."""
     def me(self):
         """The calling session's address, from its key."""
         return MAIL.caller(self.key())
@@ -1358,13 +1371,15 @@ class Api(Base):
         while not (new := MAIL.waiting(running, failed)) and time.time() < end:
             failed = ()
             time.sleep(0.5)
-        self.reply(200, json.dumps(new).encode())
+        self.reply(200, json.dumps([{**s, "name": named(s["address"])} for s in new]).encode())
 
     def next(self, fresh):
         """The owner's messages come first."""
         if self.sorts():
             return self.reply(200 if (text := MAIL.give()) else 204, text.encode())
         if not (me := self.me()):
+            return self.reply(401)
+        if bool(MAIL.at(me)["app"]) != ("X-App" in self.headers):  # it is to run the other way now: this one ends
             return self.reply(401)
         with taking:
             last_next[me] = mine = object()
@@ -1412,7 +1427,7 @@ class Api(Base):
             return self.new_file(me)
         if self.path == "/mcp/mailbox":
             return self.mailbox(self.rfile.read(min(n, 200000)))
-        if self.path not in ("/reply", "/reply?failed", "/ask", "/offer"):
+        if self.path not in ("/reply", "/reply?failed", "/ask", "/offer", "/app"):
             return self.reply(404)
         if not OWNER:
             return self.reply(503)
@@ -1424,6 +1439,9 @@ class Api(Base):
             return self.reply(200)
         if not (me := self.me()):
             return self.reply(401)
+        if self.path == "/app":
+            q = json.loads(text)
+            return self.reply(200 if MAIL.in_app(me, q.get("link"), bool(q.get("spoke"))) else 401)
         if self.path == "/ask":
             return self.ask("The bot asks" if me == "main" else f"Session {me} asks", text, pool=svc_slots.setdefault(("bot", me), threading.BoundedSemaphore(3)), **thread(me))  # stays under the bridge's 300 s fetch limit
         where, asked = thread(me), me == "main" or MAIL.answering(me)

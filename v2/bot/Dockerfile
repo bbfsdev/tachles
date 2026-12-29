@@ -9,5 +9,5 @@ COPY catalog.js /usr/local/bin/catalog
 COPY mailfile.js /usr/local/bin/mailfile
 RUN chmod 755 /usr/local/bin/catalog /usr/local/bin/mailfile
 USER bot
-COPY start.js bridge.js claude.js /app/
+COPY start.js session.js bridge.js app.js claude.js /app/
 CMD ["node", "/app/start.js"]

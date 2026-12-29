@@ -5,35 +5,16 @@ const { createHash } = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const { SESSION, ...env } = process.env;
-const { address, type, parent, ai: aiName, key } = JSON.parse(SESSION);
-const ai = require(`./${aiName}.js`);
-const keeper = env.KEEPER_URL, main = address === 'main';
-const auth = { Authorization: `Bearer ${key}` };
-const home = main ? '/home/bot' : `/home/bot/sessions/${address.replace('/', '.')}`;
-const sessionFile = `${home}/acp.session`;
-const cwd = `${home}/work`;
+const { env, address, ai, keeper, main, type, auth, key, cwd, sessionFile, mailbox, about, services, recipes } = require('./session.js');
 const IDLE = (env.IDLE_MINUTES || 10) * 6;  // polls of 10 s: a project or a task then ends, and starts again when it has mail
-fs.mkdirSync(cwd, { recursive: true });
 
 const agent = spawn(ai.command, [], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...env, MAIL_KEY: key, WORK: cwd } });  // mailfile's
 agent.on('exit', code => { console.log(`agent exited: ${code}`); process.exit(1); });
 
 let nextId = 1, reply = '', idle = 0, restart = false, tools = [], stuck = null, answered = true, lost = false, full = false;
 process.on('message', () => { full = true; });  // start.js: others wait for this place
-const mailbox = { type: 'http', name: 'mailbox', url: `${keeper}/mcp/mailbox`, headers: [{ name: 'Authorization', value: auth.Authorization }] };
-// What a project or a task is told; what they all share is in the image (CLAUDE.md)
-const about = `You are not the main chat: you are the session of the ${type} ${address}, under ${parent}. Work on what your messages ask, and answer them with the mailbox's send tool (with re), usually to ${parent}. The owner sees what you write here only if they opened a topic for you in Telegram. There a line without [mailbox], [timer] or [keeper] in front is the owner speaking to you: just answer it. After a [mailbox] line, end with one short line for them: what came, what you did.` + (type === 'project' ? ' You keep the overview of this project (what blocks what, what is next, what waits on the owner) and send work to its tasks; you do no task work yourself.' : '');
 // X-Recipes: an open conversation is loaded again only when something here changed
-const params = mcpServers => ({ cwd, mcpServers: [...mcpServers, { ...mailbox, headers: [...mailbox.headers, { name: 'X-Recipes', value: createHash('sha256').update(recipes()).digest('hex') }] }], _meta: ai._meta, ...(main ? {} : { systemPrompt: { mode: 'append', content: [{ type: 'text', text: about }] } }) });
-// The services the owner turned on that have tools (catalog "mcp"), reached through the keeper, which adds the token
-const services = () => fetch(`${keeper}/catalog`).then(r => r.json()).catch(() => null).then(c => c && Object.entries(c)
-  .filter(([, e]) => e.on && e.mcp).map(([name]) => ({ type: 'http', name, url: `${keeper}/mcp/${name}`, headers: mailbox.headers })));
-// The owner's recipes as they are now: the AI reads them only when it starts or loads a conversation
-const recipes = () => {
-  try { return fs.readdirSync(ai.recipes).map(n => n + fs.statSync(`${ai.recipes}/${n}/SKILL.md`).mtimeMs).join(); }
-  catch { return ''; }  // just being written: loaded at the next look
-};
+const params = mcpServers => ({ cwd, mcpServers: [...mcpServers, { ...mailbox, headers: [...mailbox.headers, { name: 'X-Recipes', value: createHash('sha256').update(recipes()).digest('hex') }] }], _meta: ai._meta, ...(main ? {} : { systemPrompt: { mode: 'append', content: [{ type: 'text', text: about('The owner sees what you write here only if they opened a topic for you in Telegram.') }] } }) });
 const pending = new Map();
 const send = msg => agent.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
 const call = (method, params) => new Promise((ok, fail) => {
