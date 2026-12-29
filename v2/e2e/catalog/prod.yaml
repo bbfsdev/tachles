@@ -1,0 +1,14 @@
+# End-to-end runs only: a way in, and behind it a server nothing else reaches. The service itself is the real one.
+services:
+  fakeway:
+    build: { context: /v2/e2e/fakemachine }
+    init: true
+    ports: ["${BRIDGE:?}::22"]   # on Docker's own bridge: the keeper gets there as to any machine
+    networks: [default, behind]
+  fakeserver:
+    build: { context: /v2/e2e/fakeserver }
+    init: true
+    cap_add: [SYS_PTRACE]   # a real server's root sees whose each connection is
+    networks: [behind]
+networks:
+  behind: { internal: true }

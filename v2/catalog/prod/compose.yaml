@@ -1,0 +1,20 @@
+# Production, to read: over SSH through one way in, servers and databases the owner adds. Closed until the owner opens it for a session; every command asks.
+# No internet, only the way in; its key and the databases' passwords stay on this service's volume, encrypted.
+name: ${PROJECT:-tachles-v2}-prod
+services:
+  prod:
+    build: .
+    restart: unless-stopped
+    init: true
+    logging: { options: { max-size: 1m, max-file: "3" } }
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    environment: { ADMIN_TOKEN: "${ADMIN_TOKEN}", ASSISTANT: "${ASSISTANT}", HTTPS_PROXY: "http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128" }   # only SSH to the address the owner types in Connect
+    volumes: [data:/data]
+    networks: { svc: { aliases: ["${NAME:?}"] } }
+networks:
+  svc: { external: true, name: "${PROJECT:-tachles-v2}_svc" }
+volumes:
+  data: { name: "${PROJECT:-tachles-v2}_${NAME:?}-data" }

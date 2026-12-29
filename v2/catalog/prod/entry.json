@@ -1,0 +1,2 @@
+{"title": "Production", "kind": "service", "keys": ["ADMIN_TOKEN", "ASSISTANT"], "url": "http://{name}:8000", "mcp": true, "copies": true, "ssh": true,
+ "features": "/features", "first": "status"}

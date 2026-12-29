@@ -1741,6 +1741,111 @@ def no_secrets_leaked():
     assert not bad, f"a secret shows in: {bad}"
 
 
+PROD_DB = "E2E-SECRET-COOKIE-VALUE-reader"  # the reading user's password there
+prod = lambda tool, **a: mcp_text("prod", tool, a)
+
+
+def prod_machine(button, answers, end):
+    tap(menu("Production"), f"^{button}$")
+    for question, text in answers:
+        said(f"^{button}: {question}")
+        m = send(text)
+        if question == "Its password":
+            deleted(m)
+    return said(end)
+
+
+def prod_connected():
+    send("/extensions")
+    tap(said("Tap to turn on"), "^Production$")
+    lines = re.findall(r"restrict,port-forwarding.* ssh-ed25519 [\w+/=]+", said("Nothing is connected", timeout=300)["params"]["text"])
+    assert len(lines) == 2 and "/bin/false" in lines[0] and "/bin/false" not in lines[1], lines
+    assert "No servers yet" in prod("map")
+    way, server = f"{P}-prod-fakeway-1", f"{P}-prod-fakeserver-1"
+    way_in = [("The way in", docker("port", way, "22").split()[0]), ("The user there", "bob")]
+    add = [("A short name", "shop"), ("Its address", "fakeserver"), ("The user there", "root")]
+    for button, answers_, machine_, home, line, works in (("Connect", way_in, way, "/home/bob", lines[0], "The way in works: bob"), ("Add server", add, server, "/root", lines[1], "shop works: root at fakeserver:22, as root")):
+        for allowed in (False, True):  # before and after its key is there
+            if allowed:
+                docker("exec", "-u", "bob" if "bob" in home else "root", machine_, "sh", "-c", f"mkdir -pm 700 ~/.ssh && echo '{line}' > ~/.ssh/authorized_keys")
+                prod_machine(button, answers_, works)  # its key is known by now
+            else:
+                q = prod_machine(button, answers_, "The key of .* is SHA256:")
+                assert docker("exec", machine_, "ssh-keygen", "-lf", "/etc/ssh/ssh_host_ed25519_key.pub").split()[1] in q["params"]["text"]
+                tap(said("Is it the same key"), "^Yes, the same$")
+                said("doesn't let this service in")
+            start_over()
+    key = "import prod, sys; prod.cfg.load(); print(prod.ssh('way-in', sys.argv[1])[0])"
+    assert docker("exec", f"{P}-prod-prod-1", "python", "-Bc", key, "touch /tmp/x").strip() == "1" and not docker("exec", way, "sh", "-c", "ls /tmp/x 2>/dev/null; true")  # the way in runs nothing for it
+
+
+def prod_read():
+    assert "shop: closed" in prod("map") and "is closed" in prod("logs", service="shop/app") and "why:" in prod("map", servers=["shop"])
+    for choice, answer in (("^No$", "said no"), ("^Open$", "app · under supervisor")):
+        start_over()
+        done = in_background("map", service="prod", servers=["shop"], why="An order is missing")
+        tap(said("Open production for session main, to read, for 2 hours: shop(.|\\n)*An order is missing"), choice)
+        assert answer in (r := done()), r
+    assert "app · under supervisor" in r and "to: postgres:5432" in r and "[postgres]" in r and "shop.example.com on 80: / → http://127.0.0.1:8000" in r and "pass-word" not in r, r
+    assert "is closed" in mcp_text("prod", "logs", {"service": "shop/app"}, session="website/other")
+    assert "order 17 failed" in (r := prod("logs", service="shop/app", contains="ORDER 1[0-9]")) and "order 3 " not in r and SECRET not in r and "password=***" in r, r
+    assert "order # failed" in (r := prod("logs", service="shop/app", count=True)), r
+    assert "GET /hello" in (r := prod("logs", service="shop/nginx", file="access.log")), r
+    assert "disks:" in (r := prod("state", name="shop")) and "cpu %" in prod("state", name="shop/app"), r
+
+
+def prod_databases():
+    ask_ = lambda user, password, service="shop/postgres": [("Which database server", service), ("A database on it", "shop"), ("A user that can only read", user), ("Its password", password)]
+    assert "No access" in prod("query", service="shop/postgres", question="select 1")
+    prod_machine("Add access", ask_("reader", SECRET + "-wrong"), "doesn't take that user")
+    start_over()
+    for user in ("writer", "postgres"):
+        prod_machine("Add access", ask_(user, PROD_DB), "Not taken: this user can change things")
+        start_over()
+    prod_machine("Add access", ask_("reader", PROD_DB), "reader can only read in shop")
+    r = prod("query", service="shop/postgres", question="select id, name from orders where id = 17")
+    assert "id\tname\n17\tיוסי" in r and "(1 rows)" in r, r
+    for q, why in (("delete from orders", "read-only transaction"), ("select 1; delete from orders", "multiple commands"), ("commit; delete from orders", "multiple commands"), ("set transaction read write", ""), ("select pg_sleep(60)", "statement timeout"), ("\\! id", "syntax error"),
+                   ("copy orders to program 'id'", "denied"), ("select pg_read_file('/etc/passwd')", "denied")):
+        r = prod("query", service="shop/postgres", question=q)
+        assert why in r and "uid=" not in r, (q, r)
+    assert "and there are more" in prod("query", service="shop/postgres", question="select * from generate_series(1, 100000000)")
+    assert docker("exec", "-u", "postgres", f"{P}-prod-fakeserver-1", "psql", "-d", "shop", "-Atc", "select count(*) from orders").strip() == "20"
+    assert "public.orders · 20" in (r := prod("map", service="shop/postgres")) and "the main one" in r and "used by: app" in r, r
+    prod_machine("Add access", ask_("reader", PROD_DB, "fakeserver:5432"), "fakeserver-db: works")  # one by its address, no SSH to it
+    assert "fakeserver-db is closed" in prod("query", service="fakeserver-db", question="select 1")
+    done = in_background("map", service="prod", servers=["fakeserver-db"], why="An order is missing")
+    tap(said("Open production.*fakeserver-db"), "^Open$")
+    assert "public.orders" in (r := done()), r
+    assert "\n20\n" in prod("query", service="fakeserver-db", question="select count(*) from orders")
+
+
+def prod_runs():
+    for choice, answer in (("^No$", "said no"), ("^Run$", "[exit code 3]")):
+        start_over()
+        done = in_background("run", service="prod", server="shop", command="echo ran >> /tmp/ran; cat /tmp/ran; exit 3", why="To see it")
+        tap(said("Run on shop, as root(.|\\n)*To see it(.|\\n)*THE COMMAND, to the end(.|\\n)*exit 3"), choice)
+        assert answer in (r := done()), r
+    assert "\nran\n[" in r, r
+    tap(menu("Production"), "^Close now$")
+    said("closed, for all")
+    assert "is closed" in prod("logs", service="shop/app")
+
+
+def prod_locked():
+    locks("prod", "Production", "PRIVATE KEY", lambda: prod("map"), "shop: closed")
+
+
+def prod_forgets():
+    docker("exec", f"{P}-prod-fakeserver-1", "sh", "-c", "rm /etc/ssh/ssh_host_*; ssh-keygen -qA; pkill -HUP -o sshd")  # another machine in its place
+    tap(menu("Production"), "^Status$")
+    said("ANOTHER ONE NOW")
+    tap(menu("Production"), "^Forget all$")
+    tap(said("Sure"), "^Yes")
+    said("All forgotten here")
+    assert docker("exec", f"{P}-prod-prod-1", "sh", "-c", "ls /data") == ""
+
+
 LANES = {  # each on its own fresh install, side by side (run.sh); within one, steps build on earlier ones
     "web": [
         ("a stranger gets no answer", stranger_ignored),
@@ -1844,6 +1949,14 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("Claude turned on: the real bot built and started", claude_on),
         ("Development, files: the owner's to the machine, one from there back; a big push shown as a file", dev_files),
     ],
+    "prod": [
+        ("Production turned on: the way in and a server behind it, each only with its key confirmed and ours let in; the way in runs nothing", prod_connected),
+        ("Production is closed until the owner opens it, for one session; then what runs, what connects to what, sites, logs", prod_read),
+        ("Production, databases: only a user that can't change anything is taken; nothing gets out of reading", prod_databases),
+        ("Production, a command: shown, No does nothing, Run runs it; Close now", prod_runs),
+        ("Production, the passphrase: what it keeps is encrypted, locked after a restart, nothing lost", prod_locked),
+        ("Production: another machine in a server's place is refused; Forget all", prod_forgets),
+    ],
     "slow": [
         ("Claude turned on: the real bot built and started", claude_on),
         ("recipes and reminders: saved by a tap, read-only skills, run by their timers, also after a restart; removed", recipes_and_reminders),
@@ -1858,7 +1971,7 @@ STEPS = [
     ("no secret in any log, record, transcript or chat message", no_secrets_leaked),
 ]
 
-BASE = (pairing, ai_token, web_browsing_on, claude_on, dev_connected)  # the others need these
+BASE = (pairing, ai_token, web_browsing_on, claude_on, dev_connected, prod_connected)  # the others need these
 ONLY = os.environ.get("ONLY")  # a regex: just these steps (and BASE), while working on something; a full run has no ONLY
 if ONLY and not any(re.search(ONLY, n) for n, _ in STEPS):
     sys.exit(f"no step matches ONLY={ONLY}")
