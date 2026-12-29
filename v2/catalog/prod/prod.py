@@ -472,12 +472,12 @@ def not_now(e):
         return "The owner can't be asked now. Not done: tell them, and don't try again for 10 minutes."
 
 
-def approve(title, text, options, wait=120):
+def approve(title, text, options):
     """The owner sees all of it, exactly (the keeper's part), and taps, or it isn't done -> which"""
     if not asking.acquire(timeout=100):
         raise Refused("The owner is still busy with another question about production: try again later")
     try:
-        wait = int(min(wait, now_.at + 160 - time.time()))  # the keeper gives up on the assistant's call at 300 s: the rest is for doing it
+        wait = int(now_.at + 260 - time.time())  # the keeper gives up on the assistant's call at 400 s: the rest is for doing it
         if wait < 20:
             raise Refused("The owner was busy with another question about production: try again")
         req = urllib.request.Request(f"{KEEPER}/ask", json.dumps({"title": title, "text": text, "options": options, "wait": wait}).encode(), {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}", **({"X-Call": now_.call} if now_.call else {})})
@@ -782,7 +782,7 @@ def run(server, command, why):
     print(f"run on {server} for {now_.session}: {hashlib.sha256(command.encode()).hexdigest()[:12]}")
     looks.pop(server, None)
     try:
-        code, out, err = ssh(server, command, timeout=max(30, now_.at + 285 - time.time()), most=4 * MAX, read=False)
+        code, out, err = ssh(server, command, timeout=max(30, now_.at + 385 - time.time()), most=4 * MAX, read=False)
     except Theirs as e:
         raise Theirs(f"{e}\nIt was sent, so it may have been done, or still be running: look before anything else") from None
     out = mask(out.rstrip("\n") + (f"\n[errors]\n{err}" if err else ""))

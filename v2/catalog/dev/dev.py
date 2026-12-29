@@ -352,7 +352,7 @@ def approve(title, text, yes, file=None):
     if not asking.acquire(timeout=100):
         raise Refused("The owner is still busy with another question about development: try again later")
     try:
-        wait = int(min(120, now_.at + 230 - time.time()))  # the keeper gives up on the assistant's call at 300 s: the rest is for doing it
+        wait = int(min(300, now_.at + 330 - time.time()))  # the keeper gives up on the assistant's call at 400 s: the rest is for doing it
         body = {"title": title, "text": text, "options": [yes, "No"], "wait": wait, **({"file": file} if file else {})}
         req = urllib.request.Request(f"{KEEPER}/ask", json.dumps(body).encode(), {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}", **({"X-Call": now_.call} if now_.call else {})})
         with web.open(req, timeout=wait + 15) as r:

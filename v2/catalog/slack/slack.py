@@ -278,7 +278,7 @@ def approve(title, text, yes):
     if not asking.acquire(timeout=100):
         raise Refused("The owner is still busy with another Slack question: try again later")
     try:
-        wait = int(min(120, began.at + 230 - time.time()))  # the keeper gives up on the assistant's call at 300 s: the rest is for doing it
+        wait = int(min(300, began.at + 330 - time.time()))  # the keeper gives up on the assistant's call at 400 s: the rest is for doing it
         body = {"title": title, "text": text, "options": [yes, "No"], "wait": wait}
         req = urllib.request.Request(f"{KEEPER}/ask", json.dumps(body).encode(), {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}", **({"X-Call": began.call} if getattr(began, "call", None) else {})})
         with web.open(req, timeout=wait + 15) as r:
