@@ -158,11 +158,33 @@ if h.split()[1:2] != [b"200"]: sys.exit("connect to host: the keeper got no conn
 s.settimeout(None); socket.send_fds(socket.socket(fileno=1), [b"x"], [s.fileno()])"""
 
 
-def ssh_to(at, user, known, *options):
-    """The command up to what to do there. at: host:port"""
-    options = ("IdentitiesOnly=yes", "BatchMode=yes", f"UserKnownHostsFile={known}", "GlobalKnownHostsFile=/dev/null", "HostKeyAlias=machine", "HostKeyAlgorithms=ssh-ed25519", "ConnectTimeout=20", "ServerAliveInterval=15",
-               "ForwardAgent=no", "ClearAllForwardings=yes", "UpdateHostKeys=no", "LogLevel=ERROR", "ProxyUseFdpass=yes", f"ProxyCommand=python3 -c {shlex.quote(TUNNEL)} {shlex.quote(at)}", *options)
-    return ["ssh", "-F", "none", "-T", "-i", RAM + "/key", *(x for o in options for x in ("-o", o)), "--", f"{user}@{at.partition(':')[0]}"]
+def ssh_to(at, user, known, *options, name="machine"):
+    """The command up to what to do there, for the machine or the bastion before it. at: host:port"""
+    if name == "machine" and cfg.get("bastion"):
+        way = ("ProxyCommand=" + shlex.join(through(at)),)
+    else:
+        way = ("ProxyUseFdpass=yes", f"ProxyCommand=python3 -c {shlex.quote(TUNNEL)} {shlex.quote(at)}")
+    host, _, port = at.partition(":")
+    options = ("IdentitiesOnly=yes", "BatchMode=yes", f"UserKnownHostsFile={known}", "GlobalKnownHostsFile=/dev/null", f"HostKeyAlias={name}", "HostKeyAlgorithms=ssh-ed25519" + ",ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256" * (name == "bastion"), "ConnectTimeout=20", "ServerAliveInterval=15",
+               "ForwardAgent=no", "ClearAllForwardings=yes", "UpdateHostKeys=no", "LogLevel=ERROR", f"Port={port or 22}", *way, *options)
+    return ["ssh", "-F", "none", "-T", "-i", f"{RAM}/{name}", *(x for o in options for x in ("-o", o)), "--", f"{user}@{host}"]
+
+
+def files():
+    """What ssh reads: the keys, and whose keys are known"""
+    with lock:  # written whole, then renamed: another call may be reading it
+        hosts = {"machine": cfg.get("host"), "bastion": cfg.get("bastion", {}).get("host")}
+        for name, text in (("known_hosts", "".join(f"{n} {k}\n" for n, k in hosts.items() if k)), ("machine", cfg.get("key", "")), ("bastion", cfg.get("bastion_key", ""))):
+            with open(os.open(f"{RAM}/{name}.new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                f.write(text)
+            os.replace(f"{RAM}/{name}.new", f"{RAM}/{name}")
+
+
+def through(at):
+    """The bastion passes the connection on; what goes through is encrypted for the machine"""
+    b = cfg["bastion"]
+    cmd = ssh_to(b["at"], b["user"], RAM + "/known_hosts", "StrictHostKeyChecking=yes", name="bastion")
+    return [*cmd[:-2], "-W", at, *cmd[-2:]]
 
 
 ENV = {"PATH": os.environ["PATH"], "HOME": "/tmp", "HTTPS_PROXY": os.environ.get("HTTPS_PROXY", "")}
@@ -172,11 +194,7 @@ def ssh(ask, send=None, save=None, timeout=60):
     """One thing done there -> its JSON. send: a file to give it. save: where the bytes after the JSON go."""
     if not cfg.get("host"):
         raise Refused("The machine isn't connected: the owner taps Connect in /extensions, Development")
-    with lock:  # written whole, then renamed: another call may be reading it
-        for name, text in (("known_hosts", f"machine {cfg['host']}\n"), ("key", cfg.get("key", ""))):
-            with open(os.open(f"{RAM}/{name}.new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                f.write(text)
-            os.replace(f"{RAM}/{name}.new", f"{RAM}/{name}")
+    files()
     cmd = [*ssh_to(cfg["at"], cfg["user"], RAM + "/known_hosts", "StrictHostKeyChecking=yes"), "python3 -c " + shlex.quote(THERE)]
     with tempfile.TemporaryFile(dir=DATA) as err:
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=ENV)
@@ -622,58 +640,153 @@ def mcp(msg, call=None, session=None):
 CONNECT = {"name": "connect", "title": "Connect", "method": "POST", "path": "/connect", "summary": "The machine's address and a user there",
            "input": {"type": "object", "required": ["address", "user"], "properties": {"address": {"type": "string", "x-host": "ssh", "description": "The machine's address: a name or an IP, with :port if it isn't 22"},
                "user": {"type": "string", "description": "The user there that has this service's key"}}}}
+BASTION = {"name": "bastion", "title": "Bastion", "method": "POST", "path": "/bastion", "summary": "For a machine behind a bastion: a key to send to the bastion's admin",
+           "input": {"type": "object", "required": ["machine"], "properties": {"machine": {"type": "string", "description": "The address of the machine you want to reach, as the bastion sees it: a name or an IP, with :port if it isn't 22"}}}}
+BASTION_IN = {"name": "bastion-connect", "title": "Connect bastion", "method": "POST", "path": "/bastion-connect", "summary": "Its address and your user there, from its admin",
+              "input": {"type": "object", "required": ["address", "user"], "properties": {"address": {"type": "string", "x-host": "ssh", "description": "The bastion's address: a name or an IP, with :port if it isn't 22"},
+                  "user": {"type": "string", "description": "Your user on the bastion"}}}}
+BEHIND = {"name": "behind", "title": "The machine behind it", "method": "POST", "path": "/behind", "x-menu": False, "summary": "The user on the machine",
+          "input": {"type": "object", "required": ["user"], "properties": {"user": {"type": "string", "description": "The user on the machine itself that has this service's key"}}}}
 TRUST = {"name": "trust", "title": "Is it your machine?", "method": "POST", "path": "/trust", "x-menu": False, "summary": "Keep the machine's key",
          "input": {"type": "object", "required": ["same"], "properties": {"same": {"enum": ["Yes, the same", "No"], "description": "Is it the same key"}}}}
+STATUS = {"name": "status", "title": "Status", "method": "GET", "path": "/status", "summary": "The machine and Git"}
 FEATURES = [
-    {"name": "status", "title": "Status", "method": "GET", "path": "/status", "summary": "The machine and Git"},
-    CONNECT, TRUST,
+    STATUS, CONNECT, BASTION, BASTION_IN, BEHIND, TRUST,
     {"name": "git", "title": "Git sign-in", "method": "POST", "path": "/git", "summary": "A token for one owner's repositories",
      "input": {"type": "object", "required": ["repo", "token"], "properties": {"repo": {"type": "string", "description": "One repository the token is for, as owner/repo (the token is then used for all of that owner's)"},
          "token": {"type": "string", "x-secret": True, "description": "A fine-grained token (github_pat_...) from github.com/settings/personal-access-tokens: only the repositories you choose, only the permission Contents: read and write"}}}},
     {"name": "forget", "title": "Forget all", "method": "POST", "path": "/forget", "summary": "Delete the key, the Git tokens and the copies of repositories"}]
 
 
-def key():
-    """This service's own key, made here: the private half never leaves -> the public half"""
+def key(name=""):
+    """This service's own key, made here: the private half never leaves -> the public half. name: bastion_, the one for the bastion"""
     with lock:
-        if not cfg.get("pub"):
+        if not cfg.get(name + "pub"):
             with tempfile.TemporaryDirectory(dir=RAM) as d:
-                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "tachles", "-f", d + "/key"], stdin=subprocess.DEVNULL, check=True)
+                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "tachles" + "-bastion" * bool(name), "-f", d + "/key"], stdin=subprocess.DEVNULL, check=True)
                 with open(d + "/key") as f, open(d + "/key.pub") as p:
-                    save(key=f.read(), pub=p.read().strip())
-        return cfg["pub"]
+                    save(**{name + "key": f.read(), name + "pub": p.read().strip()})
+        return cfg[name + "pub"]
+
+
+def lets_in():
+    return f'restrict,port-forwarding,permitopen="{cfg["behind"]}",command="/bin/false" {key("bastion_")}'
 
 
 def setup():
-    return f"""No machine is connected. Choose a user on it: what that user may do there, your assistant may do. Add this line to the user's ~/.ssh/authorized_keys, then tap Connect:
+    if cfg.get("behind"):
+        return f"""Send this to the bastion's admin:
+
+Please let this key in on the SSH bastion. It can only pass connections on to {cfg['behind']}, not run anything. The line for ~/.ssh/authorized_keys of a user you choose there:
+
+{lets_in()}
+
+Please send back the bastion's address, the user's name, and what this prints there:
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+
+And on {cfg['behind']} itself, the line for the user to work as:
+
+restrict {key()}
+
+When they have answered, tap Connect bastion. What the user on {cfg['behind']} may do there, your assistant may do."""
+    return f"""No machine is connected. Is it behind a bastion? Then tap Bastion. If not: choose a user on it: what that user may do there, your assistant may do. Add this line to the user's ~/.ssh/authorized_keys, then tap Connect:
 
 restrict {key()}
 
 If your bot runs on that machine too, take a separate user without root, sudo and Docker."""
 
 
-def connect(at, user):
+def address(at, user="x"):
     at, user = str(at or "").strip(), str(user or "").strip()
     if not re.fullmatch(r"\w[\w.-]*(:\d{1,5})?", at, re.A) or not re.fullmatch(r"\w[\w.-]{0,63}", user, re.A):
         raise Refused("An address like dev.example.com or dev.example.com:2222, and a user's name")
-    at += ":22" * (":" not in at)
+    return at + ":22" * (":" not in at), user
+
+
+def meet(at, user, name="machine"):
+    """Goes in without a key, only to see theirs -> it"""
+    files()
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as d:  # not in RAM: Forget empties that
+        try:
+            subprocess.run(ssh_to(at, user, d + "/known", "StrictHostKeyChecking=accept-new", "PreferredAuthentications=none", name=name), stdin=subprocess.DEVNULL, capture_output=True, timeout=30, env=ENV)
+            with open(d + "/known") as f:
+                return re.fullmatch(name + r" ((?:ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/=]{40,1500})\s*", f.read())[1]
+        except (subprocess.TimeoutExpired, OSError, TypeError):
+            raise Refused(f"Nothing answers with SSH{' (and an ed25519 key)' * (name == 'machine')} at {at}") from None
+
+
+def compare(k, at, user, **new):
+    """The owner compares the key; Yes keeps what is new"""
+    kind, b = k.split()
+    seen = f"{user} {at} {b}"
+    now_key.update(seen=seen, new=new)
+    print_ = base64.b64encode(hashlib.sha256(base64.b64decode(b)).digest()).decode().rstrip("=")
+    return {"next": {"text": f"The key of {at} is SHA256:{print_}\nCompare it with what this prints there:\nssh-keygen -lf /etc/ssh/ssh_host_{kind.split('-')[1] if kind.startswith('ssh') else 'ecdsa'}_key.pub", "action": {**TRUST, "args": {"seen": seen}}}}
+
+
+def connect(at, user, through_bastion=False):
+    at, user = address(at, user)
+    if cfg.get("behind") and not through_bastion:  # the keeper would open this address in place of the bastion's
+        raise Refused(f"This one goes through a bastion to {cfg['behind']}: tap Status, it says what is next. For a machine without one: Forget all, or a copy of this service.")
     if cfg.get("host") and (at, user) != (cfg["at"], cfg["user"]):
         raise Refused(f"This one is connected to {cfg['user']} at {cfg['at']}. Another machine or user is a copy of this service; or Forget all, then Connect.")
     key()
-    with tempfile.TemporaryDirectory(dir="/dev/shm") as d:  # not in RAM: Forget empties that
-        try:  # goes in without a key, only to see the machine's
-            subprocess.run(ssh_to(at, user, d + "/known", "StrictHostKeyChecking=accept-new", "PreferredAuthentications=none"), stdin=subprocess.DEVNULL, capture_output=True, timeout=30, env=ENV)
-            with open(d + "/known") as f:
-                k = re.fullmatch(r"machine ssh-ed25519 ([A-Za-z0-9+/=]{40,200})\s*", f.read())[1]
-        except (subprocess.TimeoutExpired, OSError, TypeError):
-            raise Refused(f"Nothing answers with SSH (and an ed25519 key) at {at}") from None
-    if cfg.get("host") == f"ssh-ed25519 {k}":
+    k = meet(at, user)
+    if cfg.get("host") == k:
         return {"next": {"text": hello()}}
     if cfg.get("host"):
         raise Refused("THE MACHINE'S KEY IS ANOTHER ONE NOW. If you didn't set it up anew, something stands in its place. If you did: Forget all, then Connect.")
-    now_key.update(host=f"ssh-ed25519 {k}", at=at, user=user)
-    print_ = base64.b64encode(hashlib.sha256(base64.b64decode(k)).digest()).decode().rstrip("=")
-    return {"next": {"text": f"The key of {at} is SHA256:{print_}\nCompare it with what this prints there:\nssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", "action": {**TRUST, "args": {"seen": f"{user} {at} {k}"}}}}
+    return compare(k, at, user, host=k, at=at, user=user)
+
+
+def bastion(machine):
+    at, _ = address(machine)
+    if cfg.get("host") and at != cfg.get("behind"):
+        raise Refused(f"This one is connected to {cfg['at']}. Another machine is a copy of this service; or Forget all first.")
+    save(behind=at)
+    return {"next": {"text": setup()}}
+
+
+def bastion_connect(at, user):
+    at, user = address(at, user)
+    if not cfg.get("behind"):
+        raise Refused("Tap Bastion first: it makes the key for its admin")
+    k, was = meet(at, user, "bastion"), cfg.get("bastion") or {}
+    if was.get("host", k) != k and was["at"] == at:
+        raise Refused("THE BASTION'S KEY IS ANOTHER ONE NOW. Ask its admin. If they set it up anew: Forget all, then Bastion.")
+    if (was.get("at"), was.get("user")) == (at, user):
+        return behind()
+    return compare(k, at, user, bastion={"host": k, "at": at, "user": user})
+
+
+def behind():
+    """The bastion works: on to the machine"""
+    passes()
+    return {"next": {"text": hello()}} if cfg.get("host") else {"next": {"text": f"The bastion works, and {cfg['behind']} answers behind it.", "action": BEHIND}}
+
+
+def machine_behind(user):
+    if not cfg.get("bastion"):
+        raise Refused("The bastion isn't connected yet: tap Status")
+    return connect(cfg["behind"], user, True)
+
+
+def passes():
+    """Does the bastion let us through to the machine? Says what is wrong with which"""
+    files()
+    at, b = cfg["behind"], cfg["bastion"]
+    with tempfile.TemporaryFile(dir=RAM) as err, subprocess.Popen(through(at), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=ENV) as p:
+        late = threading.Timer(30, p.kill)
+        late.start()
+        said = p.stdout.read(4)
+        late.cancel()
+        p.kill()
+        err.seek(0)
+        why = err.read(4000).decode(errors="replace")
+    if said != b"SSH-":
+        raise Refused(next((v for k, v in (("verification failed", "THE BASTION'S KEY IS ANOTHER ONE NOW. Ask its admin."), ("Permission denied", f"The bastion doesn't let this service in as {b['user']}. Its admin adds this line there:\n\n{lets_in()}"),
+            ("prohibited", f"The bastion lets this service in, but doesn't pass it on to {at}. Its admin allows forwarding (AllowTcpForwarding) to it, with this line:\n\n{lets_in()}"),
+            ("open failed", f"The bastion lets this service in, but can't reach {at} itself.")) if k in why), f"The bastion at {b['at']} doesn't answer, or {at} behind it isn't an SSH machine."))
 
 
 now_key = {}  # what Connect saw, until the owner says it is theirs
@@ -681,14 +794,15 @@ now_key = {}  # what Connect saw, until the owner says it is theirs
 
 def trust(same, seen):
     k = dict(now_key)
-    if same != "Yes, the same" or not k or seen != f"{k['user']} {k['at']} {k['host'].split()[1]}":  # or an older question's button
+    if same != "Yes, the same" or not k or seen != k["seen"]:  # or an older question's button
         return {"next": {"text": "Not connected."}}
     now_key.clear()
     try:
-        save(**k)
-        return {"next": {"text": hello()}}
+        save(**k["new"])
+        return behind() if "bastion" in k["new"] else {"next": {"text": hello()}}
     except Exception:
-        save(host=None)
+        if "host" in k["new"]:
+            save(host=None)
         raise
 
 
@@ -708,11 +822,13 @@ def owners(does, *args):
 
 
 def hello():
+    if cfg.get("bastion"):
+        passes()
     r = ssh({"do": "hello"}, timeout=30)
     lacks = [x for x in ("git", "docker", "node", "go", "npx") if not r["tools"].get(x)]
     with open("/proc/sys/kernel/random/boot_id") as f:
         here = f.read() == r["boot"]
-    return f"Connected as {cfg['user']} at {cfg['at']}, {'WITH' if r['root'] else 'without'} root. {int(r['free']) // 10 ** 9} GB free." + (f" Not installed there: {', '.join(lacks)}." if lacks else "") + (
+    return f"Connected as {cfg['user']} at {cfg['at']}, {'WITH' if r['root'] else 'without'} root{f", through {cfg['bastion']['at']}" if cfg.get('bastion') else ''}. {int(r['free']) // 10 ** 9} GB free." + (f" Not installed there: {', '.join(lacks)}." if lacks else "") + (
         "\nWARNING: your bot runs on this machine too. With root there, your assistant can read every service's sign-ins and go around your taps." if here and r["root"] else
         "\nYour bot runs on this machine too: what listens only locally there (databases, admin pages) is open to your assistant." if here else "")
 
@@ -720,10 +836,13 @@ def hello():
 def status():
     owners_ = ", ".join(cfg.get("tokens", {})) or "none (public repositories can be read)"
     if not cfg.get("host"):
-        return {"next": {"text": setup(), "action": CONNECT}}
+        if cfg.get("bastion"):
+            r = owners(behind)
+            return {"next": {**r["next"], "action": BEHIND if "error" not in r else STATUS}}
+        return {"next": {"text": setup(), **({} if cfg.get("behind") else {"action": CONNECT})}}
     r = owners(lambda: {"status": hello()})
     if "error" in r:
-        return {"next": {**r["next"], "action": CONNECT}}
+        return {"next": {**r["next"], "action": STATUS if cfg.get("bastion") else CONNECT}}
     return {**r, "Git sign-ins": owners_}
 
 
@@ -747,7 +866,7 @@ def forget():
         for x in os.listdir(RAM):
             os.remove(f"{RAM}/{x}")
         shutil.rmtree(DATA + "/git", ignore_errors=True)
-    return {"next": {"text": f"All forgotten here. The user {user}, its files and the line with this key are still on the machine, and the tokens still exist at the Git host: delete them there. Status shows a new key to set up."}}
+    return {"next": {"text": f"All forgotten here. The user {user}, its files and the line with this key are still on the machine (and one on the bastion, if there is one), and the tokens still exist at the Git host: delete them there. Status shows a new key to set up."}}
 
 
 class H(BaseHTTPRequestHandler):
@@ -778,7 +897,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, {"jsonrpc": "2.0", "id": body["id"], **({"error": {"code": -32601, "message": "no such method"}} if r is None else {"result": r})})
         if not self.may("ADMIN_TOKEN"):
             return self.reply(401)
-        does = {("/features", False): lambda: {"features": FEATURES}, ("/status", False): status, ("/connect", True): lambda: connect(body.get("address"), body.get("user")), ("/trust", True): lambda: trust(body.get("same"), body.get("seen")),
+        does = {("/features", False): lambda: {"features": FEATURES}, ("/status", False): status, ("/connect", True): lambda: connect(body.get("address"), body.get("user")), ("/bastion", True): lambda: bastion(body.get("machine")), ("/bastion-connect", True): lambda: bastion_connect(body.get("address"), body.get("user")),
+                ("/behind", True): lambda: machine_behind(body.get("user")), ("/trust", True): lambda: trust(body.get("same"), body.get("seen")),
                 ("/git", True): lambda: git_sign_in(body.get("repo"), body.get("token")), ("/forget", True): forget}.get((path, body is not None))
         if not does:
             return self.reply(404)
@@ -787,7 +907,7 @@ class H(BaseHTTPRequestHandler):
                 cfg.load()
             return does()
         r = owners(go)
-        self.reply(400 if path == "/connect" and "error" in r else 200, r)  # an error: the keeper leaves the address as it was
+        self.reply(400 if path in ("/connect", "/bastion-connect") and "error" in r else 200, r)  # an error: the keeper leaves the address as it was
 
     def do_GET(self):
         self.answer(None)
