@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hours</title>
+<style>
+/* Layout: same family as board.html. Totals, then day bars, week bars, hour-of-day map, task table. */
+:root {
+  --bg: #f5f6f8; --surface: #ffffff; --fg: #1b2230; --muted: #5d6779; --line: #dde1e8; --accent: #2457a6; --chip: #eef1f6;
+  --a0: #2457a6; --a1: #b86e00; --a2: #2e7d4f; --a3: #8a3fa8; --a4: #c62828; --a5: #0f7c86; --a6: #7a6a1f; --a-other: #8a93a3;
+  --font-body: "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12151c; --surface: #1a1f29; --fg: #e4e8f0; --muted: #98a2b5; --line: #2b3240; --accent: #7aa7ec; --chip: #232a37;
+  --a0: #7aa7ec; --a1: #e0a24a; --a2: #6cc290; --a3: #c58be0; --a4: #ef6b6b; --a5: #5cc4cc; --a6: #cdb95a; --a-other: #8f98a8; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #12151c; --surface: #1a1f29; --fg: #e4e8f0; --muted: #98a2b5; --line: #2b3240; --accent: #7aa7ec; --chip: #232a37;
+  --a0: #7aa7ec; --a1: #e0a24a; --a2: #6cc290; --a3: #c58be0; --a4: #ef6b6b; --a5: #5cc4cc; --a6: #cdb95a; --a-other: #8f98a8; color-scheme: dark }
+* { box-sizing: border-box }
+body { background: var(--bg); color: var(--fg); font: 14px/1.45 var(--font-body); padding-inline: 16px; padding-block: 0 48px }
+main { max-width: 1100px; margin: 0 auto; display: grid; gap: 18px }
+header { padding-block: 20px 0; display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; justify-content: space-between }
+h1 { font-size: 1.35rem; margin: 0 } h2 { font-size: 1rem; margin: 0 0 8px; text-wrap: balance }
+.muted { color: var(--muted); font-size: .85rem } .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
+.bar button { font: inherit; font-size: .85rem; padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--fg); cursor: pointer }
+.bar button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg) }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px }
+.tile b { display: block; font: 600 1.6rem var(--font-mono); font-variant-numeric: tabular-nums }
+section.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px; min-width: 0 }
+.chart { overflow-x: auto } svg text { fill: var(--muted); font: 11px var(--font-mono) }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: .85rem }
+.legend button { font: inherit; background: none; border: 0; color: var(--fg); cursor: pointer; padding: 2px 0; display: inline-flex; gap: 6px; align-items: center }
+.legend button[aria-pressed="false"] { opacity: .4 }
+svg text.in { fill: var(--surface); font-weight: 600; font-size: 10px }
+.sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block }
+.sw.hx { background: repeating-linear-gradient(45deg, var(--muted) 0 2px, transparent 2px 5px) }
+table { border-collapse: collapse; width: 100%; font-size: .9rem }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top }
+th { color: var(--muted); font-weight: 400; font-size: .8rem } td.h { text-align: right; white-space: nowrap } #tasks td:first-child { overflow-wrap: anywhere }
+@media (max-width: 600px) { th, td { padding-inline: 4px } }
+.hm { display: grid; grid-template-columns: 34px repeat(24, minmax(14px, 1fr)); gap: 2px; min-width: 460px }
+.hm div { height: 16px; border-radius: 2px } .hm span { font: 10px var(--font-mono); color: var(--muted) }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Hours</h1><span class="muted" id="upd"></span></header>
+  <div>
+    <p class="muted" style="margin:0">Your own time in all sessions since <span id="since"></span>. Prompts and the replies you read
+      count as one working stretch while they are less than <span id="gap"></span> minutes apart.</p>
+  </div>
+  <div class="tiles" id="tiles"></div>
+  <div class="legend" id="legend"></div>
+  <section class="card"><h2>Hours per day</h2><div class="chart" id="days"></div></section>
+  <section class="card"><h2>Hours per week <span class="muted">(Sun–Sat)</span></h2><div class="chart" id="weeks"></div></section>
+  <section class="card"><h2>When you work <span class="muted">(hours by weekday and hour, local time)</span></h2><div class="chart"><div class="hm" id="heat"></div></div></section>
+  <section class="card"><h2>By task <span class="muted" id="range"></span></h2>
+    <div class="bar" id="per" style="margin-bottom:8px"></div>
+    <div class="chart"><table><thead><tr><th>Task</th><th>Area</th><th style="text-align:right">Hours</th></tr></thead><tbody id="tasks"></tbody></table></div></section>
+</main>
+<script>
+const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], GAP = 10;   // GAP: hours.py IDLE
+const st = { off: [], per: "week" };
+try { Object.assign(st, JSON.parse(localStorage.getItem("hours") || "{}")) } catch (e) {}
+const save = () => { try { localStorage.setItem("hours", JSON.stringify(st)) } catch (e) {} };
+let ROWS = [], AREAS = [], WEEKS = [], MARK = "", AT = "", SINCE = "";   // a row: [day, hour, task, area, hours, of them marked]
+const esc = x => String(x).replace(/[<>&"']/g, c => `&#${c.charCodeAt()};`);
+const on = a => !st.off.includes(a), col = a => a === "Other" ? "var(--a-other)" : `var(--a${AREAS.filter(x => x !== "Other").indexOf(a) % 7})`;
+const fmt = h => h >= 10 ? h.toFixed(0) : h.toFixed(1);
+const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const noon = (s, days = 0) => { const d = new Date(s + "T12:00"); d.setDate(d.getDate() + days); return d };
+const label = s => noon(s).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+const wkStart = s => iso(noon(s, -noon(s).getDay()));
+
+function bars(el, rows, keys, lab) {   // rows: [key, area, hours, of them marked]
+  const by = {}, inl = {}; rows.filter(r => on(r[1])).forEach(([k, a, h, l]) => { (by[k] ??= {})[a] = (by[k][a] || 0) + h; (inl[k] ??= {})[a] = (inl[k][a] || 0) + (l || 0) });
+  const tot = keys.map(k => Object.values(by[k] || {}).reduce((s, x) => s + x, 0)), max = Math.max(1, ...tot);
+  const step = max > 12 ? 5 : max > 5 ? 2 : 1, top = Math.ceil(max / step) * step;
+  const W = Math.max(700, keys.length * 64 + 40), H = 190, x0 = 30, ch = H - 34, bw = (W - x0 - 6) / keys.length;
+  let s = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="hours chart"><defs><pattern id="hx" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line y2="5" stroke="var(--surface)" stroke-width="2"/></pattern></defs>`;
+  for (let v = 0; v <= top; v += step) { const y = 8 + ch - v / top * ch;
+    s += `<line x1="${x0}" x2="${W}" y1="${y}" y2="${y}" stroke="var(--line)" fill="none"/><text x="${x0 - 6}" y="${y + 4}" text-anchor="end">${v}h</text>` }
+  keys.forEach((k, i) => { let y = 8 + ch; const x = x0 + i * bw + 3;
+    AREAS.forEach(a => { const h = by[k]?.[a]; if (!h) return; const hh = h / top * ch; y -= hh;
+      const l = inl[k][a], lh = l / top * ch;
+      s += `<rect x="${x}" y="${y}" width="${bw - 6}" height="${hh}" fill="${col(a)}"><title>${lab(k)} · ${esc(a)}: ${fmt(h)} h${MARK ? ` (${fmt(l)} ${esc(MARK)})` : ""}</title></rect>`;
+      if (lh) s += `<rect x="${x}" y="${y}" width="${bw - 6}" height="${lh}" fill="url(#hx)" pointer-events="none"/>`;   // the marked part: hatched, on top
+      if (hh >= 13 && a.length * 6 <= bw - 8) s += `<text class="in" x="${x + (bw - 6) / 2}" y="${y + hh / 2 + 4}" text-anchor="middle">${esc(a)}</text>` });
+    const li = Object.values(inl[k] || {}).reduce((s, x) => s + x, 0);   // label: marked + the rest
+    if (tot[i]) s += `<text x="${x + (bw - 6) / 2}" y="${y - 3}" text-anchor="middle">${MARK ? fmt(li) + " + " : ""}${fmt(tot[i] - li)}</text>`;
+    if (keys.length < 20 || i % 2 === 0 || i === keys.length - 1) s += `<text x="${x + (bw - 6) / 2}" y="${H - 8}" text-anchor="middle">${lab(k)}</text>` });
+  el.innerHTML = s + "</svg>" + (MARK ? `<p class="muted" style="margin:8px 0 0"><span class="sw hx"></span> ${esc(MARK)}; on top: ${esc(MARK)} + the rest</p>` : "");
+}
+
+function render() {
+  const $ = id => document.getElementById(id), today = iso(new Date()), wk = wkStart(today), lw = iso(noon(wk, -7)), shown = ROWS.filter(r => on(r[3]));
+  $("gap").textContent = GAP; $("since").textContent = label(SINCE); $("upd").textContent = "Updated " + AT;
+  $("legend").innerHTML = AREAS.map(a => `<button aria-pressed="${on(a)}" data-area="${esc(a)}"><span class="sw" style="background:${col(a)}"></span>${esc(a)}</button>`).join("");
+  const sum = (f, marked) => shown.filter(f).reduce((s, r) => s + (marked ? r[5] : r[4] - r[5]), 0), days = new Set(shown.map(r => r[0])).size || 1;
+  $("tiles").innerHTML = [["Today", r => r[0] === today], ["This week", r => r[0] >= wk], ["Last week", r => r[0] >= lw && r[0] < wk], ["Avg per working day", () => true, days], ["Since " + label(SINCE), () => true]]
+    .map(([t, f, n = 1]) => `<div class="tile"><span class="muted">${t}</span><b>${fmt(sum(f) / n)} h</b>${MARK ? `<span class="muted">+${fmt(sum(f, 1) / n)} ${esc(MARK)}</span>` : ""}</div>`).join("");
+  bars($("days"), ROWS.map(r => [r[0], r[3], r[4], r[5]]), [...Array(14)].map((_, i) => iso(noon(today, i - 13))).filter(d => d >= SINCE), label);
+  bars($("weeks"), ROWS.map(r => [wkStart(r[0]), r[3], r[4], r[5]]), WEEKS.slice(-8), label);
+  const hm = {}; shown.forEach(r => { const k = noon(r[0]).getDay() + "-" + r[1]; hm[k] = (hm[k] || 0) + r[4] }); const mx = Math.max(.01, ...Object.values(hm));
+  $("heat").innerHTML = "<span></span>" + [...Array(24)].map((_, h) => `<span>${h % 3 ? "" : h}</span>`).join("") + WD.map((n, i) => `<span>${n}</span>` + [...Array(24)].map((_, h) => { const v = hm[i + "-" + h] || 0;
+    return `<div title="${n} ${h}:00 · ${fmt(v)} h" style="background:${v ? `color-mix(in srgb, var(--accent) ${15 + 85 * v / mx}%, var(--surface))` : "var(--chip)"}"></div>` }).join("")).join("");
+  const from = { day: today, week: wk, month: today.slice(0, 7) + "-01", all: "0" }[st.per];
+  $("per").innerHTML = [["day", "Today"], ["week", "This week"], ["month", "This month"], ["all", "All"]].map(([k, t]) => `<button aria-pressed="${k === st.per}" data-per="${k}">${t}</button>`).join("");
+  const tt = new Map(); shown.filter(r => r[0] >= from).forEach(r => { const k = r[2] + "\n" + r[3]; tt.set(k, (tt.get(k) || 0) + r[4]) });
+  $("tasks").innerHTML = [...tt].sort((x, y) => y[1] - x[1]).map(([k, h]) => { const [t, a] = k.split("\n");
+    return `<tr><td>${esc(t)}</td><td><span class="sw" style="background:${col(a)}"></span> ${esc(a)}</td><td class="h num">${fmt(h)}</td></tr>` }).join("") || `<tr><td colspan="3" class="muted">No time recorded in this range.</td></tr>`;
+}
+document.addEventListener("click", e => {
+  const { per, area } = e.target.closest("button")?.dataset || {};
+  if (per) st.per = per; else if (area) st.off = on(area) ? [...st.off, area] : st.off.filter(a => a !== area); else return;
+  save(); render();
+});
+const get = f => fetch(f).then(r => r.ok ? r.json() : Promise.reject(new Error(f + " " + r.status)));
+Promise.all([get("weeks.json"), get("at.json")]).then(([w, at]) => Promise.all(w.weeks.map(d => get(d + ".json"))).then(all => {
+  ROWS = all.flat().map(([d, h, t, a, m, l]) => [d, h, t, a, m / 60, l / 60]); WEEKS = w.weeks; MARK = w.mark || ""; AT = at; SINCE = ROWS[0]?.[0] || iso(new Date());
+  const by = {}; ROWS.forEach(r => by[r[3]] = (by[r[3]] || 0) + r[4]); AREAS = Object.keys(by).sort((x, y) => by[y] - by[x]);
+  render();
+})).catch(e => { document.getElementById("tiles").textContent = "The hours could not be loaded. Reload the page."; console.error(e) });
+</script>
+</body>
+</html>

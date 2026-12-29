@@ -900,7 +900,7 @@ def in_app(address, link):
 
 
 MAIL.on_app = in_app
-MAIL.on_page = lambda title, link: bg(keeper_says, f"{title}, for you only: {link}\nIt follows what changes, about every 15 minutes.", **thread("main"))
+MAIL.on_page = lambda title, link: bg(keeper_says, f"{title}, for you only: {link}\nIt follows what changes.", **thread("main"))
 MAIL.bot_name = lambda: username(TOKEN)
 
 
@@ -1132,6 +1132,7 @@ def picked(q, token):
     ask_id, _, i = q["data"].partition(":")
     if ok := (a := asks.get(ask_id)) and time.time() < a.until and asks.pop(ask_id, None):  # past its time: choose() closes it
         ok.put(int(i))
+        MAIL.point(getattr(ok, "me", None) or "main")
     show_choice(q, ok, token)
 
 

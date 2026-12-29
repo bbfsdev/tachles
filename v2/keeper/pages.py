@@ -8,6 +8,7 @@ import re
 import secrets
 import time
 
+import hours
 from events import Events
 
 DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pages")
@@ -27,12 +28,31 @@ class Pages(Events):
     def __init__(self, path):
         super().__init__(path)
         self.db.executescript(SCHEMA)
+        if not self.row("SELECT 1 FROM sqlite_master WHERE name = 'points'"):  # the first time: what the mailbox knows
+            self.db.executescript(hours.SCHEMA + "INSERT INTO points SELECT time, recipient, NULL, 'spoke', NULL FROM messages WHERE sender = 'owner' AND kind = 'said' ORDER BY id;")
         self.publisher = secrets.token_urlsafe(32)  # its key: opens nothing but the page that waits
         self.can_publish, self.look, self.given = False, 0, None  # the bot said it knows how; when to look again whether something changed; what the publisher has now
         self.on_page = lambda title, link: None  # a new page: tell the owner
         self.bot_name = lambda: ""  # for the links back to the assistant's chat
 
-    PAGES = {"board": "Task board"}
+    PAGES = {"board": ("Task board", GAP), "hours": ("Hours", GAP * 4)}  # the hours change all the time the owner works
+
+    def point(self, address, kind="spoke"):
+        self.run("INSERT INTO points VALUES (?, ?, NULL, ?, NULL)", time.time(), address, kind)
+
+    def owner_spoke(self, address=None):
+        super().owner_spoke(address)
+        self.point(address or "main")
+
+    def turn(self, address, on, well=True):
+        super().turn(address, on, well)
+        if not on and (p := self.row("SELECT * FROM points WHERE task = ? ORDER BY time DESC", address)) and p["kind"] == "spoke" and time.time() - p["time"] <= hours.ANSWER * 60:
+            self.point(address, "answer")
+
+    def hours(self):
+        """A file for each week: those that ended don't change, so they aren't sent again."""
+        by = hours.weeks(self.rows("SELECT * FROM points ORDER BY time"))
+        return {"weeks.json": {"weeks": list(by), "mark": hours.MARK and hours.MARK[5]}, **{f"{w}.json": rows for w, rows in by.items()}}
 
     def board(self):
         short = lambda d: {k: v for k, v in d.items() if v is not None}
@@ -46,7 +66,7 @@ class Pages(Events):
 
     def page(self):
         """What the publisher is to do now: the files of one page that changed; None: nothing."""
-        for name, title in self.PAGES.items() if GAP else ():
+        for name, (title, gap) in self.PAGES.items() if GAP else ():
             if self.source(f"page {name}")["next"] > time.time():
                 continue
             with open(f"{DIR}/{name}.html") as f:
@@ -57,7 +77,7 @@ class Pages(Events):
             sent = json.loads(was["sent"])
             if new := {n: x for n, x in files.items() if sent.get(n) != now[n]}:
                 new["at.json"] = json.dumps(clock(time.time()))  # not compared: it changes by itself
-                return {"name": name, "title": title, "slug": was["slug"], "version": was["version"], "files": new, "sent": now}
+                return {"name": name, "title": title, "gap": gap, "slug": was["slug"], "version": was["version"], "files": new, "sent": now}
 
     def waiting(self, running, failed=()):
         out = super().waiting(running, failed)
@@ -74,7 +94,7 @@ class Pages(Events):
 
     def give_page(self):
         self.given = self.page()
-        return self.given and {k: v for k, v in self.given.items() if k != "sent"}
+        return self.given and {k: v for k, v in self.given.items() if k not in ("sent", "gap")}
 
     def published(self, slug, version, link, live=None):
         """It is there; or, live: another version is, so all of the page goes again onto that one. The bot is untrusted: only what
@@ -90,7 +110,7 @@ class Pages(Events):
             return False
         self.given = None
         self.run("INSERT OR REPLACE INTO pages VALUES (?, ?, ?, ?, ?)", p["name"], slug, version, link, json.dumps(p["sent"]))
-        self.worked(f"page {p['name']}", GAP)
+        self.worked(f"page {p['name']}", p["gap"])
         if not p["slug"]:
             self.on_page(p["title"], link)
         return True
@@ -98,4 +118,4 @@ class Pages(Events):
     def not_published(self):
         p, self.given = self.given or self.page(), None  # it may have ended before it asked
         if p:
-            self.failed(f"page {p['name']}", GAP, f"Your {p['title'].lower()} at claude.ai isn't updated")
+            self.failed(f"page {p['name']}", p["gap"], f"Your page {p['title']} at claude.ai isn't updated")

@@ -5,7 +5,8 @@ import sys
 import tempfile
 import time
 
-os.environ.update(RECIPES=tempfile.mkdtemp())
+os.environ.update(RECIPES=tempfile.mkdtemp(), HOURS_MARK="12:00-13:00 lunch")
+import hours
 import timers
 from pages import CLOSED, GAP, PUBLISHER, Pages
 
@@ -25,7 +26,7 @@ def starts(*failed, running=("main",)):
 
 
 path = tempfile.mkdtemp() + "/m.db"
-M = Pages(path)
+M = Pages(path); BOTH, M.PAGES = M.PAGES, {"board": M.PAGES["board"]}  # the hours: at the end
 told, said = [], []
 M.on_page, M.on_event, M.bot_name = lambda *a: told.append(a), lambda text, words, loud: said.append(text), lambda: "a_bot"
 LINK = "https://claude.ai/artifact/Ab1"
@@ -52,11 +53,24 @@ M.change("main", "main/a", "again"); check("the next change waits for its time",
 check("a failed one waits too", not starts(PUBLISHER)); now[0] += GAP; check("... and is tried again", starts() and not said)
 for _ in range(3):
     now[0] += 3600; starts(PUBLISHER)
-check("failing for long: said once", len(said) == 1 and "task board at claude.ai isn't updated" in said[0])
-now[0] += 3600; M = Pages(path); M.bot_name, M.can_publish, M.on_page = lambda: "a_bot", True, lambda *a: told.append(a)
+check("failing for long: said once", len(said) == 1 and "page Task board at claude.ai isn't updated" in said[0])
+now[0] += 3600; M = Pages(path); M.PAGES = {"board": BOTH["board"]}; M.bot_name, M.can_publish, M.on_page = lambda: "a_bot", True, lambda *a: told.append(a)
 check("after a restart: the same page", starts() and M.give_page()["slug"] == "s1" and M.published("s1", "v3", LINK) and len(told) == 1)
 now[0] += GAP; M.owner_spoke(); M.close("main", "main/a", "canceled", "not needed"); p = M.give_page()
 check("closed: on its list, with why", json.loads(p["files"]["tasks.json"])["tasks"] == [] and (c := json.loads(p["files"]["closed.json"]))[0]["id"] == "main/a" and "not needed" in c[0]["why"] and c[0]["closed"] == time.strftime("%Y-%m-%d", time.localtime(now[0])))
 M.bot_name = lambda: 1 / 0; M.given = None; check("the bot's name can't be had: sessions start anyway", all(any(s["address"] == "main" for s in M.waiting([], f)) for f in ((), (PUBLISHER,)) if not setattr(M, "look", 0)))
+
+# the hours
+M = Pages(path); M.can_publish, M.bot_name = True, lambda: "a_bot"; M.run("DELETE FROM points"); day = time.mktime((2026, 12, 29, 11, 56, 0, 0, 0, -1)); at = lambda m: now.__setitem__(0, day + m * 60)
+def show(week="2026-12-27"): return [(h, t, a, m, l) for _, h, t, a, m, l in json.loads(json.dumps(M.hours()[week + ".json"]))]
+at(0); M.owner_spoke(); at(3); M.turn("main", False); at(5); M.turn("main", False); M.owner_spoke("web/fix"); at(9); M.turn("web/fix", False); at(30); M.owner_spoke(); at(50); M.turn("main", False)
+check("written, and the first end of the answer: one stretch over two sessions, each its minutes; not a long pause, a turn without the owner, a slow answer", show() == [(11, "main", "main", 3, 0), (12, "web/fix", "web", 6, 6)] and len(M.rows("SELECT * FROM points")) == 5)
+out = {"points": [[day - 86400 * 9, "old/one", "Old"], [day - 86400 * 9 + 300, "old/one", "Old"], [day + 32 * 60, "old/one", "Old"]], "meetings": [[day + 60 * 60, day + 90 * 60, "Plans <b>"]]}
+hours.take(M.db, out); at(70); M.owner_spoke(); at(72); M.owner_spoke()
+check("another assistant's points join: a stretch over both; a meeting counts once", ("old/one", "Old", 2) in [x[1:4] for x in show()] and ("Plans <b>", "Meetings", 30) in [x[1:4] for x in show()] and [x[3] for x in show() if x[1] == "main"] == [3] and show("2026-12-20") == [(12, "old/one", "Old", 5, 5)])
+hours.take(M.db, {"points": [[day + 33 * 60, "old/two", "Old"]]}); check("... again: replaces from its first point on, what is older stays", [x[1] for x in show() if x[2] == "Old"] == ["old/one", "old/two"] and show("2026-12-20") and hours.take(M.db, {"points": []}) == 0 and show("2026-12-20"))
+M.PAGES = {"hours": BOTH["hours"]}; at(200); starts(); p = M.give_page(); M.published("h1", "v1", LINK); at(250); M.owner_spoke(); at(253); M.owner_spoke()
+check("its page: a file a week", set(p["files"]) == {"index.html", "weeks.json", "2026-12-20.json", "2026-12-27.json", "at.json"} and json.loads(p["files"]["weeks.json"]) == {"weeks": ["2026-12-20", "2026-12-27"], "mark": "lunch"})
+check("... four times as long between updates, and only this week's", not starts() and (at(200 + GAP * 4 / 60 + 1) or starts()) and set(M.give_page()["files"]) == {"2026-12-27.json", "at.json"})
 print("FAILED" if bad else "all passed")
 sys.exit(bool(bad))
