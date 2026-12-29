@@ -88,7 +88,7 @@ class Mailbox:
         self.tell = lambda address, text: None  # the keeper's word in that topic
         self.on_show = lambda text, file, topic: None  # a session shows the owner something
         self.on_topic = lambda address: None  # the owner wants to talk to it directly
-        self.on_app = lambda address, link: None  # it is open there: tell the owner
+        self.on_app = lambda address, link: None  # it is open there (no link: it could not be): tell the owner
         self.on_done = lambda message, address, text: None  # ask the owner whether it is done
         self.on_closed = lambda address, title, done_when, text: None  # it closed by itself: tell the owner
         self.on_leave = lambda address, text: None  # its topic goes; text: for the owner, in the main chat
@@ -211,14 +211,16 @@ class Mailbox:
                 elif a["address"] in failed:
                     self.run("UPDATE addresses SET busy = 0, cuts = 1 WHERE address = ?", a["address"])
             want = {"main", *(r["recipient"] for r in self.rows("SELECT recipient FROM mail WHERE status = 'new'")),
-                    *(a["address"] for a in self.rows("SELECT address FROM addresses WHERE busy OR cuts OR app"))} - set(running)
+                    *(a["address"] for a in self.rows("SELECT address FROM addresses WHERE busy OR cuts OR app IS NOT NULL"))} - set(running)
             return [a for a in self.rows("SELECT address, type, title, parent, ai, key, app FROM addresses WHERE closed IS NULL ORDER BY address != 'main'") if a["address"] in want]
 
     def give_up(self, a):
         """It failed twice in a row: it waits for a new message, and its parent is told."""
         self.restatus("unread", "keeper", "recipient = ? AND (status = 'new' OR status = 'read' AND kind IN ('question', 'task') OR status = 'taken' AND kind = 'said')", a["address"])  # told again, but only when something new comes
         self.turn(a["address"], False)
-        self.run("UPDATE addresses SET app = NULL WHERE address = ?", a["address"])
+        if a["app"]:
+            self.run("UPDATE addresses SET app = NULL WHERE address = ?", a["address"])
+            self.on_app(a["address"], None)
         self.put("keeper", a["parent"], "keeper", "note", f"{a['address']} failed twice in a row (an error, or no end after 15 minutes) and stopped. Its messages stay open. A new message makes it try again.", "new", "keeper")
         self.tell(a["address"], "This failed twice in a row and stopped. Write here to try again.")
 
@@ -545,14 +547,10 @@ class Mailbox:
         except Exception as e:  # Telegram's answer
             self.run("UPDATE addresses SET closed = ?, ended = ? WHERE address = ?", a["closed"], a["ended"], a["address"])
             raise Refused(f"its topic couldn't be deleted ({type(e).__name__}), so nothing changed: try again")
-        self.leave_app(a)
-        return archive
-
-    def leave_app(self, a):
-        """Not open there any more: it ends, after its last words; that isn't a turn cut off."""
-        if a["app"]:
+        if a["app"]:  # it ends there, after its last words: that isn't a turn cut off
             self.run("UPDATE addresses SET app = NULL WHERE address = ?", a["address"])
             self.turn(a["address"], False)
+        return archive
 
     def hide(self, me, address):
         """Not now: no topic, still open, waiting (as v1's hide)."""
@@ -627,13 +625,14 @@ class Mailbox:
             raise Refused("only main opens a topic, for an open project or task")
         self.shown(me, f"topic {address}")
         had = (a := self.at(address))["topic"]
+        self.run("UPDATE addresses SET app = NULL WHERE address = ?", address)  # a turn it is in there goes on here
         try:
             self.on_topic(address)
         except Exception as e:  # Telegram's answer
+            self.run("UPDATE addresses SET app = ? WHERE address = ?", a["app"], address)
             raise Refused(f"it couldn't be opened: {type(e).__name__}")
         if not had:  # no longer hidden
             self.run("UPDATE addresses SET status = 'preparing' WHERE address = ? AND status = 'waiting'", address)
-        self.leave_app(a)
         return f'Its topic is "{address}", in the list of topics of this chat (the panel icon).' + " It is no longer open in claude.ai." * bool(a["app"])
 
     def app(self, me, address):
@@ -641,9 +640,9 @@ class Mailbox:
         with self.together():
             if me != "main" or address == "main" or (a := self.at(address))["closed"]:
                 raise Refused("only main opens one there, an open project or task")
-            if str(a["app"]).startswith("https"):
-                return f"It is open there already: {a['app']}"
-            if len(others := self.rows("SELECT address FROM addresses WHERE app IS NOT NULL AND address != ?", address)) >= APPS:
+            if a["app"]:
+                return f"It is open there already: {a['app']}" if a["app"] != OPENING else "It is just opening there: the keeper gives the owner the link in a moment."
+            if len(others := self.rows("SELECT address FROM addresses WHERE app IS NOT NULL")) >= APPS:
                 raise Refused(f"{APPS} are open there, each takes memory: the owner hides or closes one first, or takes it to a topic: " + ", ".join(o["address"] for o in others))
             self.run("UPDATE addresses SET app = ?, status = CASE status WHEN 'waiting' THEN 'preparing' ELSE status END WHERE address = ?", OPENING, address)
             if not self.row("SELECT 1 FROM mail WHERE recipient = ? AND status = 'new'", address):  # e.g. just opened: its task comes first

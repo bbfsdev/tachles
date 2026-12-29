@@ -882,7 +882,7 @@ MAIL.on_topic = open_topic
 
 
 def in_app(address, link):
-    bg(keeper_says, f"{address} is open in claude.ai:\n{link}\nWrite to it there. When you are done, tell me here or there to hide or close it.", **thread("main"))
+    bg(keeper_says, not link and f"{address} couldn't be opened in claude.ai. Its conversation is kept: ask here to try again, or for its topic." or f"{address} is open in claude.ai:\n{link}\nWrite to it there. When you are done, tell me here or there to hide or close it.", **thread("main"))
 
 
 MAIL.on_app = in_app
@@ -1379,7 +1379,8 @@ class Api(Base):
             return self.reply(200 if (text := MAIL.give()) else 204, text.encode())
         if not (me := self.me()):
             return self.reply(401)
-        if bool(MAIL.at(me)["app"]) != ("X-App" in self.headers):  # it is to run the other way now: this one ends
+        moved = lambda: bool(MAIL.at(me)["app"]) != ("X-App" in self.headers)  # it is to run the other way now: this one ends, and takes nothing
+        if moved():
             return self.reply(401)
         with taking:
             last_next[me] = mine = object()
@@ -1387,7 +1388,7 @@ class Api(Base):
         end, text = time.time() + 10, ""
         while not text and time.time() < end:
             with taking:
-                if last_next[me] is not mine:  # it asked again: this call's client is gone, it must not take anything
+                if moved() or last_next[me] is not mine:  # it asked again: this call's client is gone, it must not take anything
                     break
                 text = (MAIL.with_reminders(inbox.get()) if me == "main" and not inbox.empty() else MAIL.said(me)) or MAIL.news(me)
             if not text:

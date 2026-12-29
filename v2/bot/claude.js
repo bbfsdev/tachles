@@ -28,24 +28,24 @@ module.exports = {
     env: ({ CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, ...env }) => env,  // it turns Remote Control off too
     args: ({ id, old, name, servers, about }) => [old ? '--resume' : '--session-id', id, '--name', name, '--remote-control', name,
       '--permission-mode', 'auto', '--setting-sources', '', '--strict-mcp-config', '--append-system-prompt', about,
-      '--mcp-config', JSON.stringify({ mcpServers: Object.fromEntries(servers.map(({ name, headers, ...s }) => [name, { ...s, headers: Object.fromEntries(headers.map(h => [h.name, h.value])) }])) }),
+      '--mcp-config', JSON.stringify({ mcpServers: Object.fromEntries(servers.map(({ name, headers, ...s }) => [name, { ...s, headers: Object.fromEntries(headers.map(h => [h.name, h.value.replace(/^Bearer .*/, 'Bearer ${MAIL_KEY}')])) }])) }),
       '--tools', 'Agent,AskUserQuestion,Bash,Edit,Glob,Grep,Read,Skill,ToolSearch,WebSearch,Write', '--disallowedTools', LIMITS.join(),
       '--allowedTools', ['WebSearch', 'Bash(catalog:*)', 'Bash(mailfile:*)', ...servers.map(s => `mcp__${s.name}`)].join()],
     file: (id, cwd) => `${process.env.HOME}/.claude/projects/${cwd.replace(/[^a-zA-Z0-9]/g, '-')}/${id}.jsonl`,
-    prepare(cwd) {  // what it asks at its first start, answered before
-      const f = `${process.env.HOME}/.claude.json`, c = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f)) : {};
-      if (c.hasCompletedOnboarding && c.projects?.[cwd]?.hasTrustDialogAccepted) return;
-      const projects = { ...c.projects, [cwd]: { ...c.projects?.[cwd], hasTrustDialogAccepted: true } };
-      fs.writeFileSync(`${f}.new`, JSON.stringify({ theme: 'dark', ...c, hasCompletedOnboarding: true, projects }, null, 2), { mode: 0o600 });
-      fs.renameSync(`${f}.new`, f);
+    prepare() {  // what it asks at its first start, answered before; a folder's trust holds for those in it
+      const f = `${process.env.HOME}/.claude.json`, c = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f)) : {}, sessions = `${process.env.HOME}/sessions`;
+      if (c.hasCompletedOnboarding && c.projects?.[sessions]?.hasTrustDialogAccepted) return;
+      const projects = { ...c.projects, [sessions]: { hasTrustDialogAccepted: true } };
+      fs.writeFileSync(`${f}.${process.pid}`, JSON.stringify({ theme: 'dark', ...c, hasCompletedOnboarding: true, projects }, null, 2), { mode: 0o600 });
+      fs.renameSync(`${f}.${process.pid}`, f);
     },
     line(m) {  // of its transcript -> { link, said, owner, end }
       const c = m.message?.content, text = typeof c === 'string' ? c : c?.filter?.(b => b.type === 'text').map(b => b.text).join('\n');
       const stopped = m.type === 'user' && /^\[Request interrupted/.test(text);
       return {
         link: m.bridgeSessionId && `https://claude.ai/code/session_${m.bridgeSessionId.replace(/^[a-z]+_/, '')}`,
-        said: m.type === 'user' && !m.isMeta && !m.isSidechain && !stopped && text,
-        owner: m.promptSource !== 'system',  // e.g. a sub-agent that ended
+        said: m.type === 'user' && !m.isMeta && !m.isSidechain && !m.isCompactSummary && !stopped && !/^<(local-)?command-/.test(text) && text,
+        owner: m.promptSource === 'queued',  // written in claude.ai; typed: in its terminal; system: e.g. a sub-agent that ended
         end: stopped || m.type === 'assistant' && !m.isSidechain && m.message.stop_reason && m.message.stop_reason !== 'tool_use',
       };
     },
