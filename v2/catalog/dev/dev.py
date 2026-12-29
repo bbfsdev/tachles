@@ -165,9 +165,12 @@ def ssh_to(at, user, known, *options, name="machine"):
     else:
         way = ("ProxyUseFdpass=yes", f"ProxyCommand=python3 -c {shlex.quote(TUNNEL)} {shlex.quote(at)}")
     host, _, port = at.partition(":")
+    b = cfg.get("bastion") or {}
+    kind = b["host"].split()[0] if name == "bastion" and b.get("at") == at else ""  # the key the owner confirmed, also when it has others
+    kinds = "ssh-ed25519" if name == "machine" else {"": "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256", "ssh-rsa": "rsa-sha2-512,rsa-sha2-256"}.get(kind, kind)
     # INFO: why a bastion doesn't pass it on is said only there
-    options = ("IdentitiesOnly=yes", "BatchMode=yes", f"UserKnownHostsFile={known}", "GlobalKnownHostsFile=/dev/null", f"HostKeyAlias={name}", "HostKeyAlgorithms=ssh-ed25519" + ",ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256" * (name == "bastion"), "ConnectTimeout=20", "ServerAliveInterval=15",
-               "ForwardAgent=no", "ClearAllForwardings=yes", "UpdateHostKeys=no", "LogLevel=" + ("INFO" if name == "bastion" else "ERROR"), f"Port={port or 22}", *way, *options)
+    options = ("IdentitiesOnly=yes", "BatchMode=yes", f"UserKnownHostsFile={known}", "GlobalKnownHostsFile=/dev/null", f"HostKeyAlias={name}", f"HostKeyAlgorithms={kinds}", "ConnectTimeout=20", "ServerAliveInterval=15",
+               "ForwardAgent=no", "ClearAllForwardings=yes", "UpdateHostKeys=no", "LogLevel=" + ("INFO" if name == "bastion" else "ERROR"), f"Port={port}", *way, *options)
     return ["ssh", "-F", "none", "-T", "-i", f"{RAM}/{name}", *(x for o in options for x in ("-o", o)), "--", f"{user}@{host}"]
 
 
@@ -227,8 +230,8 @@ def ssh(ask, send=None, save=None, timeout=60):
             r = json.loads(first)
             assert isinstance(r, dict)
         except (ValueError, AssertionError, RecursionError):
-            err.seek(0)
-            why = err.read(2000).decode(errors="replace").strip()
+            err.seek(max(0, err.seek(0, 2) - 2000))
+            why = err.read().decode(errors="replace").strip()
             raise Theirs(f"No answer from the machine: {why or 'it took too long' if code < 0 else why or 'nothing said'}") from None
         if "error" in r:
             raise Theirs(f"On the machine: {str(r['error'])[:3000]}")
@@ -671,7 +674,7 @@ def key(name=""):
 
 
 def lets_in():
-    return f'restrict,port-forwarding,permitopen="{cfg["behind"]}",command="/bin/false" {key("bastion_")}'
+    return f'restrict,port-forwarding,permitopen="{cfg["behind"]}",permitlisten="localhost:1",command="/bin/false" {key("bastion_")}'
 
 
 def setup():
@@ -744,6 +747,7 @@ def bastion(machine):
     at, _ = address(machine)
     if cfg.get("host") and at != cfg.get("behind"):
         raise Refused(f"This one is connected to {cfg['at']}. Another machine is a copy of this service; or Forget all first.")
+    now_key.clear()  # an older question's Yes would connect past it
     save(behind=at)
     return {"next": {"text": setup()}}
 
@@ -769,6 +773,7 @@ def behind():
 def machine_behind(user):
     if not cfg.get("bastion"):
         raise Refused("The bastion isn't connected yet: tap Status")
+    passes()
     return connect(cfg["behind"], user, True)
 
 
@@ -782,11 +787,12 @@ def passes():
         said = p.stdout.read(4)
         late.cancel()
         p.kill()
-        err.seek(0)
-        why = err.read(4000).decode(errors="replace")
+        p.wait()
+        err.seek(max(0, err.seek(0, 2) - 4000))  # its end: a bastion's greeting comes first
+        why = err.read().decode(errors="replace")
     if said != b"SSH-":
         raise Refused(next((v for k, v in (("verification failed", "THE BASTION'S KEY IS ANOTHER ONE NOW. Ask its admin."), ("Permission denied", f"The bastion doesn't let this service in as {b['user']}. Its admin adds this line there:\n\n{lets_in()}"),
-            ("prohibited", f"The bastion lets this service in, but doesn't pass it on to {at}. Its admin allows forwarding (AllowTcpForwarding) to it, with this line:\n\n{lets_in()}"),
+            ("administratively prohibited", f"The bastion lets this service in, but doesn't pass it on to {at}. Its admin allows forwarding (AllowTcpForwarding) to it, with this line:\n\n{lets_in()}"),
             ("open failed", f"The bastion lets this service in, but can't reach {at} itself.")) if k in why), f"The bastion at {b['at']} doesn't answer, or {at} behind it isn't an SSH machine."))
 
 
@@ -796,7 +802,7 @@ now_key = {}  # what Connect saw, until the owner says it is theirs
 def trust(same, seen):
     k = dict(now_key)
     if same != "Yes, the same" or not k or seen != k["seen"]:  # or an older question's button
-        return {"next": {"text": "Not connected."}}
+        return {"next": {"text": "Not connected." + " For the bastion you had: tap Connect bastion and type its address again." * bool(cfg.get("bastion") and "bastion" in k.get("new", {}))}}
     now_key.clear()
     try:
         save(**k["new"])
@@ -812,7 +818,7 @@ def owners(does, *args):
     try:
         return does(*args)
     except Theirs as e:
-        text = next((v for k, v in (("Permission denied", f"The machine doesn't let this service in. This line must be in the user's ~/.ssh/authorized_keys there:\n\nrestrict {cfg.get('pub')}"), ("verification failed", "THE MACHINE'S KEY IS ANOTHER ONE NOW: tap Connect."),
+        text = next((v for k, v in (("Permission denied", f"The machine doesn't let this service in. This line must be in the user's ~/.ssh/authorized_keys there:\n\nrestrict {cfg.get('pub')}"), ("verification failed", "THE MACHINE'S KEY IS ANOTHER ONE NOW. If you didn't set it up anew, something stands in its place. If you did: Forget all, then connect it again."),
             ("Git: ", "The Git host didn't take that token for that repository.")) if k in str(e)), "The machine doesn't answer as it should.")
     except (Refused, Locked) as e:
         text = str(e)
