@@ -1132,7 +1132,6 @@ def picked(q, token):
     ask_id, _, i = q["data"].partition(":")
     if ok := (a := asks.get(ask_id)) and time.time() < a.until and asks.pop(ask_id, None):  # past its time: choose() closes it
         ok.put(int(i))
-        MAIL.point(getattr(ok, "me", None) or "main")
     show_choice(q, ok, token)
 
 
@@ -1150,6 +1149,8 @@ def show_choice(q, ok, token, where=""):
 def on_ai(u, token):
     """Owner's private messages go to the inbox (the keeper's own question taps never do); anyone else learns their ID and nothing more."""
     if q := u.get("callback_query"):
+        if str(q["from"]["id"]) == OWNER:
+            MAIL.point(getattr(asks.get(q["data"].partition(":")[0]), "me", None) or "main")
         if q["data"].startswith("g:"):
             return go_on(q, token)
         if q["data"].startswith(("d:", "r:", "k:")):

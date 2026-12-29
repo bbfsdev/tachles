@@ -104,7 +104,7 @@ class Mailbox:
             if self.db.in_transaction:  # inside another one
                 yield
                 return
-            self.db.execute("BEGIN")
+            self.db.execute("BEGIN IMMEDIATE")  # another process writes too (hours.py): wait for it here, later it would fail
             try:
                 yield
                 self.db.execute("COMMIT")

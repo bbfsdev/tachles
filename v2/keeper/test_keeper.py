@@ -247,14 +247,14 @@ def written(me, wait=20, service="fake"):
 r, took = written("main"); check("the owner writes instead: closed at once, said so, no pause, and the assistant gets the words", r == (200, {"choice": None, "wrote": True}) and took < 3 and any(x[0] == "editMessageText" and "you wrote instead" in x[1] for x in sent) and not K["asks"] and not K["svc_quiet"] and K["inbox"].get() == "What are the CC?")
 r, took = written("main/other", 2); check("... another session's question stays open", r == (200, {"choice": None}) and ("/ask", "fake") in K["svc_quiet"]); K["svc_quiet"].clear(); K["inbox"].get()
 r, took = written("main", 2, "other"); check("... and so does one of a service it isn't calling", r == (200, {"choice": None})); K["svc_quiet"].clear(); K["inbox"].get(); K["MAIL"].run("DELETE FROM addresses WHERE parent = 'main'")
-K["TOKEN"] = "t"; sent.clear(); toks.clear(); out = {}
+K["TOKEN"] = "t"; sent.clear(); toks.clear(); out = {}; taps = K["MAIL"].row("SELECT count(*) AS n FROM points WHERE kind = 'spoke'")["n"]
 t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "May it read b.example?", "options": ["Allow", "Deny"]}))); t.start()
 check("with the assistant: asked in its chat, marked 🔒, typing goes to the assistant", says("🔒 Keeper: Fake: «May it read b.example?»") and says("Anything you type here goes to your assistant.") and ("sendMessage", "t") in toks)
 e = [x for x in sent if x[0] == "say" and x[2]][-1]; d = e[2]["inline_keyboard"][1][0]["callback_data"]
 K["on_ai"]({"callback_query": {"id": "q", "from": {"id": 2}, "data": d, "message": {"message_id": e[3], "text": e[1], "reply_markup": e[2]}}}, "t")
 check("someone else's tap there: ignored", d.split(":")[0] in K["asks"] and ("answerCallbackQuery", "t") not in toks)
 K["on_ai"]({"callback_query": {"id": "q", "from": {"id": 1}, "data": d, "message": {"message_id": e[3], "text": e[1], "reply_markup": e[2]}}}, "t"); t.join(10)
-check("the owner's tap there: the choice, never the assistant's inbox", out.get("r") == (200, {"choice": 1}) and K["inbox"].empty() and ("editMessageText", "t") in toks)
+check("the owner's tap there: the choice, never the assistant's inbox; it counts for the hours, a stranger's doesn't", K["MAIL"].row("SELECT count(*) AS n FROM points WHERE kind = 'spoke'")["n"] == taps + 1 and out.get("r") == (200, {"choice": 1}) and K["inbox"].empty() and ("editMessageText", "t") in toks)
 K["TOKEN"] = "down"; sent.clear(); out = {}
 t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "c.example?", "options": ["Allow", "Deny"]}))); t.start()
 check("the assistant's chat unreachable: asked in the keeper chat", says("Fake: «c.example?»")); tap_choice(0); t.join(10); K["TOKEN"] = ""

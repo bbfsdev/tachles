@@ -63,14 +63,16 @@ M.bot_name = lambda: 1 / 0; M.given = None; check("the bot's name can't be had: 
 # the hours
 M = Pages(path); M.can_publish, M.bot_name = True, lambda: "a_bot"; M.run("DELETE FROM points"); day = time.mktime((2026, 12, 29, 11, 56, 0, 0, 0, -1)); at = lambda m: now.__setitem__(0, day + m * 60)
 def show(week="2026-12-27"): return [(h, t, a, m, l) for _, h, t, a, m, l in json.loads(json.dumps(M.hours()[week + ".json"]))]
-at(0); M.owner_spoke(); at(3); M.turn("main", False); at(5); M.turn("main", False); M.owner_spoke("web/fix"); at(9); M.turn("web/fix", False); at(30); M.owner_spoke(); at(50); M.turn("main", False)
+for n in ("web/fix",): M.run("INSERT INTO addresses (address, type) VALUES (?, 'task')", n)
+at(0); M.owner_spoke(); M.turn("main", False); M.turn("main", True); at(3); M.turn("main", False); at(5); M.turn("main", True); M.turn("main", False); M.owner_spoke("web/fix"); M.turn("web/fix", True); at(9); M.turn("web/fix", False); at(30); M.owner_spoke(); M.turn("main", True); at(50); M.turn("main", False)
 check("written, and the first end of the answer: one stretch over two sessions, each its minutes; not a long pause, a turn without the owner, a slow answer", show() == [(11, "main", "main", 3, 0), (12, "web/fix", "web", 6, 6)] and len(M.rows("SELECT * FROM points")) == 5)
-out = {"points": [[day - 86400 * 9, "old/one", "Old"], [day - 86400 * 9 + 300, "old/one", "Old"], [day + 32 * 60, "old/one", "Old"]], "meetings": [[day + 60 * 60, day + 90 * 60, "Plans <b>"]]}
+out = {"points": [[day - 86400 * 9, "old/one", "Old"], [day - 86400 * 9 + 300, "old/one", "Old"], [day + 32 * 60, "old/one", "Old"]], "meetings": [[day + 60 * 60, day + 90 * 60, "Plans <b>"], [day + 80 * 60, day + 90 * 60, "At the same time"]]}
 hours.take(M.db, out); at(70); M.owner_spoke(); at(72); M.owner_spoke()
-check("another assistant's points join: a stretch over both; a meeting counts once", ("old/one", "Old", 2) in [x[1:4] for x in show()] and ("Plans <b>", "Meetings", 30) in [x[1:4] for x in show()] and [x[3] for x in show() if x[1] == "main"] == [3] and show("2026-12-20") == [(12, "old/one", "Old", 5, 5)])
+check("another assistant's points join: a stretch over both; a meeting counts once", ("old/one", "Old", 2) in [x[1:4] for x in show()] and [(x[0], x[3], x[4]) for x in show() if x[2] == "Meetings"] == [(12, 4, 4), (13, 26, 0)] and [x[3] for x in show() if x[1] == "main"] == [3] and show("2026-12-20") == [(12, "old/one", "Old", 5, 5)])
 hours.take(M.db, {"points": [[day + 33 * 60, "old/two", "Old"]]}); check("... again: replaces from its first point on, what is older stays", [x[1] for x in show() if x[2] == "Old"] == ["old/one", "old/two"] and show("2026-12-20") and hours.take(M.db, {"points": []}) == 0 and show("2026-12-20"))
 M.PAGES = {"hours": BOTH["hours"]}; at(200); starts(); p = M.give_page(); M.published("h1", "v1", LINK); at(250); M.owner_spoke(); at(253); M.owner_spoke()
 check("its page: a file a week", set(p["files"]) == {"index.html", "weeks.json", "2026-12-20.json", "2026-12-27.json", "at.json"} and json.loads(p["files"]["weeks.json"]) == {"weeks": ["2026-12-20", "2026-12-27"], "mark": "lunch"})
 check("... four times as long between updates, and only this week's", not starts() and (at(200 + GAP * 4 / 60 + 1) or starts()) and set(M.give_page()["files"]) == {"2026-12-27.json", "at.json"})
+M.hear("web/fix", "hello"); M.run("DROP TABLE points"); M = Pages(path); check("an older mailbox: starts with what it knows", [(p["task"], p["kind"]) for p in M.rows("SELECT * FROM points")] == [("web/fix", "spoke")])
 print("FAILED" if bad else "all passed")
 sys.exit(bool(bad))

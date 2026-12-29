@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import time
 from collections import defaultdict
+from datetime import date, timedelta
 
 IDLE, ANSWER = 10, 15  # minutes: a longer pause isn't work; an answer that took longer isn't waited for
 MARK = re.fullmatch(r"(\d\d):(\d\d)-(\d\d):(\d\d) (.{1,30})", os.environ.get("HOURS_MARK", ""))  # e.g. "12:00-13:00 lunch": hours of each day shown apart
@@ -32,24 +33,28 @@ def take(db, d):
 
 def weeks(points):
     """-> {a week's Sunday: [[day, hour, task, area, minutes, of them in MARK], ...]}"""
-    out, meetings, was = defaultdict(lambda: [0, 0]), [p for p in points if p["kind"] == "meeting"], None
-    def add(p, mins):
-        t = time.localtime(p["time"])
+    out, met, was = defaultdict(lambda: [0, 0]), set(), None  # met: the minutes in meetings
+    def add(at, p, mins):
+        t = time.localtime(at)
         o = out[time.strftime("%Y-%m-%d", t), t.tm_hour, p["task"], p["area"] or p["task"].split("/")[0]]
         o[0] += mins
         if MARK and int(MARK[1]) * 60 + int(MARK[2]) <= t.tm_hour * 60 + t.tm_min < int(MARK[3]) * 60 + int(MARK[4]):
             o[1] += mins
     for p in points:
         if p["kind"] == "meeting":
-            add(p, p["mins"])
-            continue
-        if was and 0 < (mins := (p["time"] - was) / 60) <= IDLE and not any(m["time"] - m["mins"] * 60 <= p["time"] <= m["time"] for m in meetings):
-            add(p, mins)
-        was = p["time"]
+            for m in range(int(p["time"] / 60 - p["mins"]), int(p["time"] / 60)):
+                if m not in met:  # two at once: one time
+                    met.add(m)
+                    add(m * 60, p, 1)
+    for p in points:
+        if p["kind"] != "meeting":
+            if was and 0 < (mins := (p["time"] - was) / 60) <= IDLE and int(p["time"] / 60) not in met:
+                add(p["time"], p, mins)
+            was = p["time"]
     by = defaultdict(list)
     for (day, *k), (mins, marked) in sorted(out.items()):
-        noon = time.mktime(time.strptime(day + " 12", "%Y-%m-%d %H"))
-        by[time.strftime("%Y-%m-%d", time.localtime(noon - (time.localtime(noon).tm_wday + 1) % 7 * 86400))].append([day, *k, round(mins, 1), round(marked, 1)])
+        d = date.fromisoformat(day)
+        by[str(d - timedelta((d.weekday() + 1) % 7))].append([day, *k, round(mins, 1), round(marked, 1)])
     return by
 
 

@@ -24,6 +24,11 @@ def clock(t, form="%m-%d %H:%M"):
     return time.strftime(form, time.localtime(t))
 
 
+def lines(d):
+    """JSON, a line for each of a list's: the publisher's AI reads it by lines."""
+    return "[" + ",\n".join(json.dumps(x, ensure_ascii=False) for x in d) + "]" if isinstance(d, list) else json.dumps(d, ensure_ascii=False, indent=0)
+
+
 class Pages(Events):
     def __init__(self, path):
         super().__init__(path)
@@ -45,8 +50,9 @@ class Pages(Events):
         self.point(address or "main")
 
     def turn(self, address, on, well=True):
+        busy = self.at(address)["busy"]
         super().turn(address, on, well)
-        if not on and (p := self.row("SELECT * FROM points WHERE task = ? ORDER BY time DESC", address)) and p["kind"] == "spoke" and time.time() - p["time"] <= hours.ANSWER * 60:
+        if busy and not on and (p := self.row("SELECT * FROM points WHERE task = ? ORDER BY time DESC", address)) and p["kind"] == "spoke" and time.time() - p["time"] <= hours.ANSWER * 60:
             self.point(address, "answer")
 
     def hours(self):
@@ -71,7 +77,7 @@ class Pages(Events):
                 continue
             with open(f"{DIR}/{name}.html") as f:
                 files = {"index.html": f.read()}
-            files.update((n, json.dumps(d, ensure_ascii=False, indent=0)) for n, d in getattr(self, name)().items())
+            files.update((n, lines(d)) for n, d in getattr(self, name)().items())
             was = self.row("SELECT * FROM pages WHERE name = ?", name) or {"slug": None, "version": None, "sent": "{}"}
             now = {n: hashlib.sha256(x.encode()).hexdigest() for n, x in files.items()}
             sent = json.loads(was["sent"])
