@@ -22,7 +22,7 @@ def ask(q):
             return {"error": r.error_message.decode(errors="replace") or "COPY isn't possible here"}
         head = head or [r.fname(i).decode() for i in range(r.nfields)]
         for n in range(r.ntuples):
-            rows.append([None if (v := r.get_value(n, i)) is None else v[:20000].decode(errors="replace") for i in range(r.nfields)])
+            rows.append([None if (v := r.get_value(n, i)) is None else v[:6000].decode(errors="replace") for i in range(r.nfields)])
             size += sum(len(v or "") for v in rows[-1])
         if len(rows) >= q["rows"] or size > q["size"]:
             return {"head": head, "rows": rows, "more": True}

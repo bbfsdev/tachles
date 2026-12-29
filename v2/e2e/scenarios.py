@@ -1806,8 +1806,8 @@ def prod_databases():
     prod_machine("Add access", ask_("reader", PROD_DB), "reader can only read in shop")
     r = prod("query", service="shop/postgres", question="select id, name from orders where id = 17")
     assert "id\tname\n17\tיוסי" in r and "(1 rows)" in r, r
-    for q, why in (("delete from orders", "read-only transaction"), ("select 1; delete from orders", "multiple commands"), ("copy orders to stdout", "COPY"), ("select repeat('x', 700000000)", "cannot allocate memory"), ("select pg_create_physical_replication_slot('x')", "denied"), ("commit; delete from orders", "multiple commands"), ("set transaction read write", ""), ("select pg_sleep(60)", "statement timeout"), ("\\! id", "syntax error"),
-                   ("copy orders to program 'id'", "denied"), ("select pg_read_file('/etc/passwd')", "denied")):
+    for q, why in (("delete from orders", "begins with"), ("select 1; delete from orders", "multiple commands"), ("copy orders to stdout", "begins with"), ("do $$ begin perform 1; end $$", "begins with"), ("-- select\nprepare transaction 'a'", "begins with"), ("/* select */ do $$ begin end $$", "begins with"), ("select repeat('x', 700000000)", "cannot allocate memory"), ("select pg_create_physical_replication_slot('x')", "denied"), ("commit; delete from orders", "begins with"), ("with x as (delete from orders returning 1) select * from x", "read-only transaction"), ("select pg_sleep(60)", "statement timeout"), ("\\! id", "begins with"),
+                   ("copy orders to program 'id'", "begins with"), ("select pg_read_file('/etc/passwd')", "denied")):
         r = prod("query", service="shop/postgres", question=q)
         assert why in r and "uid=" not in r, (q, r)
     assert "and there are more" in prod("query", service="shop/postgres", question="select * from generate_series(1, 100000000)")

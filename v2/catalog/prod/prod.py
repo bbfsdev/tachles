@@ -251,7 +251,7 @@ def parse(server, text):
     if not parts or parts[-1][0] != ["end"]:
         raise Refused(f"The look at {server} broke off in the middle")
     got = lambda name: next((p[1] for p in parts if p[0] == [name]), [])
-    system = {"disks": [], "mem": []}
+    system = {"disks": [], "mem": [], "nodocker": any(p[0] == ["nodocker"] for p in parts)}
     for line in got("system"):
         k, _, v = line.partition(" ")
         if k in ("disk", "mem"):
@@ -268,10 +268,10 @@ def parse(server, text):
         return all_[name]
 
     boxes = [json.loads(x) for x in got("docker") if x.startswith("{")]
-    count = collections.Counter(b["service"] for b in boxes if b["service"])
+    count = collections.Counter(b["service"] for b in boxes if b["state"] == "running")
     for b in boxes:
         id_ = b["id"].strip("/")
-        s = add(b["service"] if count[b["service"]] == 1 else id_, how="docker", id=id_, what=b["image"], state=b["state"], since=b["since"][:19] + "Z", kind=kind(b["image"], id_), ips=[x for x in b["nets"] if re.fullmatch(r"[\d.]+", x)],
+        s = add(b["service"] if b["service"] and count[b["service"]] == (b["state"] == "running") else id_, how="docker", id=id_, what=b["image"], state=b["state"], since=b["since"][:19] + "Z", kind=kind(b["image"], id_), ips=[x for x in b["nets"] if re.fullmatch(r"[\d.]+", x)],
                 health=b["health"], restarts=b["restarts"], project=b["project"], source=b["source"], host=b["net"] == "host", **({"ended": b["ended"][:19] + "Z", "exit": b["exit"], "oom": b["oom"]} if b["state"] != "running" else {}))
         s["ports"] = [f"{p['HostPort']}->{k}" for k, v in (b["ports"] or {}).items() for p in (v or [])[:1]]
         ids[id_] = s
@@ -281,8 +281,7 @@ def parse(server, text):
             s["program"] = head[2] if len(head) > 2 else ""
             s["listens"] = {a[1] for a, _, state in pairs if state == "0A"}
             s["to"] = {b for a, b, state in pairs if state == "01" and a[1] not in s["listens"] and not b[0].startswith("127.")}
-            if s["program"] == "nginx":
-                s["kind"] = s["kind"] or "nginx"
+            s["kind"] = s["kind"] or kind(s["program"])
     for block in "\n".join(got("units")).split("\n\n"):
         u = dict(x.partition("=")[::2] for x in block.splitlines())
         id_ = u.get("Id", "").removesuffix(".service")
@@ -323,7 +322,7 @@ def parse(server, text):
     for s in all_.values():
         for p in s.get("ports", []):
             ports[int(p.partition("->")[0])] = s["name"]
-    return {"system": system, "now": now, "services": all_, "ips": system.get("ip", "").split(), "ports": ports}
+    return {"system": system, "now": now, "services": all_, "ips": system.get("ip", "").split(), "own": system.get("own", "").split(), "ports": ports}
 
 
 def look(server, fresh=False):
@@ -343,7 +342,8 @@ def look(server, fresh=False):
             raise Refused(f"{server} was removed meanwhile")
         looks[server] = time.time(), r
         day, seen = time.strftime("%Y-%m-%d"), cfg.get("seen", {})
-        here = lambda ip, port: f"{server}/{x}" if (x := names.get(ip) or ip.startswith("127.") and r["ports"].get(port)) else ip
+        mine = lambda ip: ip.startswith("127.") or ip in r["ips"]
+        here = lambda ip, port: f"{server}/{x}" if (x := names.get(ip) or mine(ip) and r["ports"].get(port)) else server if mine(ip) else ip
         found = {f"{server}/{s['name']} {here(ip, port)}:{port}": day for s in r["services"].values() for ip, port in s["to"]}
         new = {k: v for k, v in {**seen, **found}.items() if v > time.strftime("%Y-%m-%d", time.gmtime(time.time() - 90 * 86400))}
         if new != seen:
@@ -355,7 +355,7 @@ def whose(ip, port):
     """An address -> server/service, when it is one of the servers looked at"""
     for n, m in cfg.get("servers", {}).items():
         r = looks.get(n, (0, None))[1]
-        if ip == m["at"].partition(":")[0] or r and ip in r["ips"]:
+        if ip == m["at"].partition(":")[0] or r and ip in r["own"]:
             return f"{n}/{r['ports'][port]}" if r and port in r["ports"] else n
     return next((n for n, d in cfg.get("dbs", {}).items() if d.get("at") == f"{ip}:{port}"), ip)
 
@@ -404,7 +404,7 @@ def sites_text(s):
 def system_text(server, r):
     y, mem = r["system"], [int(x) for x in r["system"]["mem"]]
     disks = ", ".join(f"{m} {p} used" for p, _, m in (d.split(None, 2) for d in y["disks"]))
-    return f"{server}: {y.get('os')}, up {int(y.get('up') or 0) // 86400} days, load {y.get('load')}" + (f", memory {100 - 100 * mem[1] // mem[0]}% used of {mem[0] // 1048576} GB" if len(mem) == 2 and mem[0] else "") + f", disks: {disks or '?'}"
+    return f"{server}: {y.get('os')}, up {int(y.get('up') or 0) // 86400} days, load {y.get('load')}" + (f", memory {100 - 100 * mem[1] // mem[0]}% used of {mem[0] // 1048576} GB" if len(mem) == 2 and mem[0] else "") + f", disks: {disks or '?'}" + "\nDOCKER IS THERE, BUT THIS USER MAY NOT ASK IT: its containers are missing here" * y["nodocker"]
 
 
 def server_text(server, r):
@@ -522,7 +522,13 @@ def map_(servers=None, why=None, service=None):
             except Exception as e:  # one server's odd answer doesn't hide the others
                 print(f"map: {type(e).__name__}")
                 out[x] = f"{x}: an answer that wasn't expected"
-    return NOTE + cut("\n\n".join(out.get(x) or (server_text(x, looks[x][1]) if x in reach else about(x, {"name": x, "how": "database", "kind": "postgres"})) for x in servers))
+    for x in servers:
+        if x not in out:
+            try:
+                out[x] = server_text(x, looks[x][1]) if x in reach else about(x, {"name": x, "how": "database", "kind": "postgres"})
+            except Refused as e:
+                out[x] = f"{x}: {e}"
+    return NOTE + cut("\n\n".join(out[x] for x in servers))
 
 
 def cut(text):
@@ -589,9 +595,9 @@ def logs(service, since=None, until=None, contains=None, without=None, lines=200
         if not picked:
             raise Refused(f"file: one of {', '.join(f.rpartition('/')[2] for f in s['files'])}")
         # never through a link: a program that owns its folder could let it lead to any file
-        old = lambda f: f"find {q(os.path.dirname(f))} -maxdepth 1 -type f -name {q(os.path.basename(f) + '[-.]*')} -printf '%T@ %p\\n' | sort -n | tail -n 14 | cut -d ' ' -f 2- | xargs -r -d '\\n' zcat -f; " if older else ""
-        cmd = "; ".join(f"if [ -L {q(f)} ]; then echo {q(f + ' is a link, not followed')} >&2; else {old(f)}{'cat' if older else 'tail -c 50000000'} {q(f)}; fi" for f in picked)
-        cmd, say = "{ " + cmd + "; }", f"(from {', '.join(picked)}: files aren't cut by time, use contains with the date as they write it{'' if older else '; older=true reads the older ones too'})\n"
+        old = lambda f: f"find {q(os.path.dirname(f))} -maxdepth 1 -type f -name {q(os.path.basename(f) + '[-.]*')} -printf '%T@ %p\\n' | sort -n | tail -n 14 | cut -d ' ' -f 2- | while IFS= read -r f; do get \"$f\" 0 | zcat -f; done; " if older else ""
+        cmd = "; ".join(f"n=$(stat -c %s {q(f)}); {old(f)}get {q(f)} {'0' if older else '$((n > 50000000 ? n - 50000000 : 0))'}" for f in picked)
+        cmd, say = '{ get() { dd if="$1" iflag=nofollow,skip_bytes skip="$2" bs=1M status=none; }; ' + cmd + "; }", f"(from {', '.join(picked)}: files aren't cut by time, use contains with the date as they write it{'' if older else '; older=true reads the older ones too'})\n"
     else:
         cmd, say = f"supervisorctl tail -500000 {q(s['id'])}", "(the last of what supervisor keeps, not cut by time)\n"
     filters = []
@@ -611,7 +617,7 @@ def logs(service, since=None, until=None, contains=None, without=None, lines=200
         def each(line):
             nonlocal n
             n += 1
-            if m := re.search(r"\d{4}-\d\d-\d\d[T ]\d\d", line[:200]):
+            if (m := re.search(r"\d{4}-\d\d-\d\d[T ]\d\d", line[:200])) and (m[0] in hours or len(hours) < 5000):
                 hours[m[0]] += 1
             x = re.sub(r"^\S*\d{4}-\d\d-\d\dT\S+ ?", "", line)
             x = re.sub(r"[0-9a-fA-F]{8,}|\d+", "#", mask(x))[:200]
@@ -669,6 +675,8 @@ def sql(key, server, s, d, question, database=None):
     """-> (columns, rows, whether there is more). One statement, read only, as a user that can only read"""
     if not isinstance(question, str) or not question.strip() or "\0" in question or len(question) > 50000:
         raise Refused("question: one SQL statement")
+    if not re.match(r"(\s|\(|--[^\n]*\n)*(select|with|table|values|explain|show)\b", question, re.I):  # a DO block could run on for ever, PREPARE TRANSACTION stays
+        raise Refused("question: one statement that begins with select, with, table, values, explain or show")
     through, at = (WAY, d["at"]) if "at" in d else (server, inner(s))
     with lock:
         one = busy.setdefault(key, threading.Lock())
@@ -710,7 +718,12 @@ def elastic(key, server, s, path, body=None, d=None):
         try:
             c.request("POST" if body else "GET", path, body, {"Content-Type": "application/json", **({"Authorization": "Basic " + base64.b64encode(f"{d['user']}:{d['password']}".encode()).decode()} if d else {})})
             r = c.getresponse()
-            text = r.read(5_000_000).decode(errors="replace")
+            text, until = b"", time.time() + 45
+            while len(text) < 5_000_000 and (b := r.read1(1 << 16)):
+                text += b
+                if time.time() > until:
+                    raise Refused("Elasticsearch took too long")
+            text = text.decode(errors="replace")
         except (OSError, http.client.HTTPException):
             raise Refused("Elasticsearch didn't answer") from None
         finally:
@@ -740,7 +753,7 @@ def query(service, question, database=None):
     if database is not None and (not isinstance(database, str) or not re.fullmatch(r"[\w.-]{1,63}", database)):
         raise Refused("database: its name")
     head, rows, more = sql(key, server, s, d, question, database)
-    return NOTE + cut("\t".join(head) + "\n" + "\n".join("\t".join("NULL" if x is None else str(x)[:5000].replace("\t", " ").replace("\n", "\\n") for x in r) for r in rows) + f"\n({len(rows)} rows{', and there are more: narrow it down, or count' if more else ''})")
+    return NOTE + cut("\t".join(head) + "\n" + "\n".join("\t".join("NULL" if x is None else (x if len(x) <= 5000 else x[:5000] + "…(cut)").replace("\t", " ").replace("\n", "\\n") for x in r) for r in rows) + f"\n({len(rows)} rows{', and there are more: narrow it down, or count' if more else ''})")
 
 
 def run(server, command, why):
@@ -926,9 +939,9 @@ def hello(name):
     if name == WAY:  # that it passes connections on shows with the first server
         free = ssh(WAY, "true", timeout=40)[0] == 0
         return f"The way in works: {m['user']} at {m['at']}" + ("\nNOTE: this key can also run commands there, which it needn't. Let its line there begin with: restrict,port-forwarding,command=\"/bin/false\"" if free else "")
-    code, out, _ = ssh(name, "id -u; command -v docker >/dev/null && docker ps -q 2>/dev/null | wc -l", timeout=40)
+    code, out, _ = ssh(name, "id -u; if command -v docker >/dev/null; then if x=$(docker ps -q 2>/dev/null); then echo \"$x\" | grep -c .; else echo no; fi; fi", timeout=40)
     w = out.split()
-    return f"{name} works: {m['user']} at {m['at']}, {'as root' if w[:1] == ['0'] else 'without root'}" + (f", {int(w[1])} containers" if len(w) > 1 and w[1].isdigit() else "")
+    return f"{name} works: {m['user']} at {m['at']}, {'as root' if w[:1] == ['0'] else 'without root'}" + (f", {int(w[1])} containers" if len(w) > 1 and w[1].isdigit() else ". NOTE: Docker is there, but this user may not ask it: its containers and their logs won't be seen. Put the user in the docker group, or take another" if w[1:] == ["no"] else "")
 
 
 def access(service, database, user, password):
@@ -938,7 +951,7 @@ def access(service, database, user, password):
         raise Refused("A database's name, a user and a password")
     d, began = {"user": user, "password": password, "database": database}, era[0]
     if re.fullmatch(r"\w[\w.-]*:\d{1,5}", service, re.A):
-        key_ = next((n for n, x in cfg.get("dbs", {}).items() if x.get("at") == service), None) or re.sub(r"[^a-z0-9-]", "-", service.partition(":")[0].partition(".")[0].lower()) + "-db"
+        key_ = next((n for n, x in cfg.get("dbs", {}).items() if x.get("at") == service), None) or re.sub(r"[^a-z0-9]+", "-", service.removesuffix(":5432").lower()) + "-db"
         if key_ in cfg.get("servers", {}) or cfg.get("dbs", {}).get(key_, d).get("at", service) != service:
             raise Refused(f"The name {key_} is taken: Remove that first")
         d["at"], server, s = service, key_, {"name": key_, "how": "database", "kind": "postgres"}
@@ -1003,7 +1016,7 @@ def owners(does, *args):
     try:
         return does(*args)
     except Theirs as e:
-        text = next((v for k, v in ((r"password authentication failed|no password|role .* does not exist", "The database doesn't take that user and password."), (r"database .* does not exist", "There is no such database there."), (r"pg_hba", "The database doesn't let this user in from there (its pg_hba.conf)."),
+        text = next((v for k, v in ((r"password authentication failed|no password|role .* does not exist", "The database doesn't take that user and password."), (r"database .* does not exist", "There is no such database there."), (r"authentication method requirement|Ident auth|Peer auth", "The database lets this user in some other way than by its password. In its pg_hba.conf it must be scram-sha-256 or md5."), (r"pg_hba", "The database doesn't let this user in from there (its pg_hba.conf)."),
             (r"[Pp]ermission denied|administratively prohibited|forwarding", f"It doesn't let this service in. This line must be in the user's ~/.ssh/authorized_keys\n\non the way in:\n{lets_in(WAY)}\n\non each server:\n{lets_in('')}"), (r"verification failed|HAS CHANGED", "A MACHINE'S KEY IS ANOTHER ONE NOW: Remove it and add it again, if you set it up anew.")) if re.search(k, str(e))), "It doesn't answer as it should.")
     except (Refused, Locked) as e:
         text = str(e)
