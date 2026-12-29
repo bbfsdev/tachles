@@ -1,8 +1,9 @@
 # What runs on a server: only reads, installs nothing, never asks for environment variables; prod.py makes sense of it. Old servers too (CentOS 7).
 export LC_ALL=C PATH="$PATH:/usr/sbin:/sbin:/usr/local/bin:/usr/local/sbin"
 has() { command -v "$1" >/dev/null 2>&1; }
-# nginx's own files, not "nginx -T": that one would write logs and folders
-sites() { for f in "$1"/etc/nginx/nginx.conf "$1"/etc/nginx/conf.d/*.conf "$1"/etc/nginx/sites-enabled/*; do [ -f "$f" ] && { timeout 5 cat "$f"; echo; echo "location endfile"; }; done 2>/dev/null | grep -E '^[[:space:]]*(server|upstream|location|listen|server_name|proxy_pass|fastcgi_pass|uwsgi_pass|grpc_pass|access_log|error_log)[[:space:]{]' | head -n 2000; }
+# nginx's own files, not "nginx -T": that one would write logs and folders. A container's are read inside it: its links lead nowhere else
+CONF='for f in /etc/nginx/nginx.conf /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/*; do [ -f "$f" ] && { head -c 300000 "$f"; echo; echo "location endfile"; }; done 2>/dev/null'
+sites() { head -c 3000000 | grep -E '^[[:space:]]*(server|upstream|location|listen|server_name|proxy_pass|fastcgi_pass|uwsgi_pass|grpc_pass|access_log|error_log)[[:space:]{]' | head -n 2000; }
 echo "@system"
 (. /etc/os-release; echo "os $PRETTY_NAME")
 echo "up $(cut -d. -f1 /proc/uptime)"; echo "now $(date +%s)"; echo "load $(cut -d' ' -f1-3 /proc/loadavg), $(nproc) processors"; echo "ip $(hostname -I)"
@@ -16,7 +17,7 @@ if has docker; then
     comm=$(tr -cd 'A-Za-z0-9_.-' < "/proc/$pid/comm")  # its own words: no line of ours can be in them
     echo "@inside $name $comm"
     [ "$net" = host ] || cat "/proc/$pid/net/tcp" "/proc/$pid/net/tcp6" 2>/dev/null | awk '$4 == "01" || $4 == "0A" {print $2, $3, $4}'
-    [ "$comm" != nginx ] || { echo "@sites $name"; sites "/proc/$pid/root"; }
+    [ "$comm" != nginx ] || { echo "@sites $name"; timeout 10 docker exec "${name#/}" sh -c "$CONF" </dev/null 2>/dev/null | sites; }
   done
 fi
 if has systemctl; then
@@ -29,5 +30,5 @@ if has supervisorctl; then
   echo "@superlogs"; grep -hsE '^[[:space:]]*(\[program:|(stdout|stderr)_logfile[[:space:]]*=)' /etc/supervisord.conf /etc/supervisord.d/* /etc/supervisor/supervisord.conf /etc/supervisor/conf.d/*
 fi
 echo "@sockets"; ss -tanp 2>/dev/null | awk '$1 == "LISTEN" || $1 == "ESTAB" {$2 = $3 = ""; print}'
-echo "@sites"; sites ""
+echo "@sites"; sh -c "$CONF" | sites
 echo "@end"

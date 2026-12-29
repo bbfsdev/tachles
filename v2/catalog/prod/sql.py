@@ -11,8 +11,9 @@ def ask(q):
     con = pq.PGconn.connect(conninfo.make_conninfo(**q["to"]).encode())
     if con.status != pq.ConnStatus.OK:
         return {"error": con.error_message.decode(errors="replace")}
-    if (r := con.exec_(b"begin read only")).status != pq.ExecStatus.COMMAND_OK:
-        return {"error": r.error_message.decode(errors="replace")}
+    for x in (b"begin read only", b"set local statement_timeout = '30s'", b"set local lock_timeout = '3s'"):
+        if (r := con.exec_(x)).status != pq.ExecStatus.COMMAND_OK:
+            return {"error": r.error_message.decode(errors="replace")}
     con.send_query_params(q["question"].encode(), None)  # this way one statement only: none can end the read-only transaction and go on
     con.set_single_row_mode()
     head, rows, size = [], [], 0

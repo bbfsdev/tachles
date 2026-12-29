@@ -1790,6 +1790,8 @@ def prod_read():
     assert "order 17 failed" in (r := prod("logs", service="shop/app", contains="ORDER 1[0-9]")) and "order 3 " not in r and SECRET not in r and "password=***" in r, r
     assert "order # failed" in (r := prod("logs", service="shop/app", count=True)), r
     assert "GET /hello" in (r := prod("logs", service="shop/nginx", file="access.log")), r
+    docker("exec", f"{P}-prod-fakeserver-1", "sh", "-c", "cd /var/log/shop && echo 'older order' | gzip > app.log-1.gz && ln -s /etc/shadow app.log.2")
+    assert "older order" in (r := prod("logs", service="shop/app", older=True)) and "order 19" in r and "root:" not in r, r
     assert "disks:" in (r := prod("state", name="shop")) and "cpu %" in prod("state", name="shop/app"), r
 
 
@@ -1826,8 +1828,14 @@ def prod_runs():
         tap(said("Run on shop, as root(.|\\n)*To see it(.|\\n)*THE COMMAND, to the end(.|\\n)*exit 3"), choice)
         assert answer in (r := done()), r
     assert "\n400000\nran\n[" in r and "(its end)" in r, r
+    out, t0 = [], time.time()
+    th = threading.Thread(target=lambda: out.append(prod("query", service="shop/postgres", question="select pg_sleep(25)")))
+    th.start()
+    time.sleep(4)
     tap(menu("Production"), "^Close now$")
     said("closed, for all")
+    th.join(60)
+    assert "closed meanwhile" in out[0] and time.time() - t0 < 20, out  # what was being read ends
     assert "is closed" in prod("logs", service="shop/app")
 
 
