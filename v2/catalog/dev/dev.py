@@ -165,8 +165,9 @@ def ssh_to(at, user, known, *options, name="machine"):
     else:
         way = ("ProxyUseFdpass=yes", f"ProxyCommand=python3 -c {shlex.quote(TUNNEL)} {shlex.quote(at)}")
     host, _, port = at.partition(":")
+    # INFO: why a bastion doesn't pass it on is said only there
     options = ("IdentitiesOnly=yes", "BatchMode=yes", f"UserKnownHostsFile={known}", "GlobalKnownHostsFile=/dev/null", f"HostKeyAlias={name}", "HostKeyAlgorithms=ssh-ed25519" + ",ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256" * (name == "bastion"), "ConnectTimeout=20", "ServerAliveInterval=15",
-               "ForwardAgent=no", "ClearAllForwardings=yes", "UpdateHostKeys=no", "LogLevel=ERROR", f"Port={port or 22}", *way, *options)
+               "ForwardAgent=no", "ClearAllForwardings=yes", "UpdateHostKeys=no", "LogLevel=" + ("INFO" if name == "bastion" else "ERROR"), f"Port={port or 22}", *way, *options)
     return ["ssh", "-F", "none", "-T", "-i", f"{RAM}/{name}", *(x for o in options for x in ("-o", o)), "--", f"{user}@{host}"]
 
 
