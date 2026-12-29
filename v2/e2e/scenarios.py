@@ -1624,6 +1624,10 @@ def google_writes_ask():
     done = ask("mail_send", text="yes", reply_to="m1")
     tap(said("In answer to: today . Bob <bob@example.com> . Hi\n│ To: Bob <bob@example.com>\n│ Subject: Re: Hi"), "^Send$")
     assert "Done" in done() and wrote()[-1]["body"]["threadId"] == "m1" and wrote()[-1]["mail"]["In-Reply-To"] == "<m1@x>"
+    done = ask("mail_send", text="hi", to=["bob@example.com"], subject="Hi", send_as="olga@work.example.com")
+    tap(said("Send a mail from olga@work.example.com to bob@example.com"), "^Send$")
+    assert "Done" in done() and wrote()[-1]["mail"]["From"] == "olga@work.example.com"
+    assert "Not an address" in (r := mcp_text("google", "mail_send", {"text": "x", "to": ["bob@example.com"], "send_as": "eve@example.com"})), r
     done = ask("mail_send", text="see", to=["bob@example.com"], forward="m1")
     tap(said("Attached: t.csv, .*Subject: Fwd: Hi.*Forwarded message.*the plan"), "^Send$")
     assert "Done" in done() and wrote()[-1]["mail"]["files"] == ["t.csv"]

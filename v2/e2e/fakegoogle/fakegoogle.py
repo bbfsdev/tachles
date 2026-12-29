@@ -54,6 +54,8 @@ def gmail(method, path, q, body):
     if m := re.fullmatch(r"/(messages|threads)/(\w+)", path):
         got = [x for x in mails if x["id" if m[1] == "messages" else "threadId"] == m[2]]
         return None if not got else {"messages": got} if m[1] == "threads" else got[0]
+    if path == "/settings/sendAs":
+        return {"sendAs": [{"sendAsEmail": ME, "isPrimary": True}, {"sendAsEmail": "olga@work.example.com", "verificationStatus": "accepted"}]}
     if path == "/settings/vacation":
         return {"enableAutoReply": False}
     return None

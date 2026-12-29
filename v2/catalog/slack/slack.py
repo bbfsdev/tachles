@@ -260,6 +260,17 @@ def where(ch):
         return "a channel whose name couldn't be read"
 
 
+def not_now(e):
+    """Why the keeper doesn't ask the owner now, and until when"""
+    try:
+        why = json.loads(e.read(1000))
+        if why["refused"] == "open":
+            return "Another question of this service is open in the owner's chat. Not done: tell them to answer it first."
+        return f"Blocked until {why.get('until') or '10 minutes after it'}: the owner didn't answer the {why.get('asked') or 'last'} question; none is open now. Not done: tell the owner, and don't try again before then."
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        return "The owner can't be asked now. Not done: tell them, and don't try again for 10 minutes."
+
+
 def approve(title, text, yes):
     """The owner sees all of it, exactly (the keeper's part), and taps, or it isn't done."""
     if people_ := sorted(set(re.findall(r"<@([UW]\w+)", text))):
@@ -269,16 +280,18 @@ def approve(title, text, yes):
     try:
         wait = int(min(120, began.at + 230 - time.time()))  # the keeper gives up on the assistant's call at 300 s: the rest is for doing it
         body = {"title": title, "text": text, "options": [yes, "No"], "wait": wait}
-        req = urllib.request.Request(f"{KEEPER}/ask", json.dumps(body).encode(), {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}"})
+        req = urllib.request.Request(f"{KEEPER}/ask", json.dumps(body).encode(), {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}", **({"X-Call": began.call} if getattr(began, "call", None) else {})})
         with web.open(req, timeout=wait + 15) as r:
-            choice = json.load(r)["choice"]
+            answer = json.load(r)
+            choice = answer["choice"]
     except urllib.error.HTTPError as e:
-        raise Refused({400: "Too long to show the owner (50,000 characters at most). Not done.",
-                       429: "The owner has another question open, or didn't answer the last one: try again in 10 minutes. Not done."}.get(e.code, "The owner couldn't be asked. Not done.")) from None
+        raise Refused({400: "Too long to show the owner (50,000 characters at most). Not done.", 429: not_now(e)}.get(e.code, "The owner couldn't be asked. Not done.")) from None
     except (OSError, ValueError, http.client.HTTPException):
         raise Refused("The owner couldn't be asked in time. Not done.") from None
     finally:
         asking.release()
+    if answer.get("wrote"):
+        raise Refused("The owner wrote instead of tapping. Not done: read their message first, then ask again if it still fits.")
     if choice != 0:
         raise Refused("The owner said no. Not done; don't ask again unless they bring it up." if choice == 1 else "The owner didn't answer. Not done.")
 
@@ -615,6 +628,7 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(401)
             if "id" not in body:
                 return self.reply(202)
+            began.call = self.headers.get("X-Call")
             r = mcp(body)
             return self.reply(200, {"jsonrpc": "2.0", "id": body["id"], **({"error": {"code": -32601, "message": "no such method"}} if r is None else {"result": r})})
         if not self.may("ADMIN_TOKEN"):

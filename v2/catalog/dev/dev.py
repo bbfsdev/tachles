@@ -336,6 +336,17 @@ def file_give(task, path):
 
 # --- asking the owner
 
+def not_now(e):
+    """Why the keeper doesn't ask the owner now, and until when"""
+    try:
+        why = json.loads(e.read(1000))
+        if why["refused"] == "open":
+            return "Another question of this service is open in the owner's chat. Not done: tell them to answer it first."
+        return f"Blocked until {why.get('until') or '10 minutes after it'}: the owner didn't answer the {why.get('asked') or 'last'} question; none is open now. Not done: tell the owner, and don't try again before then."
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        return "The owner can't be asked now. Not done: tell them, and don't try again for 10 minutes."
+
+
 def approve(title, text, yes, file=None):
     """The owner sees all of it, exactly (the keeper's part), and taps, or it isn't done."""
     if not asking.acquire(timeout=100):
@@ -345,14 +356,16 @@ def approve(title, text, yes, file=None):
         body = {"title": title, "text": text, "options": [yes, "No"], "wait": wait, **({"file": file} if file else {})}
         req = urllib.request.Request(f"{KEEPER}/ask", json.dumps(body).encode(), {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}", **({"X-Call": now_.call} if now_.call else {})})
         with web.open(req, timeout=wait + 15) as r:
-            choice = json.load(r)["choice"]
+            answer = json.load(r)
+            choice = answer["choice"]
     except urllib.error.HTTPError as e:
-        raise Refused({400: "Too long to show the owner (50,000 characters at most). Not done.",
-                       429: "The owner has another question open, or didn't answer the last one: try again in 10 minutes. Not done."}.get(e.code, "The owner couldn't be asked. Not done.")) from None
+        raise Refused({400: "Too long to show the owner (50,000 characters at most). Not done.", 429: not_now(e)}.get(e.code, "The owner couldn't be asked. Not done.")) from None
     except (OSError, ValueError, http.client.HTTPException):
         raise Refused("The owner couldn't be asked in time. Not done.") from None
     finally:
         asking.release()
+    if answer.get("wrote"):
+        raise Refused("The owner wrote instead of tapping. Not done: read their message first, then ask again if it still fits.")
     if choice != 0:
         raise Refused("The owner said no. Not done; don't ask again unless they bring it up." if choice == 1 else "The owner didn't answer. Not done.")
 

@@ -8,7 +8,7 @@ def ok(n,c,x=''):
     bad.append(n) if not c else None
 bad=[]; real=g.call; callR=lambda g_,*a:real(*a)
 ok('1 html end',g.plain('<p>Q&A')=='Q&A' and g.plain('Discuss R&D')=='Discuss R&D',g.plain('Discuss R&D'))
-asked=[];sent=[]; g.approve=lambda *a:asked.append(a)
+asked=[];sent=[]; approve=g.approve; g.approve=lambda *a:asked.append(a)
 E1={'id':'e1','kind':'calendar#event','status':'confirmed','summary':'Board meeting','start':{'dateTime':'2030-01-01T10:00:00+02:00'},'end':{'dateTime':'2030-01-01T11:00:00+02:00'},'attendees':[{'email':'b@x.io'}]}
 H=lambda **k:[{'name':n.replace('_','-'),'value':v} for n,v in k.items()]
 long='<'+'A'*90+'@out.look>'; raw=None
@@ -178,4 +178,22 @@ g.cfg['places']={'SENT':5.0}; g.pick('*'); ok('all, mail off',set(g.cfg['places'
 g.new_mail=boom; g.chat_news=lambda *a:([],'1',''); g.calendar_news=lambda c,*a:[{'time':2,'key':'k'}]; g.calendars=lambda:[C]; r=g.events('7_1_1_1'); ok('mail trouble stops no calendar',len(r['events'])==1 and r['cursor'].startswith('7_1_') and 'mail' in g.cfg['trouble'],r)
 g.cfg['places']={'SENT':5.0}; no('all in trouble says so',g.events,'7_1_1_1'); g.labels=boom; ok('list without mail',{'SENT','c'}<={x['id'] for x in g.options()},g.options()); g.cfg['places']={}; ok('nothing ticked asks nothing',g.events('')['cursor'].startswith('0_'))
 g.cfg['without']=['chat']; g.disconnect(); ok('parts stay after Disconnect',g.cfg=={'without':['chat']},g.cfg)
+
+# asking: why not now, and a mail from another of the owner's addresses
+import io,urllib.error
+def says(x,code=200):
+    def f(r,**k):
+        calls.append(r.get_header('X-call'))
+        if code!=200: raise urllib.error.HTTPError('u',code,'',{},io.BytesIO(x))
+        return io.BytesIO(x)
+    g.web.open=f
+    try: approve('t','x','Yes'); return 'approved'
+    except g.Refused as e: return str(e)
+real=g.web.open; calls=[]; g.began.at=time.time(); g.began.call='c1'; os.environ['ADMIN_TOKEN']='a'
+for x,code,want in ((b'{"refused":"open"}',429,'answer it first'),(b'{"refused":"unanswered"}',429,'Blocked until 10 minutes after it'),(b'{"refused":"unanswered","until":"11:09","asked":"10:56"}',429,"Blocked until 11:09: the owner didn't answer the 10:56 question"),(b'',429,"can't be asked now"),(b'[]',429,"can't be asked now"),
+    (b'{"choice":null,"wrote":true}',200,'wrote instead'),(b'{"choice":null}',200,"didn't answer"),(b'{"choice":1}',200,'said no'),(b'{"choice":0}',200,'approved')): r=says(x,code); ok(f'asking: {want}',want in r,r)
+ok('asking: whose call',set(calls)=={'c1'},calls); g.web.open=real
+g.cfg['me']='me@example.com'; g.approve=lambda *a:asked.append(a); asked.clear(); real=g.get; g.call=lambda *a:(sent.append(a),{'id':'1'})[1]
+g.get=lambda u,**q:{'sendAs':[{'sendAsEmail':'me@example.com','isPrimary':True},{'sendAsEmail':'Work@example.org','verificationStatus':'accepted'},{'sendAsEmail':'new@example.net','verificationStatus':'pending'}]}
+g.mail_send('t',to='q@example.com',subject='s',send_as='work@example.org'); by=base64.urlsafe_b64decode(sent[-1][2]['raw']); ok('send as',b'From: Work@example.org' in by and 'from Work@example.org to' in asked.pop()[0],by); no('send as: not verified',g.mail_send,'t',to='q@example.com',send_as='new@example.net'); g.get=real
 sys.exit(bool(bad))

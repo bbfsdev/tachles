@@ -173,6 +173,17 @@ def said(v):
 
 # --- asking the owner
 
+def not_now(e):
+    """Why the keeper doesn't ask the owner now, and until when"""
+    try:
+        why = json.loads(e.read(1000))
+        if why["refused"] == "open":
+            return "Another question of this service is open in the owner's chat. Not done: tell them to answer it first."
+        return f"Blocked until {why.get('until') or '10 minutes after it'}: the owner didn't answer the {why.get('asked') or 'last'} question; none is open now. Not done: tell the owner, and don't try again before then."
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        return "The owner can't be asked now. Not done: tell them, and don't try again for 10 minutes."
+
+
 def approve(title, text, yes):
     """The owner sees all of it, exactly (the keeper's part), and taps, or it isn't done."""
     if not asking.acquire(timeout=100):
@@ -180,16 +191,18 @@ def approve(title, text, yes):
     try:
         wait = int(min(120, began.at + 230 - time.time()))  # the keeper gives up on the assistant's call at 300 s: the rest is for doing it
         body = {"title": title, "text": text, "options": [yes, "No"], "wait": wait}
-        req = urllib.request.Request(f"{KEEPER}/ask", json.dumps(body).encode(), {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}"})
+        req = urllib.request.Request(f"{KEEPER}/ask", json.dumps(body).encode(), {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}", **({"X-Call": began.call} if getattr(began, "call", None) else {})})
         with web.open(req, timeout=wait + 15) as r:
-            choice = json.load(r)["choice"]
+            answer = json.load(r)
+            choice = answer["choice"]
     except urllib.error.HTTPError as e:
-        raise Refused({400: "Too long to show the owner (50,000 characters at most). Not done.",
-                       429: "The owner has another question open, or didn't answer the last one: try again in 10 minutes. Not done."}.get(e.code, "The owner couldn't be asked. Not done.")) from None
+        raise Refused({400: "Too long to show the owner (50,000 characters at most). Not done.", 429: not_now(e)}.get(e.code, "The owner couldn't be asked. Not done.")) from None
     except (OSError, ValueError, http.client.HTTPException):
         raise Refused("The owner couldn't be asked in time. Not done.") from None
     finally:
         asking.release()
+    if answer.get("wrote"):
+        raise Refused("The owner wrote instead of tapping. Not done: read their message first, then ask again if it still fits.")
     if choice != 0:
         raise Refused("The owner said no. Not done; don't ask again unless they bring it up." if choice == 1 else "The owner didn't answer. Not done.")
 
@@ -328,16 +341,22 @@ def attached(m):
             yield from attached(x)
 
 
-def mail_send(text, to=None, subject=None, cc=None, bcc=None, reply_to=None, reply_all=False, forward=None, draft=False):
+def mail_send(text, to=None, subject=None, cc=None, bcc=None, reply_to=None, reply_all=False, forward=None, draft=False, send_as=None):
     if reply_to and forward:
         raise Refused("reply_to or forward, not both")
+    me = cfg["me"]
+    if send_as and send_as.lower() != me.lower():
+        own = [x["sendAsEmail"] for x in get(f"{MAIL}/settings/sendAs").get("sendAs", []) if x.get("isPrimary") or x.get("verificationStatus") == "accepted"]
+        me = next((a for a in own if a.lower() == send_as.lower()), None)
+        if not me:
+            raise Refused(f"Not an address Gmail lets the owner send from. Those are: {', '.join(own)}")
     # a long line, or a long Message-ID is cut and the answer leaves its thread
     m, old, thread = email.message.EmailMessage(email.policy.SMTP.clone(max_line_length=998)), None, None
     to, cc, bcc, shown = people(to), people(cc), people(bcc), []
     if reply_to:
         old = mail(reply_to, "metadata")
         thread = old["threadId"]
-        mine = lambda a: email.utils.parseaddr(a)[1].lower() == cfg["me"].lower()
+        mine = lambda a: email.utils.parseaddr(a)[1].lower() in (cfg["me"].lower(), me.lower())
         if not to:
             first = people(header(old, "reply-to") or header(old, "from"))
             to = people(header(old, "to")) if all(map(mine, first)) else first
@@ -357,7 +376,7 @@ def mail_send(text, to=None, subject=None, cc=None, bcc=None, reply_to=None, rep
     if not to and not cc and not bcc:
         raise Refused("To whom?")
     subject = " ".join(str(subject or "").split())
-    m["From"], m["Subject"] = cfg["me"], subject
+    m["From"], m["Subject"] = me, subject
     plain_ = " ".join(str(m["Subject"]).split())  # as it will be read, on one line
     m.replace_header("Subject", plain_)
     for name, who in (("To", to), ("Cc", cc), ("Bcc", bcc)):
@@ -372,7 +391,7 @@ def mail_send(text, to=None, subject=None, cc=None, bcc=None, reply_to=None, rep
             m.add_attachment(data, maintype=kind.split("/")[0], subtype=kind.split("/")[1], filename=name, params={"charset": a.get_content_charset()} if a.get_content_charset() else None)
             shown.append(f"Attached: {said(name)}, {len(data)} bytes")
     what = "Save a draft" if draft else "Send a mail"
-    approve(f"{what} from {cfg['me']} to {', '.join(email.utils.parseaddr(a)[1] for a in to + cc + bcc)}"[:480], "\n".join([*shown, f"Subject: {m['Subject']}", "", text]), "Save" if draft else "Send")
+    approve(f"{what} from {me} to {', '.join(email.utils.parseaddr(a)[1] for a in to + cc + bcc)}"[:480], "\n".join([*shown, f"Subject: {m['Subject']}", "", text]), "Save" if draft else "Send")
     body = {"raw": base64.urlsafe_b64encode(m.as_bytes()).decode(), **({"threadId": thread} if thread else {})}
     r = call("POST", f"{MAIL}/drafts", {"message": body}) if draft else call("POST", f"{MAIL}/messages/send", body)
     return f"Done: {'draft' if draft else 'mail'} {r['id']}"
@@ -992,7 +1011,8 @@ TOOLS = {n: (f, spec) for n, f, spec in [
     tool("mail_search", "Search the owner's mail in Gmail's own search words, e.g. from:x is:unread newer_than:3d in:inbox.", mail_search, ["query"], query=S, limit=N, page=S),
     tool("mail_read", "A whole mail thread, by its id or by one mail's id.", mail_read, ["thread"], thread=S, start=N),
     tool("mail_send", "Send a mail as the owner: a new one, a reply or a forward; or save it as a draft." + ASKS, mail_send, ["text"], text=S, to=L, subject=S, cc=L, bcc=L,
-         reply_to={**S, "description": "The id of the mail to answer: to and subject follow from it"}, reply_all=B, forward={**S, "description": "The id of the mail to forward, with its attachments"}, draft=B),
+         reply_to={**S, "description": "The id of the mail to answer: to and subject follow from it"}, reply_all=B, forward={**S, "description": "The id of the mail to forward, with its attachments"}, draft=B,
+         send_as={**S, "description": "Another of the owner's addresses to send from, if Gmail has it under \"Send mail as\"; else the main one"}),
     tool("mail_change", "Add or remove labels on mails. INBOX: remove it to archive; UNREAD: remove it to mark as read; also STARRED, TRASH, SPAM and the owner's own." + ASKS, mail_change, ["mails"], mails={**L, "description": "Mail ids, up to 50"}, add=L, remove=L),
     tool("events", "Meetings of a calendar between two times (else: the next 7 days), and the list of calendars.", cal_events, [], start=TIME, end=TIME, query=S, calendar={**S, "description": "Its id; primary by default"}),
     tool("free", "When the owner, or these people, are busy between two times.", free, ["start", "end"], start=TIME, end=TIME, people={**L, "description": "Mail addresses, the owner's own too"}),
@@ -1458,6 +1478,7 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(401)
             if "id" not in body:
                 return self.reply(202)
+            began.call = self.headers.get("X-Call")
             r = mcp(body)
             return self.reply(200, {"jsonrpc": "2.0", "id": body["id"], **({"error": {"code": -32601, "message": "no such method"}} if r is None else {"result": r})})
         if not self.may("ADMIN_TOKEN"):
