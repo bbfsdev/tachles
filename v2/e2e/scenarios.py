@@ -1037,7 +1037,7 @@ def dev_bastion():
     send("bob")
     assert real(machine) in said("The key of fakemachine:22 is SHA256:")["params"]["text"]
     tap(said("Is it the same key"), "^Yes, the same$")
-    said("Connected as bob at fakemachine:22, through ")
+    said("Connected as bob at fakemachine:22, without root, through ")
     assert "bob" in dev("run", command="id -un")
     assert "written" in dev("file_write", path="b.txt", text="x" * 300000) and docker("exec", machine, "sh", "-c", "cat /home/bob/work/main/b.txt | wc -c").strip() == "300000"
     assert docker("exec", jump, "sh", "-c", "ls -A /home/bob").split() == [".bash_logout", ".bashrc", ".profile", ".ssh"]  # nothing of it lies there
