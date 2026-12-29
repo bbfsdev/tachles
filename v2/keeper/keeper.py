@@ -65,6 +65,8 @@ told = set()  # strangers already told their ID
 TEXT_MAX = 50_000  # characters, what a question shows in full
 asks = {}  # open Allow/Deny questions: id -> Queue(1); a tap or the timeout pops it, the first one wins
 svc_slots, svc_quiet = {}, {}  # open questions: one per service, three per session of the assistant; (path, service) -> until when it is refused: no answer 10 minutes, an offer 1
+svc_asked = {}  # service -> when it asked the question that got no answer
+WROTE = "wrote"  # instead of a tap: the owner wrote to the session that waits for it
 INSTALLER = "http://installer:8081"
 TG = os.environ.get("TG_API", "https://api.telegram.org")  # a stand-in in end-to-end runs (e2e/)
 want = {}  # what the keeper waits for from the owner: token, passphrase, signin, copy, or an action's input
@@ -612,25 +614,33 @@ def post(text, rows, ai=False, file=None, shown=(), **where):
     return KEEPER, text, say(text, rows, **under(KEEPER))
 
 
-def choose(text, options, wait=230, ai=False, **where):
-    """A question with buttons (post) -> the index tapped, or None if no answer in time (no answer = no)."""
+def choose(text, options, wait=230, ai=False, service=None, **where):
+    """A question with buttons (post) -> the index tapped, None if no answer in time, or WROTE (both = no)."""
     ask_id, choice = secrets.token_hex(4), None
     asks[ask_id] = answer = queue.Queue(1)
     answer.until = deadline = time.time() + wait
+    answer.service = service
     try:  # a send that timed out but arrived leaves both chats asking: the first tap wins, the other says too late
         tok, t, msg = post(text, [button(flat(o, 40) or str(i + 1), f"{ask_id}:{i}") for i, o in enumerate(options)], ai, **where)
         try:
             choice = answer.get(timeout=max(0, deadline - time.time()))
         except queue.Empty:
-            if asks.pop(ask_id, None):  # the timeout won
-                tg("editMessageText", tok, chat_id=OWNER, message_id=msg["message_id"], text=f"{t.removesuffix(TAIL)}\n→ no answer (denied)")
-            else:  # a tap won at this very moment
+            if not asks.pop(ask_id, None):  # a tap won at this very moment
                 choice = answer.get(timeout=5)
+        if choice in (None, WROTE):
+            tg("editMessageText", tok, chat_id=OWNER, message_id=msg["message_id"], text=f"{t.removesuffix(TAIL)}\n→ {'you wrote instead (not done)' if choice else 'no answer (denied)'}")
     except Exception as e:
         print(f"telegram: {e}")
     finally:
         asks.pop(ask_id, None)
     return choice
+
+
+def wrote(address):
+    """The owner writes to a session instead of tapping: the question its call to a service waits for is closed, so the session can read them."""
+    for i, answer in list(asks.items()):
+        if any((service, me) == (answer.service, address) for service, me, _ in list(calls.values())) and asks.pop(i, None):
+            answer.put(WROTE)
 
 
 def held(m):
@@ -934,11 +944,13 @@ def on_words(text, **where):
         if not a["topic"]:
             bg(main_topic)
         inbox.put(text)
+        wrote("main")
         MAIL.owner_spoke()
     elif a and a["app"]:
         bg(keeper_says, "This is open in claude.ai now: write there, " + (f"{a['app']}\n" if a["app"].startswith("https") else "the link comes in the main chat. ") + "To go on here, ask for its topic in the main chat.", **where)
     elif a and not a["closed"]:
         MAIL.hear(a["address"], text)
+        wrote(a["address"])
     else:
         bg(keeper_says, "This task is closed: the main chat can open it again." if a else "This topic belongs to no task. /close removes it.", **where)
 
@@ -1283,7 +1295,7 @@ class Base(BaseHTTPRequestHandler):
             pass
 
     def ask(self, text, body, wait=230, *, pool, began=None, **where):
-        """{title, options: [names], text?, file?, wait?} -> buttons in the assistant's chat (else the keeper's) -> {"choice": index, or null if no answer in time}."""
+        """{title, options: [names], text?, file?, wait?} -> buttons in the assistant's chat (else the keeper's) -> {"choice": index, or null if no answer in time; "wrote": true if they wrote instead}."""
         began, file, shown = began or time.time(), None, []
         if not pool.acquire(False):  # a looping bot or service must not hold threads or flood the owner
             return self.reply(429, b'{"refused": "open"}') or False
@@ -1315,7 +1327,7 @@ class Base(BaseHTTPRequestHandler):
             choice = choose(text, options, began + wait - time.time(), ai=True, file=file, shown=shown, **where)  # the bot's and the services' questions come from what the assistant does
         finally:
             pool.release()
-        self.reply(200, json.dumps({"choice": choice}).encode())
+        self.reply(200, json.dumps({"choice": None, "wrote": True} if choice == WROTE else {"choice": choice}).encode())
         return choice
 
     def new_file(self, me, most=None):
@@ -1532,7 +1544,8 @@ class Svc(Base):
         if self.path not in ("/ask", "/offer") or not name or not OWNER:
             return self.reply(404)
         if svc_quiet.get((self.path, name), 0) > time.time():  # the owner didn't answer its last question, or just got an offer: not again for a while
-            return self.reply(429, b'{"refused": "unanswered"}' if self.path == "/ask" else b"")
+            hour = lambda t: time.strftime("%H:%M", time.localtime(t))  # the owner's; until: rounded up
+            return self.reply(429, json.dumps({"refused": "unanswered", "until": hour(svc_quiet["/ask", name] + 59), "asked": hour(svc_asked[name])}).encode() if self.path == "/ask" else b"")
         if self.path == "/offer":
             svc_quiet["/offer", name] = time.time() + 60  # now, not once sent: offers sent at the same time count too
         n = max(0, int(self.headers.get("Content-Length") or 0))
@@ -1543,8 +1556,8 @@ class Svc(Base):
         body = self.rfile.read(min(n, 20000 if self.path == "/offer" else 1_000_000)).decode(errors="replace")
         if self.path == "/offer":
             return self.offer(name, title, body)
-        if self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began) is None:
-            svc_quiet["/ask", name] = time.time() + 600
+        if self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began, service=name) is None:
+            svc_asked[name], svc_quiet["/ask", name] = began, time.time() + 600
 
     def offer(self, name, title, body):
         """{title, action: {name, title, args}}, an action as in an answer's buttons -> a button for it in the assistant's

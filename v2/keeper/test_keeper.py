@@ -226,7 +226,13 @@ K["tg"] = slow_tg; sent.clear(); r = ask("ADM", {"title": "Slow?", "wait": 1, "o
 real_cat, K["bot_catalog"] = K["bot_catalog"], lambda: time.sleep(1.5) or real_cat(); K["tg"] = plain_tg; t0 = time.time(); ask("ADM", {"title": "From the call?", "wait": 3, "options": ["Send"]}); check("the wait counts from the call", time.time() - t0 < 4); K["bot_catalog"] = real_cat; K["svc_quiet"].clear()
 K["tg"] = plain_tg; sent.clear(); t0 = time.time(); r = ask("ADM", {"title": "Quick?", "text": "x", "wait": 1, "options": ["Send"]})
 check("wait: the question closes then, and a late tap does nothing", r == (200, {"choice": None}) and time.time() - t0 < 4 and any(x[0] == "editMessageText" and "no answer" in x[1] for x in sent) and not K["asks"])
-check("... and then a refusal that says why", ask("ADM", {"title": "Again?", "options": ["Send"]})[0] == 429 and json.loads(refused[0]) == {"refused": "unanswered"}); K["svc_quiet"].clear()
+check("... and then a refusal that says why", ask("ADM", {"title": "Again?", "options": ["Send"]})[0] == 429 and (r_ := json.loads(refused[0])).pop("until") == time.strftime("%H:%M", time.localtime(K["svc_quiet"]["/ask", "fake"] + 59)) and re.fullmatch(r"\d\d:\d\d", r_.pop("asked")) and r_ == {"refused": "unanswered"}); K["svc_quiet"].clear()
+# the owner writes instead of tapping: only the question that session waits for closes
+def written(me, wait=20):
+    sent.clear(); out = {}; K["calls"]["c"] = "fake", me, (); t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "Save?", "wait": wait, "options": ["Save", "No"]}))); t.start(); says("Fake: «Save?»")
+    t0 = time.time(); K["on_words"]("What are the CC?"); t.join(wait + 5); K["calls"].clear(); return out.get("r"), time.time() - t0
+r, took = written("main"); check("the owner writes instead: closed at once, said so, no pause, and the assistant gets the words", r == (200, {"choice": None, "wrote": True}) and took < 3 and any(x[0] == "editMessageText" and "you wrote instead" in x[1] for x in sent) and not K["asks"] and not K["svc_quiet"] and K["inbox"].get() == "What are the CC?")
+r, took = written("main/other", 2); check("... another session's question stays open", r == (200, {"choice": None}) and ("/ask", "fake") in K["svc_quiet"]); K["svc_quiet"].clear(); K["inbox"].get()
 K["TOKEN"] = "t"; sent.clear(); toks.clear(); out = {}
 t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "May it read b.example?", "options": ["Allow", "Deny"]}))); t.start()
 check("with the assistant: asked in its chat, marked 🔒, typing goes to the assistant", says("🔒 Keeper: Fake: «May it read b.example?»") and says("Anything you type here goes to your assistant.") and ("sendMessage", "t") in toks)
