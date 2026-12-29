@@ -1,9 +1,8 @@
 // The other way to run a session, while the owner has it open in the AI's own app (for Claude: claude.ai): a regular session
 // in a terminal nobody sees. What is new is typed into it; the owner's words and answers are in the app, Telegram gets none.
-const { spawn } = require('child_process');
 const fs = require('fs');
 const { randomUUID } = require('crypto');
-const { env, address, name, ai, keeper, auth, key, cwd, sessionFile, mailbox, about, services, recipes } = require('./session.js');
+const { env, address, name, ai, keeper, auth, key, cwd, sessionFile, mailbox, about, services, recipes, terminal } = require('./session.js');
 
 const pause = ms => new Promise(ok => setTimeout(ok, ms));
 const headers = { ...auth, 'X-App': '1' };
@@ -22,9 +21,8 @@ async function tell(what) {  // -> is it still to be open here?
   let read = old ? fs.statSync(file).size : 0;
   ai.app.prepare();
   const args = ai.app.args({ id, old, name, servers: [mailbox, ...known[0]], about: about('The owner opened you in the app and reads all you write here, not in Telegram.') });
-  const terminal = spawn('script', ['-qfec', `stty cols 150 rows 45; exec ${[ai.app.command, ...args].map(ai.app.quote).join(' ')}`, '/dev/null'],
-    { cwd, stdio: ['pipe', env.APP_SHOW ? 'inherit' : 'ignore', 'inherit'], env: { ...ai.app.env(env), TERM: 'xterm-256color', MAIL_KEY: key, WORK: cwd } });
-  terminal.on('exit', code => { console.log(`app session ended: ${code}`); process.exit(link ? 0 : 1); });
+  const program = terminal(args);
+  program.on('exit', code => { console.log(`app session ended: ${code}`); process.exit(link ? 0 : 1); });
   fs.writeFileSync(sessionFile, id);
 
   setInterval(() => {  // what it writes down: the owner's words, the end of a turn, its link
@@ -76,9 +74,9 @@ async function tell(what) {  // -> is it still to be open here?
     }
     busy = true;
     const before = read;
-    terminal.stdin.write(`\x1b[200~${typed}\x1b[201~`);  // as one paste
+    program.stdin.write(`\x1b[200~${typed}\x1b[201~`);  // as one paste
     await pause(500);
-    terminal.stdin.write('\r');
+    program.stdin.write('\r');
     for (let i = 0; read === before; i++) {  // it didn't arrive, e.g. a question on the screen took it
       if (i > 60) process.exit(1);
       await pause(1000);

@@ -305,11 +305,14 @@ def api(path, body=None, me="main", k=None, headers={}):
         with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{B.server_port}{path}", body, {"Authorization": f"Bearer {k or key(me)}", **headers}), timeout=20) as r: return r.status, r.read().decode()
     except K["urllib"].error.HTTPError as e: return e.code, ""
 json.dump({**json.load(open(svcfile)), "claude": {"keys": {"BOT_KEY": "BOT"}}}, open(svcfile, "w"))
-check("no key or a wrong one: nothing", {api(p, b, k="wrong")[0] for p, b in (("/next", None), ("/wake?running=", None), ("/reply", b"x"), ("/ask", b"{}"), ("/file?name=x", b"x"), ("/file/1", None), ("/mcp/mailbox", b"{}"))} == {401})
+check("no key or a wrong one: nothing", {api(p, b, k="wrong")[0] for p, b in (("/next", None), ("/wake?running=", None), ("/reply", b"x"), ("/ask", b"{}"), ("/file?name=x", b"x"), ("/file/1", None), ("/page", None), ("/page", b"{}"), ("/mcp/mailbox", b"{}"))} == {401})
 check("a session's key doesn't start sessions, the bot's key is no session", api("/wake?running=")[0] == 401 and api("/next", k="BOT")[0] == 401)
 K["on_ai"]({"message": {"text": "from the owner", "from": {"id": 1}, "chat": {"id": 1, "type": "private"}}}, None)
 MAIL.open("main", "task", "a", "Task A", "secret words")
 MAIL.send("main/a", "main", "note", "hi")
+pages_ = lambda path: [s["address"] for s in json.loads(api(path, k="BOT")[1]) if s["type"] == "publisher"]; MAIL.bot_name, MAIL.look = (lambda: "a_bot"), 0; K["TOKEN"] = "t"
+check("the board: a bot that doesn't say it can publish gets no publisher, one that does gets it", (pages_("/wake?running=main"), pages_("/wake?running=main&publisher=1")) == ([], [".publisher"]))
+check("... its key gets the page and brings its address, no other key does", api("/page")[0] == api("/page", k="BOT")[0] == 401 and "index.html" in json.loads(api("/page", k=MAIL.publisher)[1])["files"] and api("/page", b'{"slug": "s"}', k=MAIL.publisher)[0] == 400 and api("/page", b'{"slug": "s", "version": "v", "link": "https://claude.ai/artifact/A-b"}', k=MAIL.publisher)[0] == 200 and api("/page", k=MAIL.publisher)[0] == 204 and api("/next", k=MAIL.publisher)[0] == 401); MAIL.can_publish = False; K["TOKEN"] = ""
 check("start.js is told what to run", [s["address"] for s in json.loads(api("/wake?running=", k="BOT")[1])] == ["main", "main/a"] and [s["address"] for s in json.loads(api("/wake?running=main", k="BOT")[1])] == ["main/a"])
 check("main: the owner's words first, then its mail", api("/next?fresh") == (200, "from the owner") and "#2 (note from main/a)" in api("/next")[1])
 r = api("/next?fresh", me="main/a"); check("a task: its mail, not the owner's words nor the message's text", "#1 (task from main)" in r[1] and "secret words" not in r[1])

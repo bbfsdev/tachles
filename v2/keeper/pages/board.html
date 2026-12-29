@@ -109,7 +109,7 @@ function row(t) {
     ${t.done ? `<h3>Done when</h3><div>${md(t.done)}</div>` : ""}${t.size ? `<h3>Effort</h3><div>${md(t.size)}</div>` : ""}<h3>Since</h3><div>${esc(t.since || "—")}${t.source ? " · " + md(t.source) : ""}</div></td></tr>` : "");
 }
 function render() {
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean), has = o => { const all = JSON.stringify(o).toLowerCase(); return words.every(w => all.includes(w)) };
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean), has = o => { const all = Object.values(o).join(" ").toLowerCase(); return words.every(w => all.includes(w)) };
   let ts = TASKS.filter(t => (!pri || t.pri === pri) && (!st || t.status === st) && (!proj || t.project === proj) && has(t));
   if (sortK) ts = [...ts].sort((a, b) => (sortK === "age" ? a.age - b.age : String(a[sortK] ?? "").localeCompare(String(b[sortK] ?? ""))) * dir || a.i - b.i);
   const head = (g, n, more) => `<tr class="row area" data-g="${g}" tabindex="0" aria-expanded="${!shut[g] || !!q}"><td colspan="7">${shut[g] && !q ? "▸" : "▾"} <b>${g}</b> · ${n}${more}</td></tr>`;
@@ -151,9 +151,9 @@ $("dx").onclick = () => { dt.value = ""; draft() };
 $("dc").onclick = () => navigator.clipboard.writeText(dt.value).catch(() => { dt.select(); document.execCommand("copy") });
 
 const get = f => fetch(f).then(r => r.ok ? r.json() : Promise.reject(new Error(r.status)));
-Promise.all([get("tasks.json"), get("closed.json")]).then(([d, closed]) => {
+Promise.all([get("tasks.json"), get("closed.json"), get("at.json")]).then(([d, closed, at]) => {
   const now = new Date(), today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-  BOT = /^\w+$/.test(d.bot) ? d.bot : ""; CLOSED = closed; $("when").textContent = "Last change " + d.at;
+  BOT = /^\w+$/.test(d.bot) ? d.bot : ""; CLOSED = closed; $("when").textContent = "Last change " + at;
   TASKS = d.tasks.map((t, i) => ({ ...t, i, project: t.id.split("/")[0], age: t.since ? Math.round((today - Date.parse(t.since)) / 864e5) : -1, last: (t.updates.at(-1) || "").slice(0, 11), g: GROUPS.findIndex(([, is]) => is(t)) }));
   for (const [id, k, v] of [["f-status", "status", st], ["f-project", "project", proj]]) {
     [...new Set(TASKS.map(t => t[k]))].sort().forEach(x => $(id).add(new Option(x, x)));

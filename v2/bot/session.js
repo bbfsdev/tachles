@@ -1,4 +1,5 @@
-// What this session is, for bridge.js and app.js. Started by start.js.
+// What this session is, for bridge.js, app.js and publish.js. Started by start.js.
+const { spawn } = require('child_process');
 const fs = require('fs');
 
 const { SESSION, ...env } = process.env;
@@ -21,4 +22,7 @@ const recipes = () => {
   catch { return ''; }  // just being written: loaded at the next look
 };
 
-module.exports = { env, address, name, ai, keeper, main, type, auth, key, cwd, sessionFile: `${home}/acp.session`, mailbox, about, services, recipes };
+// Its AI's own program, in a terminal nobody sees (app.js, publish.js)
+const terminal = args => spawn('script', ['-qfec', `stty cols 150 rows 45; exec ${[ai.app.command, ...args].map(ai.app.quote).join(' ')}`, '/dev/null'],
+  { cwd, stdio: ['pipe', env.APP_SHOW ? 'inherit' : 'ignore', 'inherit'], env: { ...ai.app.env(env), TERM: 'xterm-256color', MAIL_KEY: key, WORK: cwd } });
+module.exports = { env, address, name, ai, keeper, main, type, auth, key, cwd, sessionFile: `${home}/acp.session`, mailbox, about, services, recipes, terminal };

@@ -56,21 +56,20 @@ class Pages(Events):
             now = {n: hashlib.sha256(x.encode()).hexdigest() for n, x in files.items()}
             sent = json.loads(was["sent"])
             if new := {n: x for n, x in files.items() if sent.get(n) != now[n]}:
-                if "tasks.json" in new:
-                    new["tasks.json"] = new["tasks.json"].replace("{", f'{{"at": "{clock(time.time())}",', 1)  # not compared: it changes by itself
+                new["at.json"] = json.dumps(clock(time.time()))  # not compared: it changes by itself
                 return {"name": name, "title": title, "slug": was["slug"], "version": was["version"], "files": new, "sent": now}
 
     def waiting(self, running, failed=()):
-        if PUBLISHER in failed:
-            self.not_published()
         out = super().waiting(running, failed)
-        if self.can_publish and PUBLISHER not in running and self.look <= time.time():
-            self.look = time.time() + 60
-            try:
+        try:
+            if PUBLISHER in failed:
+                self.not_published()
+            if self.can_publish and PUBLISHER not in running and self.look <= time.time():
+                self.look = time.time() + 60
                 if self.page():
                     out.append({"address": PUBLISHER, "type": "publisher", "ai": "claude", "key": self.publisher})
-            except Exception as e:  # e.g. Telegram doesn't say the bot's name: the sessions start anyway
-                print(f"pages: {type(e).__name__}")
+        except Exception as e:  # e.g. Telegram doesn't say the bot's name: the sessions start anyway
+            print(f"pages: {type(e).__name__}")
         return out
 
     def give_page(self):
@@ -82,10 +81,12 @@ class Pages(Events):
         looks like it is kept."""
         p = self.given
         if p and p["slug"] and re.fullmatch(r"[\w-]{1,100}", str(live or "")):
-            self.given = None
-            self.run("UPDATE pages SET version = ?, sent = '{}' WHERE name = ?", live, p["name"])
+            if self.run("UPDATE pages SET version = ?, sent = '{}' WHERE name = ? AND sent != '{}'", live, p["name"]).rowcount:
+                self.given = None
+            else:  # again: not at once
+                self.not_published()
             return True
-        if not p or not re.fullmatch(r"[\w-]{1,100}", str(slug)) or not re.fullmatch(r"[\w-]{1,100}", str(version)) or not re.fullmatch(r"https://claude\.ai/artifact/\w{1,100}", str(link)) or p["slug"] not in (None, slug):
+        if not p or not re.fullmatch(r"[\w-]{1,100}", str(slug or "")) or not re.fullmatch(r"[\w-]{1,100}", str(version or "")) or not re.fullmatch(r"https://claude\.ai/artifact/[\w-]{1,100}", str(link)) or p["slug"] not in (None, slug):
             return False
         self.given = None
         self.run("INSERT OR REPLACE INTO pages VALUES (?, ?, ?, ?, ?)", p["name"], slug, version, link, json.dumps(p["sent"]))
