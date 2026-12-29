@@ -74,12 +74,15 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   After an input the text is shown without the action's title, so it must make sense on its own ("Account work saved", not "Saved").
 - **Asking the owner: `POST http://tachles_keeper:8082/ask`** with its own `ADMIN_TOKEN`, `{"title", "options": [...]}`
   → `{"choice": <index>}`, or `{"choice": null}` after two minutes (= no). One at a time: 429 `{"refused": "open"}` while its last question is
-  still open, 429 `{"refused": "unanswered"}` for 10 minutes after one got no answer. For approvals such as "may the assistant read this new
+  still open, 429 `{"refused": "unanswered", "asked": "10:56", "until": "11:09"}` (the owner's local time) for 10 minutes after one got no answer,
+  unless the owner has written since to the session that calls ("send it again"): so tell the assistant to try again when they write, not before.
+  If they write to the session that called instead of tapping, the question closes at once: `{"choice": null, "wrote": true}` (= not done; the next call may ask again).
+  Pass on the call's `X-Call` header: then the question shows in that session's own topic, if it has one, and only words to that session close it. For approvals such as "may the assistant read this new
   site?"; every question comes to the owner in one place, under the service's title.
   - `"text"`: before a change, all of what will be done (up to 50,000 characters, more is a 400): shown exactly, each line marked `│`, hidden characters
     written out (⟨U+200B⟩), spaces that could go unnoticed as ␣, a long one as a file. Don't mark or cut it yourself.
   - An option over 40 characters is listed in full in the question, by number; short ones read better. `title` says in a line what it is (500 characters, spaces and line ends are not kept).
-  - `"wait"`: seconds until the question closes (at most 120), counted from the call. Let the call itself wait 15 seconds more, so an answer in the last second still arrives.
+  - `"wait"`: seconds until the question closes (120 if not given, at most 300), counted from the call. The keeper ends the assistant's call after 400 seconds, doing it included. Let the call itself wait 15 seconds more, so an answer in the last second still arrives.
 - **Which session calls:** `X-Session` on each `POST /mcp`, set by the keeper: `main`, `website` (a project), `website/fix-login` or `main/fix-login` (a task). It stays the same as long as the task lives; a closed task
   opened again, or a new one given the same name, has the same one. No header: no open session (e.g. a task just closed); don't guess one.
   It tells sessions apart, but is no lock between them: they share one box.

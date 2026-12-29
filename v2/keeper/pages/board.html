@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Task board</title>
+<meta name="claude:search" content="A private task board: tables of open tasks grouped by what needs the owner, what is open now, what waits and the rest, plus the closed ones. Search, filter by priority or status, sort, open a task for its latest updates, and collect short instructions about tasks into one message to send.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: filter bar, then one dense sortable table; a row click opens its latest updates and summary. */
+:root {
+  --bg: #f5f6f8; --surface: #ffffff; --fg: #1b2230; --muted: #5d6779; --line: #dde1e8; --accent: #2457a6; --hover: #f0f3f8;
+  --p0: #c62828; --p1: #b86e00; --p2: #2457a6; --p3: #6b7280; --chip: #eef1f6; --ok: #2e7d4f; --warn: #b86e00; --bad: #c62828;
+  --font-body: "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12151c; --surface: #1a1f29; --fg: #e4e8f0; --muted: #98a2b5; --line: #2b3240; --accent: #7aa7ec; --hover: #212836;
+  --p0: #ef6b6b; --p1: #e0a24a; --p2: #7aa7ec; --p3: #9aa3b2; --chip: #232a37; --ok: #6cc290; --warn: #e0a24a; --bad: #ef6b6b; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #12151c; --surface: #1a1f29; --fg: #e4e8f0; --muted: #98a2b5; --line: #2b3240; --accent: #7aa7ec; --hover: #212836;
+  --p0: #ef6b6b; --p1: #e0a24a; --p2: #7aa7ec; --p3: #9aa3b2; --chip: #232a37; --ok: #6cc290; --warn: #e0a24a; --bad: #ef6b6b; color-scheme: dark }
+* { box-sizing: border-box }
+body { background: var(--bg); color: var(--fg); font: 14px/1.45 var(--font-body); padding-inline: 16px; padding-block: 0 48px }
+main { max-width: 1500px; margin: 0 auto }
+header { padding-block: 20px 6px; display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; justify-content: space-between }
+h1 { font-size: 1.35rem; margin: 0 }
+.updated, .count { color: var(--muted); font-size: .85rem; font-variant-numeric: tabular-nums }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-block: 8px }
+.bar input, .bar select { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--fg); min-width: 0 }
+.bar input { flex: 1 1 220px }
+.bar button { font: inherit; font-size: .85rem; padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--fg); cursor: pointer }
+.bar button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg) }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface) }
+table { border-collapse: collapse; width: 100%; min-width: 1100px; font-variant-numeric: tabular-nums }
+th { position: sticky; top: 0; background: var(--surface); text-align: left; font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--line); cursor: pointer; white-space: nowrap; user-select: none }
+th[aria-sort="ascending"]::after { content: " ▲" } th[aria-sort="descending"]::after { content: " ▼" }
+td { padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; unicode-bidi: plaintext }
+tr.row { cursor: pointer } tr.row:hover td { background: var(--hover) }
+tr.row td:first-child { border-left: 4px solid var(--pc); font-weight: 700; color: var(--pc); white-space: nowrap }
+.slug { display: block; font: 600 .72rem var(--font-mono); color: var(--muted); max-width: 32ch; overflow-wrap: anywhere }
+.title { font-weight: 700 }
+.chip { display: inline-block; font-size: .75rem; padding: 1px 8px; border-radius: 999px; background: var(--chip); white-space: nowrap }
+.chip.ready-for-review { color: var(--ok); font-weight: 700 } .chip.waiting { color: var(--warn) }
+.prs { display: block; font-size: .75rem; color: var(--muted); margin-top: 2px }
+.age { white-space: nowrap; text-align: right } .age.w { color: var(--warn); font-weight: 700 } .age.b { color: var(--bad); font-weight: 700 }
+.small { font-size: .82rem; color: var(--muted) }
+tr.detail td { background: var(--bg); font-size: .85rem; padding: 10px 14px 14px 24px }
+tr.detail h3 { font-size: .72rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 6px 0 4px }
+tr.detail ul { margin: 0; padding-left: 18px; display: grid; gap: 3px }
+a { color: var(--accent) } code { font: .8rem var(--font-mono) }
+.empty { color: var(--muted); padding: 24px; text-align: center }
+tr.area td { background: var(--bg); cursor: pointer; font-size: .9rem }
+@media (max-width: 760px) { table { min-width: 0 } :is(th, td).x { display: none } .slug { max-width: none } #draft { flex-wrap: wrap } #draft textarea { flex: 1 0 100% } }
+#draft { position: sticky; bottom: 0; display: none; gap: 6px; padding: 8px; background: var(--bg); border-top: 1px solid var(--muted) }
+#draft.on { display: flex } #draft textarea { flex: 1; min-height: 4em; font: inherit } .acts, .ask { display: flex; flex-wrap: wrap; gap: 4px; align-items: center } .acts { margin-top: 6px } .ask[hidden] { display: none } .acts :is(button, select, input) { height: 36px; min-width: 36px; font: inherit } .ask input { width: 18em; max-width: 55vw; padding: 0 6px } #msg { padding: 6px 0; color: var(--muted) }
+.go { font-weight: 700; white-space: nowrap }
+#draft a, #draft button, .acts button { display: inline-flex; align-items: center; min-height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--fg); cursor: pointer }
+#draft a { background: var(--accent); color: var(--surface); text-decoration: none; font-weight: 700 }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Task board</h1><span class="updated" id="when"></span></header>
+  <div class="bar">
+    <input id="q" type="search" placeholder="Search title, person, repo…" aria-label="Search tasks">
+    <button id="f-all" data-p="" aria-pressed="true">All</button>
+    <button id="f-p0" data-p="P0" aria-pressed="false">P0</button>
+    <button id="f-p1" data-p="P1" aria-pressed="false">P1</button>
+    <button id="f-p2" data-p="P2" aria-pressed="false">P2</button>
+    <button id="f-p3" data-p="P3" aria-pressed="false">P3</button>
+    <select id="f-status" aria-label="Status"><option value="">Any status</option></select>
+    <select id="f-project" aria-label="Project"><option value="">Any project</option></select>
+    <button id="ex">Expand all</button><button id="co">Collapse all</button>
+    <span class="count" id="count"></span>
+  </div>
+  <div class="wrap"><table>
+    <thead><tr>
+      <th data-k="pri">Pri</th><th data-k="title">Task</th><th data-k="status">Status</th><th data-k="age">Age</th>
+      <th class="x" data-k="last">Last update</th><th class="x" data-k="size">Effort</th><th class="x" data-k="done">Done when</th>
+    </tr></thead>
+    <tbody id="rows"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
+  </table></div>
+  <div id="draft"><textarea id="dt" aria-label="Message to the assistant"></textarea><a id="ds" target="_blank" rel="noopener">Send in Telegram</a><button id="dc">Copy</button><button id="dx">Clear</button></div>
+</main>
+<script>
+{
+const $ = id => document.getElementById(id), rows = $("rows"), dt = $("dt");
+const S = (k, d) => { try { return localStorage.getItem("board." + k) ?? d } catch { return d } };
+const W = (k, v) => { try { localStorage.setItem("board." + k, v) } catch {} };
+// All words come from outside: escaped here, links only as [words](https://...) or a bare address
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt()};`);
+const md = s => esc(s).replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+)/g, (_, w, u, v) => `<a href="${u || v}" target="_blank" rel="noopener">${w || v}</a>`);
+const GROUPS = [["Needs you", t => t.status === "ready-for-review" || t.pri === "P0"], ["Open now", t => t.app || t.topic], ["Waiting", t => t.status === "waiting" || t.blocked], ["The rest", () => true]];
+let TASKS = [], CLOSED = [], BOT = "", pri = S("pri", ""), st = S("st", ""), proj = S("proj", ""), q = "", sortK = S("sortK", ""), dir = +S("dir", 1), open = new Set(), shut = JSON.parse(S("shut", '{"Closed":true}'));
+
+function row(t) {
+  const on = open.has(t.id), wait = [t.asker && "for " + t.asker, t.blocked && "blocked by " + t.blocked].filter(Boolean).join(" · ");
+  const live = t.app?.startsWith("https://claude.ai/") ? `<a class="go" href="${esc(t.app)}" target="_blank" rel="noopener">Open in claude.ai</a>` : t.app ? "opening in claude.ai" : t.topic ? "in its Telegram topic" : "";
+  return `<tr class="row" data-id="${esc(t.id)}" tabindex="0" aria-expanded="${on}" style="--pc:var(--${esc(t.pri.toLowerCase())})">
+    <td>${esc(t.pri)}</td><td><span class="title">${esc(t.title)}</span><span class="slug">${esc(t.id)}</span></td>
+    <td><span class="chip ${esc(t.status)}">${esc(t.status)}</span>${wait ? `<span class="prs">${md(wait)}</span>` : ""}${live ? `<span class="prs">${live}</span>` : ""}</td>
+    <td class="age ${t.age > 7 ? "b" : t.age > 2 ? "w" : ""}">${t.age >= 0 ? t.age + "d" : ""}</td><td class="x small">${esc(t.last)}</td><td class="x small">${md(t.size)}</td><td class="x small">${md(t.done)}</td></tr>` + (on ? `
+  <tr class="detail" data-for="${esc(t.id)}"><td colspan="7"><div class="acts">${t.app ? "" : '<button data-a="open">Open in claude.ai</button>'}<button data-a="hide">Hide</button><button data-a="close">Close</button><button data-a="about">Write about it</button>
+    <select data-a="set" aria-label="Priority">${["P0", "P1", "P2", "P3"].map(p => `<option${p === t.pri ? " selected" : ""}>${p}</option>`).join("")}</select></div>
+    <h3>Latest updates</h3>${t.updates.length ? `<ul>${t.updates.map(u => `<li>${md(u)}</li>`).join("")}</ul>` : "<div>None yet.</div>"}
+    ${t.done ? `<h3>Done when</h3><div>${md(t.done)}</div>` : ""}${t.size ? `<h3>Effort</h3><div>${md(t.size)}</div>` : ""}<h3>Since</h3><div>${esc(t.since || "—")}${t.source ? " · " + md(t.source) : ""}</div></td></tr>` : "");
+}
+function render() {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean), has = o => { const all = Object.values(o).join(" ").toLowerCase(); return words.every(w => all.includes(w)) };
+  let ts = TASKS.filter(t => (!pri || t.pri === pri) && (!st || t.status === st) && (!proj || t.project === proj) && has(t));
+  if (sortK) ts = [...ts].sort((a, b) => (sortK === "age" ? a.age - b.age : String(a[sortK] ?? "").localeCompare(String(b[sortK] ?? ""))) * dir || a.i - b.i);
+  const head = (g, n, more) => `<tr class="row area" data-g="${g}" tabindex="0" aria-expanded="${!shut[g] || !!q}"><td colspan="7">${shut[g] && !q ? "▸" : "▾"} <b>${g}</b> · ${n}${more}</td></tr>`;
+  const cs = pri || st || proj ? [] : CLOSED.filter(has);
+  rows.innerHTML = GROUPS.map(([g], n) => [g, ts.filter(t => t.g === n)]).filter(([, l]) => l.length)
+    .map(([g, l]) => head(g, l.length, ` · oldest ${Math.max(0, ...l.map(t => t.age))}d`) + (shut[g] && !q ? "" : l.map(row).join(""))).join("")
+    + (cs.length ? head("Closed", cs.length, "") + (shut.Closed && !q ? "" : cs.map(c => `<tr><td class="small">${esc(c.closed.slice(5))}</td><td><span class="title">${esc(c.title)}</span><span class="slug">${esc(c.id)}</span></td><td colspan="5" class="small">${md(c.why)}</td></tr>`).join("")) : "")
+    || '<tr><td colspan="7" class="empty">No tasks match.</td></tr>';
+  $("count").textContent = `${ts.length} of ${TASKS.length} tasks`;
+  document.querySelectorAll(".bar button[data-p]").forEach(b => b.setAttribute("aria-pressed", b.dataset.p === pri));
+  document.querySelectorAll("th").forEach(h => h.setAttribute("aria-sort", h.dataset.k === sortK ? (dir > 0 ? "ascending" : "descending") : "none"));
+}
+// The page can't act by itself: each button adds a line to one message, sent in the assistant's chat
+function draft(line) {
+  if (line) dt.value = dt.value.trim() ? dt.value.trimEnd() + "\n" + line : line;
+  W("draft", dt.value);
+  $("draft").classList.toggle("on", !!dt.value.trim());
+  $("ds").hidden = !BOT;
+  $("ds").href = `https://t.me/${BOT}?text=${encodeURIComponent(dt.value)}`;
+  if (line) { dt.focus(); dt.setSelectionRange(dt.value.length, dt.value.length) }
+}
+const SAY = { open: id => `Open ${id} in claude.ai`, hide: id => `Hide ${id}`, close: id => `Close ${id}`, about: id => `About ${id}: ` };
+const flip = g => { shut[g] = !shut[g]; W("shut", JSON.stringify(shut)); render() };
+const press = tr => { if (!tr) return; if (tr.dataset.g) return flip(tr.dataset.g); open.delete(tr.dataset.id) || open.add(tr.dataset.id); render() };
+rows.onclick = e => { const b = e.target.closest("button[data-a]");
+  if (b) draft(SAY[b.dataset.a](b.closest("tr").dataset.for)); else if (!e.target.closest("a, select")) press(e.target.closest("tr.row")) };
+rows.onchange = e => draft(`Set ${e.target.closest("tr").dataset.for} to ${e.target.value}`);
+rows.onkeydown = e => { if (e.target.matches("tr.row") && ["Enter", " "].includes(e.key)) { e.preventDefault(); press(e.target) } };
+document.querySelectorAll(".bar button[data-p]").forEach(b => b.onclick = () => { W("pri", pri = b.dataset.p); render() });
+$("f-status").onchange = e => { W("st", st = e.target.value); render() };
+$("f-project").onchange = e => { W("proj", proj = e.target.value); render() };
+$("q").oninput = e => { q = e.target.value; render() };
+$("ex").onclick = () => { shut = {}; W("shut", "{}"); render() };
+$("co").onclick = () => { [...GROUPS.map(([g]) => g), "Closed"].forEach(g => shut[g] = true); W("shut", JSON.stringify(shut)); render() };
+document.querySelectorAll("th").forEach(h => h.onclick = () => { dir = sortK === h.dataset.k ? -dir : h.dataset.k === "age" ? -1 : 1; W("sortK", sortK = h.dataset.k); W("dir", dir); render() });
+dt.oninput = () => draft();
+$("ds").onclick = () => setTimeout(() => { dt.value = ""; draft() }, 1000);
+$("dx").onclick = () => { dt.value = ""; draft() };
+$("dc").onclick = () => navigator.clipboard.writeText(dt.value).catch(() => { dt.select(); document.execCommand("copy") });
+
+const get = f => fetch(f).then(r => r.ok ? r.json() : Promise.reject(new Error(r.status)));
+Promise.all([get("tasks.json"), get("closed.json"), get("at.json")]).then(([d, closed, at]) => {
+  const now = new Date(), today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  BOT = /^\w+$/.test(d.bot) ? d.bot : ""; CLOSED = closed; $("when").textContent = "Last change " + at;
+  TASKS = d.tasks.map((t, i) => ({ ...t, i, project: t.id.split("/")[0], age: t.since ? Math.round((today - Date.parse(t.since)) / 864e5) : -1, last: (t.updates.at(-1) || "").slice(0, 11), g: GROUPS.findIndex(([, is]) => is(t)) }));
+  for (const [id, k, v] of [["f-status", "status", st], ["f-project", "project", proj]]) {
+    [...new Set(TASKS.map(t => t[k]))].sort().forEach(x => $(id).add(new Option(x, x)));
+    $(id).value = v;
+    if ($(id).selectedIndex < 0) { $(id).value = ""; k === "status" ? st = "" : proj = "" }
+  }
+  render(); dt.value = S("draft", ""); draft();
+}).catch(e => { rows.innerHTML = '<tr><td colspan="7" class="empty">The tasks could not be loaded. Reload the page.</td></tr>'; console.error(e) });
+}
+</script>
+</body>
+</html>

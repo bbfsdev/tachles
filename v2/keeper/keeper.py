@@ -24,10 +24,10 @@ import files
 import lock
 import mail
 from mail import Refused
-from events import Events
+from pages import Pages
 
 os.umask(0o077)  # the owner and token files: keeper only
-MAIL = Events(os.environ.get("MAILBOX", "/home/keeper/mailbox.db"))  # the assistant's sessions and their messages, recipes, timers and events
+MAIL = Pages(os.environ.get("MAILBOX", "/home/keeper/mailbox.db"))  # the assistant's sessions and their messages, recipes, timers, events and pages
 
 KEEPER = os.environ["TG_KEEPER_TOKEN"]  # the only token at install; the keeper guides creating the AI bot
 AI_FILE = "/home/keeper/ai_token"  # written when the owner pastes the AI bot's token here
@@ -65,6 +65,9 @@ told = set()  # strangers already told their ID
 TEXT_MAX = 50_000  # characters, what a question shows in full
 asks = {}  # open Allow/Deny questions: id -> Queue(1); a tap or the timeout pops it, the first one wins
 svc_slots, svc_quiet = {}, {}  # open questions: one per service, three per session of the assistant; (path, service) -> until when it is refused: no answer 10 minutes, an offer 1
+svc_asked = {}  # service -> when it asked the question that got no answer
+spoke = {}  # session -> when the owner last wrote to it
+WROTE = "wrote"  # instead of a tap: the owner wrote to the session that waits for it
 INSTALLER = "http://installer:8081"
 TG = os.environ.get("TG_API", "https://api.telegram.org")  # a stand-in in end-to-end runs (e2e/)
 want = {}  # what the keeper waits for from the owner: token, passphrase, signin, copy, or an action's input
@@ -126,7 +129,7 @@ def tg(method, token=None, file=None, **params):
                 wait = json.load(e)["parameters"]["retry_after"]
             except Exception:  # it didn't say how long
                 pass
-            if wait > 30:  # an open question must end before the bot gives up on it (300 s)
+            if wait > 30:  # an open question must end before its asker gives up on it
                 raise
             time.sleep(wait)
         except OSError as e:  # the connection dropped: again; not after a timeout (long enough), polling (goes on by itself) or a new topic (there could be two)
@@ -612,25 +615,36 @@ def post(text, rows, ai=False, file=None, shown=(), **where):
     return KEEPER, text, say(text, rows, **under(KEEPER))
 
 
-def choose(text, options, wait=230, ai=False, **where):
-    """A question with buttons (post) -> the index tapped, or None if no answer in time (no answer = no)."""
+def choose(text, options, wait=230, ai=False, asker=(None, None), **where):
+    """A question with buttons (post) -> the index tapped, None if no answer in time, or WROTE (both = no)."""
     ask_id, choice = secrets.token_hex(4), None
     asks[ask_id] = answer = queue.Queue(1)
     answer.until = deadline = time.time() + wait
+    answer.service, answer.me = asker
     try:  # a send that timed out but arrived leaves both chats asking: the first tap wins, the other says too late
         tok, t, msg = post(text, [button(flat(o, 40) or str(i + 1), f"{ask_id}:{i}") for i, o in enumerate(options)], ai, **where)
         try:
             choice = answer.get(timeout=max(0, deadline - time.time()))
         except queue.Empty:
-            if asks.pop(ask_id, None):  # the timeout won
-                tg("editMessageText", tok, chat_id=OWNER, message_id=msg["message_id"], text=f"{t.removesuffix(TAIL)}\n→ no answer (denied)")
-            else:  # a tap won at this very moment
+            if not asks.pop(ask_id, None):  # a tap won at this very moment
                 choice = answer.get(timeout=5)
+        if choice in (None, WROTE):
+            tg("editMessageText", tok, chat_id=OWNER, message_id=msg["message_id"], text=f"{t.removesuffix(TAIL)}\n→ {'you wrote instead (not done)' if choice else 'no answer, not done. To be asked again, write to your assistant.' if ai else 'no answer (denied)'}")
     except Exception as e:
         print(f"telegram: {e}")
     finally:
         asks.pop(ask_id, None)
     return choice
+
+
+def wrote(address):
+    """The owner writes to a session instead of tapping: the question its call to a service waits for is closed, so the session can read them.
+    Which call asked is known if the service passed its X-Call; else any of the session's calls to that service."""
+    spoke[address] = time.time()
+    for i, answer in list(asks.items()):
+        its = [answer.me] if answer.me else [me for service, me, _ in list(calls.values()) if service == answer.service]
+        if address in its and asks.pop(i, None):
+            answer.put(WROTE)
 
 
 def held(m):
@@ -840,9 +854,13 @@ def username(token):
 topics_lock = threading.Lock()
 
 
+def named(address):
+    return os.environ.get("NAME_PREFIX", "") + address  # beside another assistant: whose sessions are these
+
+
 def new_topic(address):
     tg("setMySettings", has_topics_enabled=True, has_topic_sidebar=True, allows_users_to_create_topics=False)  # topics in the owner's chat, always in view, made and deleted only here
-    topic = tg("createForumTopic", chat_id=OWNER, name=address[:128])["message_thread_id"]
+    topic = tg("createForumTopic", chat_id=OWNER, name=named(address)[:128])["message_thread_id"]
     MAIL.set_topic(address, topic)
     return topic
 
@@ -875,6 +893,15 @@ def open_topic(address):
 
 
 MAIL.on_topic = open_topic
+
+
+def in_app(address, link):
+    bg(keeper_says, not link and f"{address} couldn't be opened in claude.ai. Its conversation is kept: ask here to try again, or for its topic." or f"{address} is open in claude.ai:\n{link}\nWrite to it there. When you are done, tell me here or there to hide or close it.", **thread("main"))
+
+
+MAIL.on_app = in_app
+MAIL.on_page = lambda title, link: bg(keeper_says, f"{title}, for you only: {link}\nIt follows what changes, about every 15 minutes.", **thread("main"))
+MAIL.bot_name = lambda: username(TOKEN)
 
 
 def drop_topic(address, text):
@@ -923,9 +950,13 @@ def on_words(text, **where):
         if not a["topic"]:
             bg(main_topic)
         inbox.put(text)
+        wrote("main")
         MAIL.owner_spoke()
+    elif a and a["app"]:
+        bg(keeper_says, "This is open in claude.ai now: write there, " + (f"{a['app']}\n" if a["app"].startswith("https") else "the link comes in the main chat. ") + "To go on here, ask for its topic in the main chat.", **where)
     elif a and not a["closed"]:
         MAIL.hear(a["address"], text)
+        wrote(a["address"])
     else:
         bg(keeper_says, "This task is closed: the main chat can open it again." if a else "This topic belongs to no task. /close removes it.", **where)
 
@@ -1269,8 +1300,8 @@ class Base(BaseHTTPRequestHandler):
         except OSError:  # the client hung up first
             pass
 
-    def ask(self, text, body, wait=230, *, pool, began=None, **where):
-        """{title, options: [names], text?, file?, wait?} -> buttons in the assistant's chat (else the keeper's) -> {"choice": index, or null if no answer in time}."""
+    def ask(self, text, body, wait=230, *, pool, began=None, most=None, **where):
+        """{title, options: [names], text?, file?, wait?} -> buttons in the assistant's chat (else the keeper's) -> {"choice": index, or null if no answer in time; "wrote": true if they wrote instead}."""
         began, file, shown = began or time.time(), None, []
         if not pool.acquire(False):  # a looping bot or service must not hold threads or flood the owner
             return self.reply(429, b'{"refused": "open"}') or False
@@ -1289,7 +1320,7 @@ class Base(BaseHTTPRequestHandler):
                     raise ValueError
                 text += "".join(f"\nWith the file {quoted(seen(f['name']))}, {f['size'] / 1e6:.0f} MB: too big to show here." for f in shown if f["data"] is None)
                 shown = [f for f in shown if f["data"] is not None]
-            wait = min(wait, max(1, int(wait if req.get("wait") is None else req["wait"])))
+            wait = min(most or wait, max(1, int(wait if req.get("wait") is None else req["wait"])))
             if req.get("text") is not None:  # what will be done, exactly
                 if not isinstance(req["text"], str) or len(req["text"]) > TEXT_MAX:
                     raise ValueError
@@ -1302,7 +1333,7 @@ class Base(BaseHTTPRequestHandler):
             choice = choose(text, options, began + wait - time.time(), ai=True, file=file, shown=shown, **where)  # the bot's and the services' questions come from what the assistant does
         finally:
             pool.release()
-        self.reply(200, json.dumps({"choice": choice}).encode())
+        self.reply(200, json.dumps({"choice": None, "wrote": True} if choice == WROTE else {"choice": choice}).encode())
         return choice
 
     def new_file(self, me, most=None):
@@ -1340,7 +1371,7 @@ class Base(BaseHTTPRequestHandler):
 class Api(Base):
     """For the bot. start.js, with the bot's key: GET /wake waits for sessions to start. A session, with its own key: GET /next
     waits for the owner's next message (the main chat's, or in its topic) or new mail, POST /reply ends its turn, and sends the text there, POST /ask asks
-    them, /mcp/mailbox and /file are its mail. For any of them: GET /catalog lists what can be turned on, POST /offer suggests one to the owner (buttons here, not in the AI chat)."""
+    them, /app says what happens in claude.ai (bot/app.js), /mcp/mailbox and /file are its mail. For any of them: GET /catalog lists what can be turned on, POST /offer suggests one to the owner (buttons here, not in the AI chat)."""
     def me(self):
         """The calling session's address, from its key."""
         return MAIL.caller(self.key())
@@ -1349,16 +1380,20 @@ class Api(Base):
         """The sorter's key: only /next and /reply know it."""
         return secrets.compare_digest(self.key().encode(), MAIL.sorter.encode())
 
-    def wake(self, running, failed, can_sort):
+    def publishes(self):
+        """The publisher's key: only /page knows it."""
+        return secrets.compare_digest(self.key().encode(), MAIL.publisher.encode())
+
+    def wake(self, running, failed, can_sort, can_publish):
         key = self.key().encode()
         if not any(secrets.compare_digest(key, k.encode()) for s in services().values() if (k := s.get("keys", {}).get("BOT_KEY"))):
             return self.reply(401)
-        MAIL.can_sort = can_sort
+        MAIL.can_sort, MAIL.can_publish = can_sort, can_publish and bool(OWNER and TOKEN)
         end = time.time() + 10
         while not (new := MAIL.waiting(running, failed)) and time.time() < end:
             failed = ()
             time.sleep(0.5)
-        self.reply(200, json.dumps(new).encode())
+        self.reply(200, json.dumps([{**s, "name": named(s["address"])} for s in new]).encode())
 
     def next(self, fresh):
         """The owner's messages come first."""
@@ -1366,13 +1401,16 @@ class Api(Base):
             return self.reply(200 if (text := MAIL.give()) else 204, text.encode())
         if not (me := self.me()):
             return self.reply(401)
+        moved = lambda: bool(MAIL.at(me)["app"]) != ("X-App" in self.headers)  # it is to run the other way now: this one ends, and takes nothing
+        if moved():
+            return self.reply(401)
         with taking:
             last_next[me] = mine = object()
         MAIL.started(me) if fresh else MAIL.turn(me, False)
         end, text = time.time() + 10, ""
         while not text and time.time() < end:
             with taking:
-                if last_next[me] is not mine:  # it asked again: this call's client is gone, it must not take anything
+                if moved() or last_next[me] is not mine:  # it asked again: this call's client is gone, it must not take anything
                     break
                 text = (MAIL.with_reminders(inbox.get()) if me == "main" and not inbox.empty() else MAIL.said(me)) or MAIL.news(me)
             if not text:
@@ -1395,7 +1433,11 @@ class Api(Base):
         path, _, args = self.path.partition("?")
         if path == "/wake":
             q = dict(urllib.parse.parse_qsl(args))
-            return self.wake(q.get("running", "").split(","), q.get("failed", "").split(","), "sorter" in q)
+            return self.wake(q.get("running", "").split(","), q.get("failed", "").split(","), "sorter" in q, "publisher" in q)
+        if path == "/page":
+            if not self.publishes():
+                return self.reply(401)
+            return self.reply(200 if (p := MAIL.give_page()) else 204, json.dumps(p).encode() if p else b"")
         if path.startswith("/file/"):
             return self.file(me) if (me := self.me()) else self.reply(401)
         if path != "/next":
@@ -1412,7 +1454,12 @@ class Api(Base):
             return self.new_file(me)
         if self.path == "/mcp/mailbox":
             return self.mailbox(self.rfile.read(min(n, 200000)))
-        if self.path not in ("/reply", "/reply?failed", "/ask", "/offer"):
+        if self.path == "/page":
+            if not self.publishes():
+                return self.reply(401)
+            q = json.loads(self.rfile.read(min(n, 2000)))
+            return self.reply(200 if MAIL.published(q.get("slug"), q.get("version"), q.get("link"), q.get("live")) else 400)
+        if self.path not in ("/reply", "/reply?failed", "/ask", "/offer", "/app"):
             return self.reply(404)
         if not OWNER:
             return self.reply(503)
@@ -1424,6 +1471,12 @@ class Api(Base):
             return self.reply(200)
         if not (me := self.me()):
             return self.reply(401)
+        if self.path == "/app":
+            q = json.loads(text)
+            ok = MAIL.in_app(me, q.get("link"), bool(q.get("spoke")))
+            if ok and q.get("spoke"):  # in claude.ai: a service may ask again; an open question stays, it may be about these words
+                spoke[me] = time.time()
+            return self.reply(200 if ok else 401)
         if self.path == "/ask":
             return self.ask("The bot asks" if me == "main" else f"Session {me} asks", text, pool=svc_slots.setdefault(("bot", me), threading.BoundedSemaphore(3)), **thread(me))  # stays under the bridge's 300 s fetch limit
         where, asked = thread(me), me == "main" or MAIL.answering(me)
@@ -1462,7 +1515,7 @@ class Api(Base):
             req = urllib.request.Request(e["url"] + "/mcp", body, {
                 **headers, "X-Call": call, **({"X-Session": me} if me else {}), "Authorization": f"Bearer {services().get(name, {}).get('keys', {}).get('ASSISTANT', '')}"})  # no token yet: refused
             def go():
-                with plain(req, timeout=300) as r:
+                with plain(req, timeout=400) as r:  # the owner may take 5 minutes to answer
                     return r.status, r.headers.get("Content-Type"), r.read()
             code, ctype, body = starting(go)  # right after a (re)start the service may not listen yet
         except urllib.error.HTTPError as err:
@@ -1512,20 +1565,25 @@ class Svc(Base):
             return self.new_file(me, mail.BIG) if me else self.reply(404)
         if self.path not in ("/ask", "/offer") or not name or not OWNER:
             return self.reply(404)
+        n = max(0, int(self.headers.get("Content-Length") or 0))
+        body = self.rfile.read(min(n, 20000 if self.path == "/offer" else 1_000_000)).decode(errors="replace")  # first: a slow one can't pass the pause below
+        me, _ = self.of_call()
+        callers = [me] if me else [a for service, a, _ in list(calls.values()) if service == name]
+        if self.path == "/ask" and any(spoke.get(w, 0) > svc_asked.get(name, 0) for a in callers for w in (a, a if MAIL.at(a)["topic"] else "main")):
+            svc_quiet.pop(("/ask", name), None)  # the owner wrote since, in the chat where it asks: "send it again"
         if svc_quiet.get((self.path, name), 0) > time.time():  # the owner didn't answer its last question, or just got an offer: not again for a while
-            return self.reply(429, b'{"refused": "unanswered"}' if self.path == "/ask" else b"")
+            hour = lambda t: time.strftime("%H:%M", time.localtime(t))  # the owner's; until: rounded up
+            return self.reply(429, json.dumps({"refused": "unanswered", "until": hour(svc_quiet["/ask", name] + 59), "asked": hour(svc_asked[name])}).encode() if self.path == "/ask" else b"")
         if self.path == "/offer":
             svc_quiet["/offer", name] = time.time() + 60  # now, not once sent: offers sent at the same time count too
-        n = max(0, int(self.headers.get("Content-Length") or 0))
         try:
             title = bot_catalog()[name]["title"]
         except Exception:  # the installer is down: still asks
             title = name
-        body = self.rfile.read(min(n, 20000 if self.path == "/offer" else 1_000_000)).decode(errors="replace")
         if self.path == "/offer":
             return self.offer(name, title, body)
-        if self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began) is None:
-            svc_quiet["/ask", name] = time.time() + 600
+        if self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began, most=300, asker=(name, me), **(thread(me) if me else {})) is None:
+            svc_asked[name], svc_quiet["/ask", name] = began, time.time() + 600
 
     def offer(self, name, title, body):
         """{title, action: {name, title, args}}, an action as in an answer's buttons -> a button for it in the assistant's

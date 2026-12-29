@@ -258,7 +258,7 @@ class Events(Assistant):
             place = e["place"].translate({0xAB: None, 0xBB: None})
             out += [f"[{e['source']}] «{place}», {local(e['time'])}, from {self.name(e)}" + ", to the owner" * bool(e["to_me"]) + f" «{e['link'].translate({0xAB: None, 0xBB: None})}»" * bool(e["link"]) + ":",
                     *(f"│ {line}" for line in e["text"].splitlines())]
-        reads = "" if (a := self.row("SELECT topic FROM addresses WHERE address = ?", address)) and a["topic"] else " The owner has no topic open for you: send main what they should know."
+        reads = "" if (a := self.row("SELECT topic, app FROM addresses WHERE address = ?", address)) and (a["topic"] or a["app"]) else " The owner has no topic open for you: send main what they should know."
         return "\n".join([*out, "", f"Look up what is needed and prepare the owner's next step, e.g. a draft of the answer. Send nothing to anyone outside: the owner decides. Set your status and add an update.{reads}"])
 
     # --- the main chat's tool

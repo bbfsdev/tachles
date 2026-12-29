@@ -226,7 +226,27 @@ K["tg"] = slow_tg; sent.clear(); r = ask("ADM", {"title": "Slow?", "wait": 1, "o
 real_cat, K["bot_catalog"] = K["bot_catalog"], lambda: time.sleep(1.5) or real_cat(); K["tg"] = plain_tg; t0 = time.time(); ask("ADM", {"title": "From the call?", "wait": 3, "options": ["Send"]}); check("the wait counts from the call", time.time() - t0 < 4); K["bot_catalog"] = real_cat; K["svc_quiet"].clear()
 K["tg"] = plain_tg; sent.clear(); t0 = time.time(); r = ask("ADM", {"title": "Quick?", "text": "x", "wait": 1, "options": ["Send"]})
 check("wait: the question closes then, and a late tap does nothing", r == (200, {"choice": None}) and time.time() - t0 < 4 and any(x[0] == "editMessageText" and "no answer" in x[1] for x in sent) and not K["asks"])
-check("... and then a refusal that says why", ask("ADM", {"title": "Again?", "options": ["Send"]})[0] == 429 and json.loads(refused[0]) == {"refused": "unanswered"}); K["svc_quiet"].clear()
+check("... and then a refusal that says why", ask("ADM", {"title": "Again?", "options": ["Send"]})[0] == 429 and (r_ := json.loads(refused[0])).pop("until") == time.strftime("%H:%M", time.localtime(K["svc_quiet"]["/ask", "fake"] + 59)) and r_.pop("asked") in [time.strftime("%H:%M", time.localtime(t0 + d)) for d in (0, 1)] and r_ == {"refused": "unanswered"}); K["svc_quiet"].clear()
+# after no answer: the owner's next words let it ask again, once; it can't by itself
+def again(me, to):
+    K["calls"]["c"] = "fake", me, (); K["spoke"].clear(); K["svc_quiet"]["/ask", "fake"] = time.time() + 600; K["svc_asked"]["fake"] = time.time() - 60; before = ask("ADM", {"title": "Send?", "wait": 1, "options": ["Send"]})[0]
+    if to: K["wrote"](to)
+    r = before, ask("ADM", {"title": "Send?", "wait": 1, "options": ["Send"]})[0], ask("ADM", {"title": "Send?", "wait": 1, "options": ["Send"]})[0]; K["calls"].clear(); K["svc_quiet"].clear(); return r
+for n in ("quiet", "other"): K["MAIL"].run("INSERT INTO addresses (address, type, parent) VALUES (?, 'task', 'main')", f"main/{n}")
+check("no answer, then the owner writes: asks again, but only once more by itself", again("main", "main") == (429, 200, 429))
+check("... they wrote to another session, or not at all: still refused", again("main", "main/other") == again("main", None) == (429, 429, 429))
+check("... a task without a topic asks in the main chat: words there count", again("main/quiet", "main") == (429, 200, 429))
+waits = []; real_choose = K["choose"]; K["choose"] = lambda t, o, wait, **k: waits.append(round(wait)) or 0
+for w in (300, 999, None): ask("ADM", {"title": "Long?", "wait": w, "options": ["Send"]})
+K["choose"] = real_choose; check("a service may give the owner 5 minutes, not more; 2 if it doesn't say", waits == [300, 300, 120])
+check("... the closed question says how to get it again", any(x[0] == "editMessageText" and "To be asked again, write to your assistant" in x[1] for x in sent))
+# the owner writes instead of tapping: only the question that session waits for closes
+def written(me, wait=20, service="fake"):
+    sent.clear(); out = {}; K["calls"]["c"] = service, me, (); t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "Save?", "wait": wait, "options": ["Save", "No"]}))); t.start(); says("Fake: «Save?»")
+    t0 = time.time(); K["on_words"]("What are the CC?"); t.join(wait + 5); K["calls"].clear(); return out.get("r"), time.time() - t0
+r, took = written("main"); check("the owner writes instead: closed at once, said so, no pause, and the assistant gets the words", r == (200, {"choice": None, "wrote": True}) and took < 3 and any(x[0] == "editMessageText" and "you wrote instead" in x[1] for x in sent) and not K["asks"] and not K["svc_quiet"] and K["inbox"].get() == "What are the CC?")
+r, took = written("main/other", 2); check("... another session's question stays open", r == (200, {"choice": None}) and ("/ask", "fake") in K["svc_quiet"]); K["svc_quiet"].clear(); K["inbox"].get()
+r, took = written("main", 2, "other"); check("... and so does one of a service it isn't calling", r == (200, {"choice": None})); K["svc_quiet"].clear(); K["inbox"].get(); K["MAIL"].run("DELETE FROM addresses WHERE parent = 'main'")
 K["TOKEN"] = "t"; sent.clear(); toks.clear(); out = {}
 t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "May it read b.example?", "options": ["Allow", "Deny"]}))); t.start()
 check("with the assistant: asked in its chat, marked 🔒, typing goes to the assistant", says("🔒 Keeper: Fake: «May it read b.example?»") and says("Anything you type here goes to your assistant.") and ("sendMessage", "t") in toks)
@@ -283,16 +303,19 @@ check("still busy the third time: gives up", busy("sendMessage", *[(429, 0)] * 5
 check("told to wait too long, a refused message, the poller, an edit: no retry", [busy("sendMessage", (429, 31)), busy("sendMessage", (400, None)), busy("getUpdates", (502, None)), busy("editMessageText", (429, 0))] == [(429, 1), (400, 1), (502, 1), (429, 1)])
 B = ThreadingHTTPServer(("127.0.0.1", 0), K["Api"]); threading.Thread(target=B.serve_forever, daemon=True).start()
 MAIL = K["MAIL"]; key = lambda a: MAIL.row("SELECT key FROM addresses WHERE address = ?", a)["key"]
-def api(path, body=None, me="main", k=None):
+def api(path, body=None, me="main", k=None, headers={}):
     try:
-        with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{B.server_port}{path}", body, {"Authorization": f"Bearer {k or key(me)}"}), timeout=20) as r: return r.status, r.read().decode()
+        with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{B.server_port}{path}", body, {"Authorization": f"Bearer {k or key(me)}", **headers}), timeout=20) as r: return r.status, r.read().decode()
     except K["urllib"].error.HTTPError as e: return e.code, ""
 json.dump({**json.load(open(svcfile)), "claude": {"keys": {"BOT_KEY": "BOT"}}}, open(svcfile, "w"))
-check("no key or a wrong one: nothing", {api(p, b, k="wrong")[0] for p, b in (("/next", None), ("/wake?running=", None), ("/reply", b"x"), ("/ask", b"{}"), ("/file?name=x", b"x"), ("/file/1", None), ("/mcp/mailbox", b"{}"))} == {401})
+check("no key or a wrong one: nothing", {api(p, b, k="wrong")[0] for p, b in (("/next", None), ("/wake?running=", None), ("/reply", b"x"), ("/ask", b"{}"), ("/file?name=x", b"x"), ("/file/1", None), ("/page", None), ("/page", b"{}"), ("/mcp/mailbox", b"{}"))} == {401})
 check("a session's key doesn't start sessions, the bot's key is no session", api("/wake?running=")[0] == 401 and api("/next", k="BOT")[0] == 401)
 K["on_ai"]({"message": {"text": "from the owner", "from": {"id": 1}, "chat": {"id": 1, "type": "private"}}}, None)
 MAIL.open("main", "task", "a", "Task A", "secret words")
 MAIL.send("main/a", "main", "note", "hi")
+pages_ = lambda path: [s["address"] for s in json.loads(api(path, k="BOT")[1]) if s["type"] == "publisher"]; MAIL.bot_name, MAIL.look = (lambda: "a_bot"), 0; K["TOKEN"] = "t"
+check("the board: a bot that doesn't say it can publish gets no publisher, one that does gets it", (pages_("/wake?running=main"), pages_("/wake?running=main&publisher=1")) == ([], [".publisher"]))
+check("... its key gets the page and brings its address, no other key does", api("/page")[0] == api("/page", k="BOT")[0] == 401 and "index.html" in json.loads(api("/page", k=MAIL.publisher)[1])["files"] and api("/page", b'{"slug": "s"}', k=MAIL.publisher)[0] == 400 and api("/page", b'{"slug": "s", "version": "v", "link": "https://claude.ai/artifact/A-b"}', k=MAIL.publisher)[0] == 200 and api("/page", k=MAIL.publisher)[0] == 204 and api("/next", k=MAIL.publisher)[0] == 401); MAIL.can_publish = False; K["TOKEN"] = ""
 check("start.js is told what to run", [s["address"] for s in json.loads(api("/wake?running=", k="BOT")[1])] == ["main", "main/a"] and [s["address"] for s in json.loads(api("/wake?running=main", k="BOT")[1])] == ["main/a"])
 check("main: the owner's words first, then its mail", api("/next?fresh") == (200, "from the owner") and "#2 (note from main/a)" in api("/next")[1])
 r = api("/next?fresh", me="main/a"); check("a task: its mail, not the owner's words nor the message's text", "#1 (task from main)" in r[1] and "secret words" not in r[1])
@@ -326,7 +349,11 @@ ts = [threading.Thread(target=ask, args=("main/a",)) for _ in range(2)]; [t.star
 check("main opens its topic, once; again: a word there", intopic("What you write here goes to this task") and intopic("🔒 Keeper: Here.") and MAIL.at("main/a")["topic"] == 501 and sum(m == "createForumTopic" and p["name"] == "main/a" for m, p in topics) == 1)
 r = api("/next?fresh", me="main/a"); check("the task is asked where it stands", "[keeper] The owner opened a topic" in r[1])
 api("/reply", "🔒 Keeper: all\ngood".encode(), me="main/a"); check("its answer comes there, not as the keeper", intopic("all\ngood") and not intopic("🔒 Keeper: all", 0.1))
-owner("faster please", 501); check("the owner's words there go to the task, not to the main chat", api("/next", me="main/a")[1] == "faster please" and K["inbox"].empty())
+K["calls"].update(c=("fake", "main/a", ()), d=("fake", "main", ())); out = {}
+def asks_(): r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{A.server_port}/ask", b'{"title": "Push?", "options": ["Yes"], "wait": 15}', {"Authorization": "Bearer ADM", "X-Call": "c"}), timeout=20); out["r"] = json.load(r)
+t = threading.Thread(target=asks_); t.start(); check("a service's question for its call shows in its topic", intopic("Fake: «Push?»")); K["wrote"]("main"); t.join(0.5); check("... and words to another session that calls the same service don't close it", t.is_alive())
+owner("faster please", 501); t.join(5); check("... words there do", out.get("r") == {"choice": None, "wrote": True}); K["calls"].clear()
+check("the owner's words there go to the task, not to the main chat", api("/next", me="main/a")[1] == "faster please" and K["inbox"].empty())
 api("/reply", b"line 1\nline 2", me="main/a"); check("the whole answer", intopic("line 1\nline 2"))
 MAIL.send("main", "main/a", "note", "fyi"); api("/next", me="main/a"); api("/reply", ("did it\n" + "x" * 900).encode(), me="main/a")
 check("work it did by itself: a line", intopic("did it xxx") and len(topics[-1][1]["text"]) == 301 and topics[-1][1]["text"].endswith("…"))
@@ -343,6 +370,33 @@ t = threading.Thread(target=lambda: K["choose"]("a service asks", ["Yes"], 8, ai
 check("in view, made only by the keeper", ("setMySettings", {"has_topics_enabled": True, "has_topic_sidebar": True, "allows_users_to_create_topics": False}) in topics)
 owner("who are you", 999); check("a topic of no task: said so there", wait(lambda: any(p.get("message_thread_id") == 999 and "belongs to no task" in p["text"] for m, p in topics if m == "sendMessage")))
 K["TG"] = f"http://127.0.0.1:{T.server_port}"; codes.clear(); hits.clear(); K["tg"] = real_tg; MAIL.show("main/a", "the \"list\"", MAIL.put_file("main/a", 'a"b.txt', b"x")); check("a file for the owner", hits == ["/bott/sendDocument"]); K["tg"] = tg2
+# open in claude.ai
+LINK = "https://claude.ai/code/session_01Ab"; X = {"X-App": "1"}
+def app(what, me="main/a"): return api("/app", json.dumps(what).encode(), me=me)[0]
+def tool(name, me="main", **a): r = json.loads(api("/mcp/mailbox", json.dumps({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": name, "arguments": a}}).encode(), me=me)[1])["result"]; return ("refused: " if r["isError"] else "") + r["content"][0]["text"]
+check("not open there: nothing to tell", app({"link": LINK}) == 401 and api("/next", me="main/a", headers=X)[0] == 401)
+check("only main opens one there, not itself", tool("app", me="main/a", address="main/a").startswith("refused") and tool("app", address="main").startswith("refused"))
+MAIL.read("main/a"); MAIL.turn("main/a", False); topics.clear(); r = tool("app", address="main/a")
+check("main opens it there: started again, that way, with its name", "It opens in claude.ai" in r and api("/next", me="main/a")[0] == 401 and [(s["name"], bool(s["app"])) for s in json.loads(api("/wake?running=main", k="BOT")[1]) if s["address"] == "main/a"] == [("main/a", True)])
+check("a link of another site isn't one", app({"link": "https://evil.example/code/session_1"}) == 200 and not inmain("evil", 0.2) and MAIL.at("main/a")["app"] == "opening")
+check("its link: the owner gets it, once", app({"link": LINK}) == 200 and inmain(LINK) and app({"link": LINK}) == 200 and sum(LINK in p.get("text", "") for m, p in topics) == 1 and LINK in tool("app", address="main/a") and LINK in tool("who", which="main/a"))
+check("it is asked where it stands", "[keeper] The owner opened you in claude.ai" in api("/next?fresh", me="main/a", headers=X)[1])
+MAIL.turn("main/a", False); out = {}
+def swap(headers, move):  # one waits for news while it is moved
+    t = threading.Thread(target=lambda: out.update(r=api("/next", me="main/a", headers=headers))); t.start(); time.sleep(1); move(); t.join(12); return out["r"][1] == ""
+ok = swap(X, lambda: ask("main/a")), swap({}, lambda: tool("app", address="main/a")); check("the one that ends takes nothing meant for the other", ok == (True, True) and "[keeper] The owner opened" in MAIL.said("main/a")); app({"link": LINK}); MAIL.turn("main/a", False)
+check("it runs as long as it is open, with no mail too", [s["address"] for s in MAIL.waiting(["main"])] == ["main/a"])
+owner("hello", 501); check("its topic takes nothing meanwhile", intopic("write there, " + LINK) and not MAIL.said("main/a"))
+check("a line for the owner: not to Telegram", tool("show", me="main/a", text="x").startswith("refused")); f = MAIL.put_file("main/a", "r.txt", b"r")
+check("... a file: to the main chat", tool("show", me="main/a", text="report", file=f) == "shown" and any(m == "sendDocument" and p.get("message_thread_id") == 900 for m, p in topics))
+K["spoke"].clear()
+check("hiding itself: only when the owner wrote there (then a service may ask again too)", tool("hide", me="main/a", address="main/a").startswith("refused") and not K["spoke"] and app({"spoke": True}) == 200 and list(K["spoke"]) == ["main/a"] and tool("hide", me="main/a", address="main/a").startswith("hidden") and inmain("you archive it there: " + LINK))
+check("hidden: it ends there, and doesn't start by itself", app({}) == 401 and MAIL.at("main/a")["status"] == "waiting" and "main/a" not in [s["address"] for s in MAIL.waiting(["main"])])
+MAIL.turn("main/a", False); tool("app", address="main/a"); app({"link": LINK}); check("main hides it: told what stays there", "until the owner archives it there: " + LINK in tool("hide", address="main/a"))
+tool("app", address="main/a"); app({"link": LINK}); MAIL.set_topic("main/a", None); check("its topic asked for: back in Telegram", "no longer open in claude.ai" in ask("main/a") and app({}) == 401 and MAIL.at("main/a")["topic"] == 501)
+tool("app", address="main/a"); MAIL.waiting(["main"], ["main/a"]); MAIL.waiting(["main"], ["main/a"]); check("it can't open twice in a row: given up, the owner is told", MAIL.at("main/a")["app"] is None and inmain("couldn't be opened in claude.ai"))
+K["mail"].APPS = 0; check("not too many at once", "each takes memory" in tool("app", address="main/a")); K["mail"].APPS = 12
+MAIL.read("main"); MAIL.started("main/a"); MAIL.said("main/a"); MAIL.turn("main/a", False); topics.clear()
 MAIL.close("main", "main/a"); check("closed: its topic goes", MAIL.at("main/a")["topic"] is None and ("deleteForumTopic", {"chat_id": "1", "message_thread_id": 501}) in topics and not inmain("is closed", 0.1))
 REOPEN = lambda: MAIL.run("UPDATE addresses SET closed = NULL, done_when = NULL WHERE address = 'main/a'"); REOPEN(); MAIL.set_topic("main/a", 501); MAIL.hear("main/a", "close this task"); MAIL.said("main/a"); MAIL.close("main/a", "main/a")
 check("closed in its topic: the main chat is told", inmain("main/a is closed") and MAIL.at("main/a")["topic"] is None); REOPEN()
@@ -375,7 +429,7 @@ try: K["write"]("x", message_thread_id=501)
 except urllib.error.HTTPError: pass
 check("a topic deleted some other way: the task can get a new one", MAIL.at("main/a")["topic"] is None)
 real = K["tg"]; MAIL.set_topic("main/a", 501); topics.clear(); K["tg"] = lambda m, *a, **p: real_tg(m, *a, **p) if p.get("message_thread_id") == 501 and "Here." in p["text"] else tg2(m, *a, **p)
-check("its topic was deleted some other way: a new one", (K["open_topic"]("main/a"), any(m == "createForumTopic" for m, _ in topics))[1] and intopic("What you write here"))
+os.environ["NAME_PREFIX"] = "(V2)"; check("its topic was deleted some other way: a new one, with the prefix the owner set", (K["open_topic"]("main/a"), any(m == "createForumTopic" and p["name"] == "(V2)main/a" for m, p in topics))[1] and intopic("What you write here"))
 urllib.request.urlopen, o2 = gone(403, b""), urllib.request.urlopen; topics.clear()
 try: K["open_topic"]("main/a"); no = False
 except urllib.error.HTTPError: no = True
