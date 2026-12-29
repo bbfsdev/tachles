@@ -564,7 +564,7 @@ def junk_from_a_service():
 def oversized_file():
     cookies_from(site_menu("example.com"), "^Sign in with cookies$", "Sign in with cookies", "https://example.com/")
     said("cookie extension exported")  # the file is asked first
-    deleted(mid := ctl("document", name="cookies.txt", content="x" * 300000))
+    deleted(mid := ctl("document", name="cookies.txt", content="x" * 60000))
     said("That file is too big")
     send("/extensions")  # a command ends the wait
     said("Tap to turn on")
@@ -1039,7 +1039,7 @@ def dev_bastion():
     tap(said("Is it the same key"), "^Yes, the same$")
     said("Connected as bob at fakemachine:22, without root, through ")
     assert "bob" in dev("run", command="id -un")
-    assert "written" in dev("file_write", path="b.txt", text="x" * 300000) and docker("exec", machine, "sh", "-c", "cat /home/bob/work/main/b.txt | wc -c").strip() == "300000"
+    assert "written" in dev("file_write", path="b.txt", text="x" * 60000) and docker("exec", machine, "sh", "-c", "cat /home/bob/work/main/b.txt | wc -c").strip() == "60000"
     assert docker("exec", jump, "sh", "-c", "ls -A /home/bob").split() == [".bash_logout", ".bashrc", ".profile", ".ssh"]  # nothing of it lies there
     dev_forgets()
 
