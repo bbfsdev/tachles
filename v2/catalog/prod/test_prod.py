@@ -46,10 +46,10 @@ box = lambda id_, image, service="", project="", ip="", ports=None, **k: json.du
                                                                                     "source": "", "net": "x", "nets": [ip, ""], "ports": ports or {}, **k})
 hx = lambda ip, port: "".join(f"{int(x):02X}" for x in reversed(ip.split("."))) + f":{port:04X}"
 h6 = lambda ip, port: "0000000000000000FFFF0000" + hx(ip, port)
-APP = "\n".join(["@system", "os Some Linux 9", "up 260000", "now 1769860800", "load 0.1 0.2 0.3, 4 processors", "ip 192.0.2.5 172.18.0.1", "mem 8000000", "mem 2000000", "disk 91% 1000 /", "@docker",
-    box("x-api-1", "acme/api:12", "api", "x", "172.18.0.2", {"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "80"}]}), box("x-db-1", "postgres:14", "db", "x", "172.18.0.3"), box("web", "acme/web:3", "", "", "172.18.0.4"), box("x-old-1", "acme/old:1", "old", "x", state="exited", exit=137, oom=True),
-    box("cad", "gcr.io/cadvisor/cadvisor"), box("two-a", "acme/w:1", "w", "a"), box("two-b", "acme/w:1", "w", "b"), box("es", "elastic/elasticsearch:8", ip="172.18.0.9"),
-    "@inside /x-api-1 api", f"{hx('0.0.0.0', 8080)} {hx('0.0.0.0', 0)} 0A", f"{h6('172.18.0.2', 40000)} {h6('172.18.0.3', 5432)} 01", f"{hx('172.18.0.2', 40001)} {hx('192.0.2.6', 4222)} 01", f"{hx('172.18.0.2', 8080)} {hx('172.18.0.4', 50000)} 01",
+APP = "\n".join(["@system", "os Some Linux 9", "up 260000", "now 1769860800", "load 0.1 0.2 0.3, 4 processors", "ip 192.0.2.5 198.51.100.1", "mem 8000000", "mem 2000000", "disk 91% 1000 /", "@docker",
+    box("x-api-1", "acme/api:12", "api", "x", "198.51.100.2", {"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "80"}]}), box("x-db-1", "postgres:14", "db", "x", "198.51.100.3"), box("web", "acme/web:3", "", "", "198.51.100.4"), box("x-old-1", "acme/old:1", "old", "x", state="exited", exit=137, oom=True),
+    box("cad", "gcr.io/cadvisor/cadvisor"), box("two-a", "acme/w:1", "w", "a"), box("two-b", "acme/w:1", "w", "b"), box("es", "elastic/elasticsearch:8", ip="198.51.100.9"),
+    "@inside /x-api-1 api", f"{hx('0.0.0.0', 8080)} {hx('0.0.0.0', 0)} 0A", f"{h6('198.51.100.2', 40000)} {h6('198.51.100.3', 5432)} 01", f"{hx('198.51.100.2', 40001)} {hx('192.0.2.6', 4222)} 01", f"{hx('198.51.100.2', 8080)} {hx('198.51.100.4', 50000)} 01",
     "@inside /web nginx", "@sites /web", "server {", "listen 80 default_server;", "server_name shop.example.com;", "location / {", "proxy_pass http://bob:pass-word@api:8080/x?key=1;", "location ~ ^/a {", "upstream back {", "server api:8080 weight=2;",
     "@units", "Id=billing.service", "SubState=running", "ExecMainStartTimestamp=Fri 2026-01-30 10:00:00 UTC", "NRestarts=3", "MainPID=77", "", "Id=sshd.service", "SubState=running", "", "Id=crond.service", "SubState=failed",
     "@supervisor", "worker     RUNNING   pid 436, uptime 3 days, 6:24:13", "broken     FATAL     Exited too quickly", "@superlogs", "[program:worker]", "stdout_logfile=/var/log/worker.log ; here", "stderr_logfile = /dev/stderr", "[program:broken]", "stdout_logfile=/tmp/$(id).log",
@@ -99,7 +99,7 @@ r = g.map_(service="queue/nats-streaming-server"); ok("used by", "used by: app/a
 ok("a database without access says so", "no access yet" in g.map_(service="app/db"))
 no("no such service", g.map_, service="app/nope", why="There are: api")
 g.looks.clear(); g.APP2 = APP; was = APP
-APP = "\n".join(x for x in was.splitlines() if "5432" not in x and hx("172.18.0.3", 5432) not in x)
+APP = "\n".join(x for x in was.splitlines() if "5432" not in x and hx("198.51.100.3", 5432) not in x)
 k = next(k for k in g.cfg["seen"] if k.endswith("/db:5432")); g.cfg["seen"][k] = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 3 * 86400)); t = g.map_(["app"]); APP = was
 ok("seen before, not just now: stays, with its day", "db:5432 (last seen " in t, t)
 g.opened[("main", "cut")] = time.time() + 99; ok("one that breaks off doesn't spoil the others", "broke off" in (t := g.map_(["cut", "queue"])) and "nats-streaming" in t, t)
