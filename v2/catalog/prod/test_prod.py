@@ -58,20 +58,21 @@ QUEUE = "\n".join(["@system", "os Old Linux 7", "up 9", "now 1769860800", "ip 19
 said, real_ssh = [], g.ssh
 
 
-def ssh(name, command, timeout=60, most=0, each=None):
+def ssh(name, command, timeout=60, most=0, each=None, read=True):
     said.append((name, command))
     if "@system" in command:
         return 0, {"app": APP, "queue": QUEUE, "cut": "@system\nos x"}[name], ""
+    during()
     out = answer
     if each:
         [each(x) for x in out.splitlines()]
-    return 0, out, ""
+    return code[0], out, code[1]
 
 
-answer, g.ssh = "", ssh
+answer, g.ssh, during, code = "", ssh, lambda: None, (0, "")
 M = lambda at: {"at": at, "user": "root", "host": "ssh-ed25519 AAAA"}
 g.cfg.load(); g.cfg.update(pub="ssh-ed25519 PUB", key="K", way=M("way.example.com:22"), servers={"app": M("192.0.2.5:22"), "queue": M("192.0.2.6:22"), "cut": M("192.0.2.7:22")}, dbs={"far-db": {"at": "192.0.2.8:5432", "user": "u", "password": "p", "database": "d"}})
-g.now_.at, g.now_.call, g.now_.session = time.time(), "c", "main"
+g.now_.at, g.now_.call, g.now_.session, g.now_.used = time.time(), "c", "main", {}
 
 # closed until opened, for one session
 ok("the names are free to see", "app: closed" in g.map_() and "far-db: closed (a database)" in g.map_() and not said and not asked, g.map_())
@@ -115,11 +116,30 @@ c, r = sent("app/worker", older=True); ok("supervisor's: its file, older ones to
 c, r = sent("app/broken"); ok("a path that isn't plain is never used", "$(id)" not in c and "supervisorctl tail" in c, c)
 evil = "x'; reboot; echo '$(reboot)`reboot`"
 c, r = sent("app/api", contains=evil, without="-e")
-import shlex; inner = shlex.split(c)[-1]; ok("contains can't leave its quotes", shlex.split(inner.split("-iE -e ")[1])[0] == evil and "-iEv -e -e" in inner, inner)
+import shlex; inner = shlex.split(c)[-1]; ok("contains can't leave its quotes", shlex.split(inner.split("-iE -e ")[1].rpartition(") | (")[0])[0] == evil and "-iEv -e -e)" in inner and inner.count("ulimit -v") == 2, inner)
+code = (124, ""); ok("cut off by time: said", "NOT ALL OF IT" in sent("app/api")[1] and "NOT ALL OF IT" in sent("app/api", count=True)[1])
+was_, answer = answer, ""; code = (2, "grep: Unmatched ("); ok("a wrong expression: said", all("Unmatched (" in sent("app/api", contains="(", count=c_)[1] for c_ in (True, False))); code, answer = (0, ""), was_
 for k, v in (("contains", "a\nb"), ("contains", ""), ("since", "now; id"), ("since", "yesterday")): no(f"{k} {v!r}", g.logs, "app/api", **{k: v})
 no("a file that isn't its own", g.logs, "app/worker", file="../../etc/shadow", why="one of worker.log")
 answer = "line \n" * 20000; c, r = sent("app/api", lines=10 ** 9); ok("long: its end, all as a file", "file 7" in r and files[-1].count(b"\n") == 19999 and len(r) < 60000 and "tail -n 20000" in c, r[:200])
 no("a database by its address has none", lambda: (g.opened.update({("main", "far-db"): time.time() + 99}), g.logs("far-db")), why="no logs here")
+
+# a container's own words can't pass for lines of ours
+APP = was.replace("server_name shop.example.com;", "server_name x;" + "".join(e + x for e in "\x0b\x0c\x1c\x85\u2028" for x in ("@supervisor", "evil RUNNING pid 1, uptime 1:00", "@superlogs", "[program:evil]", "stdout_logfile=/etc/shadow")))
+g.looks.clear(); no("a made-up service", g.logs, "app/evil", why="No evil on app"); APP = was; g.looks.clear()
+
+# Close now, Remove and Forget all, in the middle of a call
+call = lambda name, **a: g.mcp({"method": "tools/call", "params": {"name": name, "arguments": a}}, "c", "main")
+until = g.opened["main", "app"]
+r = call("logs", service="app/api"); ok("a call", "GET /u" in str(r) or "line" in str(r), r)
+def during(): g.close(); g.opened["main", "app"] = until + 1  # even opened anew meanwhile
+r = call("logs", service="app/api"); during = lambda: None; ok("closed in the middle: nothing goes out", "closed meanwhile" in str(r) and "GET" not in str(r), r)
+g.opened.update({("main", x): until for x in ("app", "queue", "far-db")})
+p = __import__("subprocess").Popen(["sleep", "99"]); g.reading[p] = "app"; g.end(["queue"]); ok("another's goes on", p.poll() is None); g.end(["app"]); ok("what reads there ends", p.wait(5) < 0); g.reading.clear(); g.now_.used = {}
+many = {f"a-server-with-a-long-name-{i}": M(f"192.0.2.{i + 20}:22") for i in range(30)}; g.cfg["servers"].update(many); says["choice"] = 1
+try: g.map_([*many], "to look at it")
+except g.Refused: ok("many servers: every one shown", all(x in asked[-1]["text"] for x in many) and "30 servers" in asked[-1]["title"], asked[-1])
+says["choice"] = 0; [g.cfg["servers"].pop(x) for x in many]
 
 # query
 no("an app is no database", g.query, "app/api", "select 1", why="no database"); no("no access", g.query, "app/db", "select 1", why="Add access"); no("a database's name", g.query, "far-db", "select 1", "x y")
@@ -146,5 +166,6 @@ g.now_key.update(M("a:22"), name="new"); ok("an older question's Yes", "Not conn
 c = g.ssh_to("queue", g.cfg["servers"]["queue"]); p = next(x for x in c if x.startswith("ProxyCommand=")); ok("a server is reached through the way in only, both keys known", "way.example.com:22" in p and "-W 192.0.2.6:22" in p and c.count("StrictHostKeyChecking=yes") == 1 and p.count("StrictHostKeyChecking=yes") == 1, c)
 for a, b in (("postgres://u:pw@h/d", "postgres://u:***@h/d"), ("Authorization: Bearer abcdefghij", "Authorization: Bearer ***"), ('{"password":"a b"}', '{"password":***}'), ("the token was fine", "the token was fine"), ("tokens: 5", "tokens: 5")): ok(f"masked: {a}", g.mask(a) == b, g.mask(a))
 r = g.mcp({"method": "tools/call", "params": {"name": "map", "arguments": {}}}, "c", None); ok("no session: refused", r.get("isError"))
+g.cfg["servers"]["app"] = M("192.0.2.5:22"); real = g.parse; g.parse = lambda *a: (g.forget(), real(*a))[1]; no("Forget all in the middle of a look", g.look, "app", why="removed meanwhile"); ok("nothing is written after it", not os.listdir(os.environ["DATA"])); g.parse = real
 g.forget(); ok("Forget all", not g.cfg and not os.listdir(os.environ["DATA"]))
 print(f"\n{'BAD: ' + ', '.join(bad) if bad else 'all ok'}"); sys.exit(bool(bad))

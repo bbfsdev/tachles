@@ -1798,13 +1798,13 @@ def prod_databases():
     assert "No access" in prod("query", service="shop/postgres", question="select 1")
     prod_machine("Add access", ask_("reader", SECRET + "-wrong"), "doesn't take that user")
     start_over()
-    for user in ("writer", "postgres"):
+    for user in ("writer", "copier", "postgres"):
         prod_machine("Add access", ask_(user, PROD_DB), "Not taken: this user can change things")
         start_over()
     prod_machine("Add access", ask_("reader", PROD_DB), "reader can only read in shop")
     r = prod("query", service="shop/postgres", question="select id, name from orders where id = 17")
     assert "id\tname\n17\tיוסי" in r and "(1 rows)" in r, r
-    for q, why in (("delete from orders", "read-only transaction"), ("select 1; delete from orders", "multiple commands"), ("commit; delete from orders", "multiple commands"), ("set transaction read write", ""), ("select pg_sleep(60)", "statement timeout"), ("\\! id", "syntax error"),
+    for q, why in (("delete from orders", "read-only transaction"), ("select 1; delete from orders", "multiple commands"), ("copy orders to stdout", "COPY"), ("select repeat('x', 700000000)", "cannot allocate memory"), ("select pg_create_physical_replication_slot('x')", "denied"), ("commit; delete from orders", "multiple commands"), ("set transaction read write", ""), ("select pg_sleep(60)", "statement timeout"), ("\\! id", "syntax error"),
                    ("copy orders to program 'id'", "denied"), ("select pg_read_file('/etc/passwd')", "denied")):
         r = prod("query", service="shop/postgres", question=q)
         assert why in r and "uid=" not in r, (q, r)
@@ -1822,10 +1822,10 @@ def prod_databases():
 def prod_runs():
     for choice, answer in (("^No$", "said no"), ("^Run$", "[exit code 3]")):
         start_over()
-        done = in_background("run", service="prod", server="shop", command="echo ran >> /tmp/ran; cat /tmp/ran; exit 3", why="To see it")
+        done = in_background("run", service="prod", server="shop", command="echo ran >> /tmp/ran; seq 400000; cat /tmp/ran; exit 3", why="To see it")
         tap(said("Run on shop, as root(.|\\n)*To see it(.|\\n)*THE COMMAND, to the end(.|\\n)*exit 3"), choice)
         assert answer in (r := done()), r
-    assert "\nran\n[" in r, r
+    assert "\n400000\nran\n[" in r and "(its end)" in r, r
     tap(menu("Production"), "^Close now$")
     said("closed, for all")
     assert "is closed" in prod("logs", service="shop/app")

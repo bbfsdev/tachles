@@ -15,6 +15,7 @@ import secrets
 import shlex
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -22,8 +23,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-import psycopg
 
 from kept import Kept, Locked
 
@@ -56,6 +55,7 @@ lock, asking, now_ = threading.RLock(), threading.Lock(), threading.local()  # n
 cfg = Kept(DATA + "/prod.json", KEEPER)  # way: {at, user, host}; servers: {name: the same}; dbs: {name: {user, password, database, at?}}; key, pub; seen: connections found so far
 save = cfg.save
 RAM = tempfile.mkdtemp(dir="/dev/shm")  # ssh wants its key as a file: this one is only in memory
+reading, era = {}, [0]  # what runs now for the reading tools: process -> machine; raised by Forget all, so that nothing begun before it is kept after
 opened, looks = {}, {}  # (session, server or database) -> until when; server -> (when, what was found). Both gone with a restart: closed again
 
 
@@ -109,28 +109,49 @@ def ssh_to(name, m, *options, known=None):
     return ["ssh", "-F", "none", "-T", "-i", RAM + "/key", *(x for o in options for x in ("-o", o)), "--", f"{m['user']}@{host}"]
 
 
-def ssh(name, command, timeout=60, most=20_000_000, each=None):
-    """A command there -> (exit code, what it says). each: called with every line instead of keeping them. Longer than most: cut"""
-    cmd = [*ssh_to(name, machine(name), "ClearAllForwardings=yes"), command]
-    with tempfile.TemporaryFile(dir=DATA) as err:
-        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err, env=ENV)
+def end_of(pipe, most):
+    """All of it is read, only its end kept"""
+    got = bytearray()
+    while b := pipe.read1(1 << 16):
+        got += b
+        if len(got) > 2 * most:
+            del got[:-most]
+    return got[-most:].decode(errors="replace")
+
+
+@contextlib.contextmanager
+def process(name, cmd, read=True, **k):
+    """An ssh -> it, and a function for the end of its errors. read: Close now ends it"""
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, env=ENV, **k)
+    if read:
+        reading[p] = name
+    said = []
+    t = threading.Thread(target=lambda: said.append(end_of(p.stderr, 20000).strip()), daemon=True)
+    t.start()
+    try:
+        yield p, lambda: (t.join(5), "".join(said))[1]
+    finally:
+        reading.pop(p, None)
+        p.kill()
+        p.wait()
+
+
+def ssh(name, command, timeout=60, most=20_000_000, each=None, read=True):
+    """A command there -> (exit code, what it says, its errors), of a long one the end. each: called with every line instead"""
+    with process(name, [*ssh_to(name, machine(name), "ClearAllForwardings=yes"), command], read, stdout=subprocess.PIPE) as (p, errors):
         late = threading.Timer(timeout, p.kill)
         late.start()
         try:
+            out = ""
             if each:
                 while line := p.stdout.readline(100_000):
                     each(line.decode(errors="replace").rstrip("\n"))
-                out = ""
             else:
-                out = p.stdout.read(most).decode(errors="replace")
-            p.stdout.close()
+                out = end_of(p.stdout, most)
             code = p.wait()
         finally:
             late.cancel()
-            p.kill()
-            p.wait()
-        err.seek(0)
-        why = err.read(20000).decode(errors="replace").strip()
+        why = errors()
     if code == 255 or code < 0:
         raise Theirs(f"No answer from {name}: {why[-2000:] or 'it took too long'}")
     return code, out, why
@@ -142,24 +163,19 @@ def tunnel(name, at):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    with tempfile.TemporaryFile(dir=DATA) as err:
-        cmd = ssh_to(name, machine(name), "ExitOnForwardFailure=yes")
-        p = subprocess.Popen([*cmd[:-2], "-N", "-L", f"127.0.0.1:{port}:{at}", *cmd[-2:]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, env=ENV)
-        try:
-            end = time.time() + 40
-            while True:
-                try:
-                    socket.create_connection(("127.0.0.1", port), 1).close()
-                    break
-                except OSError:
-                    if p.poll() is not None or time.time() > end:
-                        err.seek(0)
-                        raise Theirs(f"No way to {at} through {name}: {err.read(2000).decode(errors='replace').strip() or 'it took too long'}") from None
-                    time.sleep(0.1)
-            yield port
-        finally:
-            p.kill()
-            p.wait()
+    cmd = ssh_to(name, machine(name), "ExitOnForwardFailure=yes")
+    with process(name, [*cmd[:-2], "-N", "-L", f"127.0.0.1:{port}:{at}", *cmd[-2:]], stdout=subprocess.DEVNULL) as (p, errors):
+        end = time.time() + 40
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", port), 1).close()
+                break
+            except OSError:
+                if p.poll() is not None or time.time() > end:
+                    p.kill()
+                    raise Theirs(f"No way to {at} through {name}: {errors() or 'it took too long'}") from None
+                time.sleep(0.1)
+        yield port
 
 
 # --- the map: look.sh's answer made sense of. No AI, nothing kept by hand
@@ -201,6 +217,8 @@ def sites_of(lines):
         if w == ["server"]:
             now, path, up = {"names": [], "listen": [], "to": []}, "/", None
             sites.append(now)
+        elif w == ["location", "endfile"]:
+            now = up = None
         elif w[0] == "upstream" and len(w) > 1:
             up = ups.setdefault(w[1], [])
         elif w[0] == "server" and up is not None and len(w) > 1:
@@ -222,8 +240,8 @@ def sites_of(lines):
 def parse(server, text):
     """look.sh's answer -> {system, services: {name: {...}}}"""
     parts, part = [], None
-    for line in text.splitlines():
-        if line.startswith("@"):
+    for line in text.split("\n"):  # as the shell's tools do; splitlines knows more ends of a line, and words of a container's could then pass for lines of ours
+        if re.match(r"@\w", line):
             part = (line[1:].split(), [])
             parts.append(part)
         elif part:
@@ -310,15 +328,18 @@ def look(server, fresh=False):
     was = looks.get(server)
     if was and not fresh and time.time() - was[0] < FRESH:
         return was[1]
+    began = era[0]
     code, out, why = ssh(server, "timeout 40 sh -c " + shlex.quote(LOOK), timeout=60)
     r = parse(server, out)
-    looks[server] = time.time(), r
     names = {}
     for s in r["services"].values():
         for ip in s["ips"]:
             names[ip] = s["name"]
     r["names"] = names
     with lock:  # one look sees only what is connected just then: what was seen before stays, with its day
+        if began != era[0] or server not in cfg.get("servers", {}):
+            raise Refused(f"{server} was removed meanwhile")
+        looks[server] = time.time(), r
         day, seen = time.strftime("%Y-%m-%d"), cfg.get("seen", {})
         here = lambda ip, port: f"{server}/{x}" if (x := names.get(ip) or ip.startswith("127.") and r["ports"].get(port)) else ip
         found = {f"{server}/{s['name']} {here(ip, port)}:{port}": day for s in r["services"].values() for ip, port in s["to"]}
@@ -352,7 +373,7 @@ def goes_to(server, name):
 
 def ago(s, now):
     try:
-        t = now - datetime.datetime.fromisoformat(s["since"].replace("Z", "+00:00")).timestamp()
+        t = now - datetime.datetime.fromisoformat(s.get("ended", s["since"]).replace("Z", "+00:00")).timestamp()
         return "for " + (f"{t / 86400:.0f} days" if t > 172800 else f"{t / 3600:.0f} hours" if t > 7200 else f"{t / 60:.0f} minutes")
     except ValueError:
         return s["since"] if s["since"].startswith("for ") else f"since {s['since']}" if s["since"] else ""
@@ -399,8 +420,15 @@ def names():
 
 
 def is_open(name):
-    if opened.get((now_.session, name), 0) < time.time():
+    until = opened.get((now_.session, name), 0)
+    now_.used[name] = until  # looked at once more before the answer goes out
+    if until < time.time():
         raise Refused(f"{name} is closed. Call map with servers=[\"{name}\"] (all you need, together) and why: the owner is asked and may open it for reading, for this session, for 2 hours." if name in names() else f"No server {name}. There are: {', '.join(names()) or 'none yet, the owner adds them'}")
+
+
+def still_open():
+    if any(opened.get((now_.session, n)) != until for n, until in now_.used.items()):
+        raise Refused("Production was closed meanwhile")
 
 
 def find(service, fresh=False):
@@ -413,6 +441,13 @@ def find(service, fresh=False):
     if name not in r["services"]:
         raise Refused(f"No {name or 'service named'} on {server}. There are: {', '.join(r['services'])}")
     return server, r["services"][name]
+
+
+def end(names_):
+    """What runs now for reading there ends"""
+    for p, n in list(reading.items()):
+        if n in names_ or names_ is all:
+            p.kill()
 
 
 def approve(title, text, options, wait=120):
@@ -452,21 +487,23 @@ def map_(servers=None, why=None, service=None):
     if isinstance(servers, str):
         servers = [servers]
     if not servers:
-        until = {n: t for (s, n), t in opened.items() if s == now_.session and t > time.time()}
+        until = {n: t for (s, n), t in list(opened.items()) if s == now_.session and t > time.time()}
         return "Production is closed until the owner opens it for you: map with servers and why.\n" * (not until) + "\n".join(f"{n}: {'open for ' + str(int(until[n] - time.time()) // 60) + ' minutes' if n in until else 'closed'}{' (a database)' if n not in cfg.get('servers', {}) else ''}" for n in names()) + ("" if names() else "No servers yet: the owner adds them in /extensions, Production")
     servers = list(dict.fromkeys(map(str, servers)))
     if unknown := [x for x in servers if x not in names()]:
         raise Refused(f"No server {', '.join(unknown)}. There are: {', '.join(names()) or 'none yet, the owner adds them'}")
     if closed := [x for x in servers if opened.get((now_.session, x), 0) < time.time()]:
         machine(WAY)
-        why, began = why_of(why), cfg.get("pub")
-        approve(f"Open production for session {now_.session}, to read, for 2 hours: {', '.join(closed)}"[:500], f"WHY (the assistant's words)\n{why}\n\nIt can then read logs, what runs, and the databases you gave it a sign-in for. Each command still asks you.", ["Open", "No"])
+        why, began, list_ = why_of(why), era[0], ", ".join(closed)
+        approve(f"Open production for session {now_.session}, to read, for 2 hours: {list_ if len(list_) < 200 else f'{len(closed)} servers, all in the text'}", f"SERVERS\n{list_}\n\nWHY (the assistant's words)\n{why}\n\nIt can then read logs, what runs, and the databases you gave it a sign-in for. Each command still asks you.", ["Open", "No"])
         with lock:
-            if began != cfg.get("pub"):
-                raise Refused("Everything was forgotten meanwhile")
+            if began != era[0] or not set(closed) <= set(names()):
+                raise Refused("The servers were changed meanwhile")
             opened.update({(now_.session, x): time.time() + OPEN for x in closed})
+    for x in servers:
+        is_open(x)
     out, reach = {}, [x for x in servers if x in cfg["servers"]] if cfg.get("servers") else []
-    with concurrent.futures.ThreadPoolExecutor(12) as pool:
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
         for x, f in [(x, pool.submit(look, x)) for x in reach]:
             try:
                 f.result()
@@ -507,7 +544,7 @@ def tables(key, server, s, d):
     rows = one("""select n.nspname || '.' || c.relname, c.reltuples::bigint, pg_size_pretty(pg_total_relation_size(c.oid)), greatest(s.last_autoanalyze, s.last_analyze, s.last_autovacuum)::date
         from pg_class c join pg_namespace n on n.oid = c.relnamespace left join pg_stat_user_tables s on s.relid = c.oid
         where c.relkind in ('r', 'p', 'm', 'v') and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg_toast%' order by c.relkind = 'v', c.reltuples desc, 1 limit 400""")
-    return f"Postgres {v}, {'a replica' if copy else 'the main one'}. Databases: {', '.join(f'{a} ({b})' for a, b in dbs)}\nIn {now} (query's database reaches the others): table, rows (about), size, last tended by Postgres (long ago: hardly changes)\n" + "\n".join("  " + " · ".join("" if x is None else str(x) for x in r) for r in rows) + "\nColumns: query information_schema.columns"
+    return f"Postgres {v}, {'a replica' if copy == 't' else 'the main one'}. Databases: {', '.join(f'{a} ({b})' for a, b in dbs)}\nIn {now} (query's database reaches the others): table, rows (about), size, last tended by Postgres (long ago: hardly changes)\n" + "\n".join("  " + " · ".join("" if x is None else str(x) for x in r) for r in rows) + "\nColumns: query information_schema.columns"
 
 
 def when(t, default=None):
@@ -531,13 +568,14 @@ def logs(service, since=None, until=None, contains=None, without=None, lines=200
     q = shlex.quote
     if s["how"] == "docker":
         cmd = f"docker logs --timestamps --since {a:.0f}" + (f" --until {b:.0f}" if b else "") + f" {q(s['id'])} 2>&1"
+        cmd = f"{{ {cmd} || echo 'docker logs failed' >&2; }}"
     elif s["how"] == "unit" and not s["files"]:
         cmd = f"journalctl --no-pager -q -o short-iso -u {q(s['id'] + '.service')} --since @{a:.0f}" + (f" --until @{b:.0f}" if b else "")
     elif s["files"]:
         picked = [f for f in s["files"] if not file or f.rpartition("/")[2] == str(file)]
         if not picked:
             raise Refused(f"file: one of {', '.join(f.rpartition('/')[2] for f in s['files'])}")
-        cmd = "; ".join(f"ls -1tr {q(f)}[-.]* 2>/dev/null | tail -n 14 | xargs -r zcat -f; cat {q(f)}" if older else f"tail -c 50000000 {q(f)}" for f in picked)
+        cmd = "; ".join(f"ls -1trd {q(f)}[-.]* 2>/dev/null | tail -n 14 | xargs -r -d '\\n' zcat -f; cat {q(f)}" if older else f"tail -c 50000000 {q(f)}" for f in picked)
         cmd, say = "{ " + cmd + "; }", f"(from {', '.join(picked)}: files aren't cut by time, use contains with the date as they write it{'' if older else '; older=true reads the older ones too'})\n"
     else:
         cmd, say = f"supervisorctl tail -500000 {q(s['id'])}", "(the last of what supervisor keeps, not cut by time)\n"
@@ -545,7 +583,7 @@ def logs(service, since=None, until=None, contains=None, without=None, lines=200
         if x is not None:
             if not isinstance(x, str) or not x or len(x) > 1000 or "\n" in x or "\0" in x:
                 raise Refused("contains, without: a piece of a line, or an extended regular expression")
-            cmd += f" | grep -a -iE{flag} -e {q(x)}"
+            cmd += f" | (ulimit -v 500000; grep -a -iE{flag} -e {q(x)})"  # some expressions would take all the memory there is
     if not count:
         cmd += f" | tail -n {lines}"
     cmd = f"nice -n 19 timeout 90 sh -c {q(cmd)}"
@@ -561,15 +599,19 @@ def logs(service, since=None, until=None, contains=None, without=None, lines=200
             x = re.sub(r"[0-9a-fA-F]{8,}|\d+", "#", mask(x))[:200]
             if x in said or len(said) < 100_000:
                 said[x] += 1
-        ssh(server, cmd, timeout=100, each=each)
-        return cut(f"{NOTE}{say}{n} lines\nBy hour (as written there): {', '.join(f'{k}: {v}' for k, v in sorted(hours.items())[-72:])}\nThe most common, numbers as #:\n" + "\n".join(f"{v}  {k}" for k, v in said.most_common(60)))
+        code, _, err = ssh(server, cmd, timeout=100, each=each)
+        return cut(f"{NOTE}{say}{trouble(code, err)}{n} lines\nBy hour (as written there): {', '.join(f'{k}: {v}' for k, v in sorted(hours.items())[-72:])}\nThe most common, numbers as #:\n" + "\n".join(f"{v}  {k}" for k, v in said.most_common(60)))
     code, out, err = ssh(server, cmd, timeout=100)
-    text = mask(out).rstrip("\n")
+    text, say = mask(out).rstrip("\n"), say + trouble(code, err)
     if not text:
-        return f"{say}Nothing" + (f" ({mask(err)[-500:]})" if err else "") + ": no such lines in that time"
+        return say + "No such lines in that time"
     if len(text) <= MAX:
         return NOTE + say + text
     return f"{NOTE}{say}(all {text.count(chr(10)) + 1} lines are file {keep(text, s['name'] + '.log')}; the last of them:)\n{text[-MAX // 2:]}"
+
+
+def trouble(code, err):
+    return ("NOT ALL OF IT: reading took over 90 seconds and was cut off. Ask for less time\n" if code == 124 else "") + (f"NOT AS IT SHOULD BE: {mask(err)[-500:]}\n" if err else "")
 
 
 def keep(text, name):
@@ -615,31 +657,22 @@ def sql(key, server, s, d, question, database=None):
     if not one.acquire(timeout=45):
         raise Refused("Another question to this database is still running: try again")
     try:
+        if getattr(now_, "used", None):  # it may have been closed while this waited
+            still_open()
         with tunnel(through, at) as port:
-            con = None
+            to = {"host": "127.0.0.1", "port": port, "user": d["user"], "password": d["password"], "dbname": database or d["database"], "connect_timeout": 20, "application_name": "tachles", "client_encoding": "utf8",
+                  "require_auth": "scram-sha-256,md5",  # never the password itself, whoever answers there
+                  **({"options": "-c default_transaction_read_only=on -c statement_timeout=30s -c lock_timeout=3s"} if s["kind"] != "pgpool" else {})}
             try:
-                con = psycopg.connect(host="127.0.0.1", port=port, user=d["user"], password=d["password"], dbname=database or d["database"], connect_timeout=20, application_name="tachles", options="-c default_transaction_read_only=on -c statement_timeout=30s -c lock_timeout=3s -c idle_in_transaction_session_timeout=60s" if s["kind"] != "pgpool" else "")
-                con.read_only = True
-                late = threading.Timer(45, con.cancel)
-                late.start()
-                rows, size, more = [], 0, False
-                try:
-                    cur = con.cursor()
-                    for row in cur.stream(question):  # the extended protocol: one statement only, so none can end the read-only transaction and go on
-                        rows.append(row)
-                        size += sum(len(str(x)) for x in row)
-                        if len(rows) >= 500 or size > MAX:
-                            more = True
-                            break
-                    head = [c.name for c in cur.description or []]
-                finally:
-                    late.cancel()
-                return head, rows, more
-            except psycopg.Error as e:
-                raise Theirs(f"The database: {mask(str(e).strip())[:3000]}") from None
-            finally:
-                if con:
-                    con.pgconn.finish()  # at once, also in the middle of an answer
+                p = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "sql.py")], input=json.dumps({"to": to, "question": question, "rows": 500, "size": MAX}).encode(), capture_output=True, timeout=60)
+                r = json.loads(p.stdout)
+            except subprocess.TimeoutExpired:
+                raise Refused("The database took too long") from None
+            except ValueError:
+                raise Refused("The answer was too big: ask for less, or for a part of long values (left(x, 100))") from None
+            if "error" in r:
+                raise Theirs(f"The database: {mask(r['error'].strip())[:3000]}")
+            return r["head"], r["rows"], r["more"]
     finally:
         one.release()
 
@@ -702,7 +735,7 @@ def run(server, command, why):
     print(f"run on {server} for {now_.session}: {hashlib.sha256(command.encode()).hexdigest()[:12]}")
     looks.pop(server, None)
     try:
-        code, out, err = ssh(server, command, timeout=max(30, now_.at + 285 - time.time()), most=1_000_000)
+        code, out, err = ssh(server, command, timeout=max(30, now_.at + 285 - time.time()), most=4 * MAX, read=False)
     except Theirs as e:
         raise Theirs(f"{e}\nIt was sent, so it may have been done, or still be running: look before anything else") from None
     out = mask(out.rstrip("\n") + (f"\n[errors]\n{err}" if err else ""))
@@ -738,16 +771,23 @@ def mcp(msg, call=None, session=None):
         return {"tools": [spec for _, spec in TOOLS.values()]}
     if method != "tools/call":
         return None
-    now_.at, now_.call, now_.session, args = time.time(), call, session, dict(params.get("arguments") or {})
+    now_.at, now_.call, now_.session, now_.used, args = time.time(), call, session, {}, dict(params.get("arguments") or {})
     try:
         if params.get("name") not in TOOLS:
             raise Refused("Unknown tool")
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*(/[a-z0-9][a-z0-9-]*)?", session or ""):
             raise Refused("Only the assistant's sessions can look at production")
         cfg.load()
-        return {"content": [{"type": "text", "text": TOOLS[params["name"]][0](**args)}]}
+        text = TOOLS[params["name"]][0](**args)
+        still_open()
+        return {"content": [{"type": "text", "text": text}]}
     except (Refused, Locked) as e:
         text = mask(str(e))
+        if isinstance(e, Theirs):  # words from there: only while it is open
+            with contextlib.suppress(Refused):
+                still_open()
+                return {"content": [{"type": "text", "text": text}], "isError": True}
+            text = "Production was closed meanwhile"
     except (TypeError, ValueError, LookupError, AttributeError, ArithmeticError, OSError, AssertionError, subprocess.SubprocessError) as e:
         print(f"{params.get('name')}: {type(e).__name__}")
         text = "Wrong arguments, or an answer from there that wasn't expected"
@@ -786,7 +826,7 @@ def features():
              "user": {"type": "string", "description": "A user that can only read (Reading user, in this menu, says how to make one)"}, "password": {"type": "string", "x-secret": True, "description": "Its password"}}}},
         {"name": "reader", "title": "Reading user", "method": "GET", "path": "/reader", "summary": "How to make one"},
         *([pick] if have else []),
-        *([{"name": "close", "title": "Close now", "method": "POST", "path": "/close", "x-asked": True, "summary": "Close production for all sessions"}] if any(t > time.time() for t in opened.values()) else []),
+        *([{"name": "close", "title": "Close now", "method": "POST", "path": "/close", "x-asked": True, "summary": "Close production for all sessions"}] if any(t > time.time() for t in list(opened.values())) else []),
         {"name": "forget", "title": "Forget all", "method": "POST", "path": "/forget", "summary": "Delete the key, the servers and the databases' passwords"}]}
 
 
@@ -876,7 +916,7 @@ def access(service, database, user, password):
     machine(WAY)
     if not re.fullmatch(r"[\w.-]{1,63}", database) or not user or not password:
         raise Refused("A database's name, a user and a password")
-    d = {"user": user, "password": password, "database": database}
+    d, began = {"user": user, "password": password, "database": database}, era[0]
     if re.fullmatch(r"\w[\w.-]*:\d{1,5}", service, re.A):
         key_ = next((n for n, x in cfg.get("dbs", {}).items() if x.get("at") == service), None) or re.sub(r"[^a-z0-9-]", "-", service.partition(":")[0].partition(".")[0].lower()) + "-db"
         if key_ in cfg.get("servers", {}) or cfg.get("dbs", {}).get(key_, d).get("at", service) != service:
@@ -896,18 +936,20 @@ def access(service, database, user, password):
         if rows:
             raise Refused(f"Not taken: this user can change things ({', '.join(str(x[0]) for x in rows[:5])}).\n\n{READER}")
     with lock:
+        if began != era[0] or "at" not in d and server not in cfg.get("servers", {}):
+            raise Refused("Not kept: it was removed meanwhile")
         save(dbs={**cfg.get("dbs", {}), key_: d})
     if s["kind"] == "elasticsearch":
         about(server, s)
-    return {"next": {"text": f"{key_}: works, " + ("the sign-in is kept" if s["kind"] == "elasticsearch" else f"and {user} can only read in {database}")}}
+    return {"next": {"text": f"{key_}: works, " + ("the sign-in is kept" if s["kind"] == "elasticsearch" else f"and {user} can only read in {database}") + (". Between the way in and it, only its own TLS (if it has one) hides what is read" if "at" in d else "")}}
 
 
-# What a user could change: rights over everything, and writing in any table of this database
+# What a user could change: rights over everything, and writing in any table of this database. Only words of ours: the owner sees them
 CAN_WRITE = """select 'superuser' from pg_roles where rolname = current_user and rolsuper
-union all select 'member of ' || rolname from pg_roles where rolname in ('pg_write_all_data', 'pg_write_server_files', 'pg_execute_server_program', 'pg_signal_backend', 'pg_maintain') and pg_has_role(current_user, oid, 'MEMBER')
-union all select 'may make roles or databases' from pg_roles where rolname = current_user and (rolcreaterole or rolcreatedb)
-union all (select 'writes ' || n.nspname || '.' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
-  where c.relkind in ('r', 'p') and n.nspname not like 'pg\\_%' and n.nspname <> 'information_schema' and has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE') limit 5)"""
+union all select 'member of ' || rolname from pg_roles where rolname in ('pg_write_all_data', 'pg_write_server_files', 'pg_read_server_files', 'pg_execute_server_program', 'pg_signal_backend', 'pg_maintain', 'pg_checkpoint', 'pg_create_subscription') and pg_has_role(current_user, oid, 'MEMBER')
+union all select 'may make roles or databases, or replicate' from pg_roles where rolname = current_user and (rolcreaterole or rolcreatedb or rolreplication)
+union all (select 'may write in tables' from pg_class c join pg_namespace n on n.oid = c.relnamespace
+  where c.relkind in ('r', 'p') and n.nspname not like 'pg\\_%' and n.nspname <> 'information_schema' and has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE') limit 1)"""
 
 
 def remove(name):
@@ -924,11 +966,13 @@ def remove(name):
         looks.pop(name, None)
         for k in [k for k in opened if k[1] == name]:
             del opened[k]
+    end([name])
     return {"next": {"text": f"{name} removed here. The user or the key's line there is still there: delete it there."}}
 
 
 def close():
     opened.clear()
+    end(all)
     return {"next": {"text": "Production is closed, for all sessions."}}
 
 
@@ -953,7 +997,7 @@ def status():
     works = lambda n: (lambda r: r.get("ok") or r["error"].partition("\n")[0])(owners(lambda: {"ok": hello(n)}))
     way = works(WAY)
     list_ = list(cfg.get("servers", {}))
-    with concurrent.futures.ThreadPoolExecutor(12) as pool:
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
         servers = list(pool.map(works, list_)) if way.startswith("The way in works") else []
     until = collections.defaultdict(list)
     for (s, n), t in list(opened.items()):
@@ -964,6 +1008,8 @@ def status():
 
 def forget():
     with lock:
+        era[0] += 1
+        end(all)
         cfg.forget()
         now_key.clear()
         opened.clear()
