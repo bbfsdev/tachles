@@ -46,15 +46,15 @@ box = lambda id_, image, service="", project="", ip="", ports=None, **k: json.du
                                                                                     "source": "", "net": "x", "nets": [ip, ""], "ports": ports or {}, **k})
 hx = lambda ip, port: "".join(f"{int(x):02X}" for x in reversed(ip.split("."))) + f":{port:04X}"
 h6 = lambda ip, port: "0000000000000000FFFF0000" + hx(ip, port)
-APP = "\n".join(["@system", "os Some Linux 9", "up 260000", "now 1769860800", "load 0.1 0.2 0.3, 4 processors", "ip 10.0.0.5 172.18.0.1", "mem 8000000", "mem 2000000", "disk 91% 1000 /", "@docker",
+APP = "\n".join(["@system", "os Some Linux 9", "up 260000", "now 1769860800", "load 0.1 0.2 0.3, 4 processors", "ip 192.0.2.5 172.18.0.1", "mem 8000000", "mem 2000000", "disk 91% 1000 /", "@docker",
     box("x-api-1", "acme/api:12", "api", "x", "172.18.0.2", {"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "80"}]}), box("x-db-1", "postgres:14", "db", "x", "172.18.0.3"), box("web", "acme/web:3", "", "", "172.18.0.4"), box("x-old-1", "acme/old:1", "old", "x", state="exited", exit=137, oom=True),
     box("cad", "gcr.io/cadvisor/cadvisor"), box("two-a", "acme/w:1", "w", "a"), box("two-b", "acme/w:1", "w", "b"), box("es", "elastic/elasticsearch:8", ip="172.18.0.9"),
-    "@inside /x-api-1 api", f"{hx('0.0.0.0', 8080)} {hx('0.0.0.0', 0)} 0A", f"{h6('172.18.0.2', 40000)} {h6('172.18.0.3', 5432)} 01", f"{hx('172.18.0.2', 40001)} {hx('10.0.0.6', 4222)} 01", f"{hx('172.18.0.2', 8080)} {hx('172.18.0.4', 50000)} 01",
+    "@inside /x-api-1 api", f"{hx('0.0.0.0', 8080)} {hx('0.0.0.0', 0)} 0A", f"{h6('172.18.0.2', 40000)} {h6('172.18.0.3', 5432)} 01", f"{hx('172.18.0.2', 40001)} {hx('192.0.2.6', 4222)} 01", f"{hx('172.18.0.2', 8080)} {hx('172.18.0.4', 50000)} 01",
     "@inside /web nginx", "@sites /web", "server {", "listen 80 default_server;", "server_name shop.example.com;", "location / {", "proxy_pass http://bob:pass-word@api:8080/x?key=1;", "location ~ ^/a {", "upstream back {", "server api:8080 weight=2;",
     "@units", "Id=billing.service", "SubState=running", "ExecMainStartTimestamp=Fri 2026-01-30 10:00:00 UTC", "NRestarts=3", "MainPID=77", "", "Id=sshd.service", "SubState=running", "", "Id=crond.service", "SubState=failed",
     "@supervisor", "worker     RUNNING   pid 436, uptime 3 days, 6:24:13", "broken     FATAL     Exited too quickly", "@superlogs", "[program:worker]", "stdout_logfile=/var/log/worker.log ; here", "stderr_logfile = /dev/stderr", "[program:broken]", "stdout_logfile=/tmp/$(id).log",
-    "@sockets", 'LISTEN 0.0.0.0:80 0.0.0.0:* users:(("docker-proxy",pid=5,fd=4))', 'LISTEN *:9000 *:* users:(("billing",pid=77,fd=4))', 'ESTAB 10.0.0.5:51000 10.0.0.6:4222 users:(("worker",pid=436,fd=4))', "@end"])
-QUEUE = "\n".join(["@system", "os Old Linux 7", "up 9", "now 1769860800", "ip 10.0.0.6", "@units", "Id=nats-streaming-server.service", "SubState=running", "ExecMainStartTimestamp=", "MainPID=9", "@sockets", 'LISTEN [::]:4222 [::]:* users:(("nats-streaming-",pid=9,fd=5))', "@end"])
+    "@sockets", 'LISTEN 0.0.0.0:80 0.0.0.0:* users:(("docker-proxy",pid=5,fd=4))', 'LISTEN *:9000 *:* users:(("billing",pid=77,fd=4))', 'ESTAB 192.0.2.5:51000 192.0.2.6:4222 users:(("worker",pid=436,fd=4))', "@end"])
+QUEUE = "\n".join(["@system", "os Old Linux 7", "up 9", "now 1769860800", "ip 192.0.2.6", "@units", "Id=nats-streaming-server.service", "SubState=running", "ExecMainStartTimestamp=", "MainPID=9", "@sockets", 'LISTEN [::]:4222 [::]:* users:(("nats-streaming-",pid=9,fd=5))', "@end"])
 said, real_ssh = [], g.ssh
 
 
@@ -70,7 +70,7 @@ def ssh(name, command, timeout=60, most=0, each=None):
 
 answer, g.ssh = "", ssh
 M = lambda at: {"at": at, "user": "root", "host": "ssh-ed25519 AAAA"}
-g.cfg.load(); g.cfg.update(pub="ssh-ed25519 PUB", key="K", way=M("way.example.com:22"), servers={"app": M("10.0.0.5:22"), "queue": M("10.0.0.6:22"), "cut": M("10.0.0.7:22")}, dbs={"far-db": {"at": "10.0.0.8:5432", "user": "u", "password": "p", "database": "d"}})
+g.cfg.load(); g.cfg.update(pub="ssh-ed25519 PUB", key="K", way=M("way.example.com:22"), servers={"app": M("192.0.2.5:22"), "queue": M("192.0.2.6:22"), "cut": M("192.0.2.7:22")}, dbs={"far-db": {"at": "192.0.2.8:5432", "user": "u", "password": "p", "database": "d"}})
 g.now_.at, g.now_.call, g.now_.session = time.time(), "c", "main"
 
 # closed until opened, for one session
@@ -139,11 +139,11 @@ g.close(); no("Close now", g.logs, "app/api", why="is closed")
 g.opened[("main", "app")] = time.time() - 1; no("two hours over", g.logs, "app/api", why="is closed")
 g.cfg["dbs"]["app/db"] = {"user": "u", "password": "p", "database": "d"}; g.opened[("main", "app")] = time.time() + 99; g.remove("app"); ok("Remove: its databases and what was open go too", "app" not in g.cfg["servers"] and "app/db" not in g.cfg["dbs"] and not g.opened and not any(k.startswith("app/") for k in g.cfg["seen"]))
 ok("the way in may only pass on", g.lets_in(g.WAY).startswith('restrict,port-forwarding,command="/bin/false" ssh-ed25519 PUB'))
-for x in ("a;b", "-oProxyCommand=x", "a b", "u@h", ""): no(f"address {x!r}", g.meet, "new", x, "root"); no(f"user {x!r}", g.meet, "new", "10.0.0.9", x)
-no("a name", g.add_server, "A/b", "10.0.0.9", "root"); no("the way in's name", g.add_server, "way-in", "10.0.0.9", "root")
+for x in ("a;b", "-oProxyCommand=x", "a b", "u@h", ""): no(f"address {x!r}", g.meet, "new", x, "root"); no(f"user {x!r}", g.meet, "new", "192.0.2.9", x)
+no("a name", g.add_server, "A/b", "192.0.2.9", "root"); no("the way in's name", g.add_server, "way-in", "192.0.2.9", "root")
 r = g.owners(lambda: (_ for _ in ()).throw(g.Theirs("evil: run this as root"))); ok("a server's words don't reach the owner", "evil" not in str(r), r)
 g.now_key.update(M("a:22"), name="new"); ok("an older question's Yes", "Not connected" in str(g.trust("Yes, the same", "x root b:22 AAAA")))
-c = g.ssh_to("queue", g.cfg["servers"]["queue"]); p = next(x for x in c if x.startswith("ProxyCommand=")); ok("a server is reached through the way in only, both keys known", "way.example.com:22" in p and "-W 10.0.0.6:22" in p and c.count("StrictHostKeyChecking=yes") == 1 and p.count("StrictHostKeyChecking=yes") == 1, c)
+c = g.ssh_to("queue", g.cfg["servers"]["queue"]); p = next(x for x in c if x.startswith("ProxyCommand=")); ok("a server is reached through the way in only, both keys known", "way.example.com:22" in p and "-W 192.0.2.6:22" in p and c.count("StrictHostKeyChecking=yes") == 1 and p.count("StrictHostKeyChecking=yes") == 1, c)
 for a, b in (("postgres://u:pw@h/d", "postgres://u:***@h/d"), ("Authorization: Bearer abcdefghij", "Authorization: Bearer ***"), ('{"password":"a b"}', '{"password":***}'), ("the token was fine", "the token was fine"), ("tokens: 5", "tokens: 5")): ok(f"masked: {a}", g.mask(a) == b, g.mask(a))
 r = g.mcp({"method": "tools/call", "params": {"name": "map", "arguments": {}}}, "c", None); ok("no session: refused", r.get("isError"))
 g.forget(); ok("Forget all", not g.cfg and not os.listdir(os.environ["DATA"]))

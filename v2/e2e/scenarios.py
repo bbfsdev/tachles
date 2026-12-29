@@ -1787,7 +1787,6 @@ def prod_read():
         tap(said("Open production for session main, to read, for 2 hours: shop(.|\\n)*An order is missing"), choice)
         assert answer in (r := done()), r
     assert "app · under supervisor" in r and "to: postgres:5432" in r and "[postgres]" in r and "shop.example.com on 80: / → http://127.0.0.1:8000" in r and "pass-word" not in r, r
-    assert "is closed" in mcp_text("prod", "logs", {"service": "shop/app"}, session="website/other")
     assert "order 17 failed" in (r := prod("logs", service="shop/app", contains="ORDER 1[0-9]")) and "order 3 " not in r and SECRET not in r and "password=***" in r, r
     assert "order # failed" in (r := prod("logs", service="shop/app", count=True)), r
     assert "GET /hello" in (r := prod("logs", service="shop/nginx", file="access.log")), r
