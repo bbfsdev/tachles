@@ -842,7 +842,7 @@ topics_lock = threading.Lock()
 
 def new_topic(address):
     tg("setMySettings", has_topics_enabled=True, has_topic_sidebar=True, allows_users_to_create_topics=False)  # topics in the owner's chat, always in view, made and deleted only here
-    topic = tg("createForumTopic", chat_id=OWNER, name=address[:128])["message_thread_id"]
+    topic = tg("createForumTopic", chat_id=OWNER, name=(os.environ.get("NAME_PREFIX", "") + address)[:128])["message_thread_id"]  # NAME_PREFIX: beside another assistant, whose sessions are these
     MAIL.set_topic(address, topic)
     return topic
 

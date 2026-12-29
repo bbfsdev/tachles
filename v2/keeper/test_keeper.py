@@ -375,7 +375,7 @@ try: K["write"]("x", message_thread_id=501)
 except urllib.error.HTTPError: pass
 check("a topic deleted some other way: the task can get a new one", MAIL.at("main/a")["topic"] is None)
 real = K["tg"]; MAIL.set_topic("main/a", 501); topics.clear(); K["tg"] = lambda m, *a, **p: real_tg(m, *a, **p) if p.get("message_thread_id") == 501 and "Here." in p["text"] else tg2(m, *a, **p)
-check("its topic was deleted some other way: a new one", (K["open_topic"]("main/a"), any(m == "createForumTopic" for m, _ in topics))[1] and intopic("What you write here"))
+os.environ["NAME_PREFIX"] = "(V2)"; check("its topic was deleted some other way: a new one, with the prefix the owner set", (K["open_topic"]("main/a"), any(m == "createForumTopic" and p["name"] == "(V2)main/a" for m, p in topics))[1] and intopic("What you write here"))
 urllib.request.urlopen, o2 = gone(403, b""), urllib.request.urlopen; topics.clear()
 try: K["open_topic"]("main/a"); no = False
 except urllib.error.HTTPError: no = True
