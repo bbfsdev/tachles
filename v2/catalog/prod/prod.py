@@ -269,9 +269,10 @@ def parse(server, text):
 
     boxes = [json.loads(x) for x in got("docker") if x.startswith("{")]
     count = collections.Counter(b["service"] for b in boxes if b["state"] == "running")
+    every = collections.Counter(b["service"] for b in boxes)
     for b in boxes:
         id_ = b["id"].strip("/")
-        s = add(b["service"] if b["service"] and count[b["service"]] == (b["state"] == "running") else id_, how="docker", id=id_, what=b["image"], state=b["state"], since=b["since"][:19] + "Z", kind=kind(b["image"], id_), ips=[x for x in b["nets"] if re.fullmatch(r"[\d.]+", x)],
+        s = add(b["service"] if b["service"] and (count[b["service"]] == 1 if b["state"] == "running" else every[b["service"]] == 1) else id_, how="docker", id=id_, what=b["image"], state=b["state"], since=b["since"][:19] + "Z", kind=kind(b["image"], id_), ips=[x for x in b["nets"] if re.fullmatch(r"[\d.]+", x)],
                 health=b["health"], restarts=b["restarts"], project=b["project"], source=b["source"], host=b["net"] == "host", **({"ended": b["ended"][:19] + "Z", "exit": b["exit"], "oom": b["oom"]} if b["state"] != "running" else {}))
         s["ports"] = [f"{p['HostPort']}->{k}" for k, v in (b["ports"] or {}).items() for p in (v or [])[:1]]
         ids[id_] = s
@@ -404,7 +405,7 @@ def sites_text(s):
 def system_text(server, r):
     y, mem = r["system"], [int(x) for x in r["system"]["mem"]]
     disks = ", ".join(f"{m} {p} used" for p, _, m in (d.split(None, 2) for d in y["disks"]))
-    return f"{server}: {y.get('os')}, up {int(y.get('up') or 0) // 86400} days, load {y.get('load')}" + (f", memory {100 - 100 * mem[1] // mem[0]}% used of {mem[0] // 1048576} GB" if len(mem) == 2 and mem[0] else "") + f", disks: {disks or '?'}" + "\nDOCKER IS THERE, BUT THIS USER MAY NOT ASK IT: its containers are missing here" * y["nodocker"]
+    return f"{server}: {y.get('os')}, up {int(y.get('up') or 0) // 86400} days, load {y.get('load')}" + (f", memory {100 - 100 * mem[1] // mem[0]}% used of {mem[0] // 1048576} GB" if len(mem) == 2 and mem[0] else "") + f", disks: {disks or '?'}" + "\nDOCKER IS THERE BUT DIDN'T ANSWER (not running, or this user may not ask it): its containers are missing here" * y["nodocker"]
 
 
 def server_text(server, r):
@@ -675,7 +676,7 @@ def sql(key, server, s, d, question, database=None):
     """-> (columns, rows, whether there is more). One statement, read only, as a user that can only read"""
     if not isinstance(question, str) or not question.strip() or "\0" in question or len(question) > 50000:
         raise Refused("question: one SQL statement")
-    if not re.match(r"(\s|\(|--[^\n]*\n)*(select|with|table|values|explain|show)\b", question, re.I):  # a DO block could run on for ever, PREPARE TRANSACTION stays
+    if not re.match(r"(\s|\(|--[^\r\n]*[\r\n])*(select|with|table|values|explain|show)\b", question, re.I):  # a DO block could run on for ever, PREPARE TRANSACTION stays
         raise Refused("question: one statement that begins with select, with, table, values, explain or show")
     through, at = (WAY, d["at"]) if "at" in d else (server, inner(s))
     with lock:
@@ -941,7 +942,7 @@ def hello(name):
         return f"The way in works: {m['user']} at {m['at']}" + ("\nNOTE: this key can also run commands there, which it needn't. Let its line there begin with: restrict,port-forwarding,command=\"/bin/false\"" if free else "")
     code, out, _ = ssh(name, "id -u; if command -v docker >/dev/null; then if x=$(docker ps -q 2>/dev/null); then echo \"$x\" | grep -c .; else echo no; fi; fi", timeout=40)
     w = out.split()
-    return f"{name} works: {m['user']} at {m['at']}, {'as root' if w[:1] == ['0'] else 'without root'}" + (f", {int(w[1])} containers" if len(w) > 1 and w[1].isdigit() else ". NOTE: Docker is there, but this user may not ask it: its containers and their logs won't be seen. Put the user in the docker group, or take another" if w[1:] == ["no"] else "")
+    return f"{name} works: {m['user']} at {m['at']}, {'as root' if w[:1] == ['0'] else 'without root'}" + (f", {int(w[1])} containers" if len(w) > 1 and w[1].isdigit() else ". NOTE: Docker is there but didn't answer: it isn't running, or this user may not ask it (then put the user in the docker group, or take another). Until then its containers and their logs aren't seen" if w[1:] == ["no"] else "")
 
 
 def access(service, database, user, password):
