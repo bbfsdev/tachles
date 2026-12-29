@@ -1011,14 +1011,18 @@ def dev_forgets():
 def dev_bastion():
     """The machine only through a bastion: a key for its admin, both machines' keys compared, each one's refusal named."""
     machine, jump = f"{P}-dev-fakemachine-1", f"{P}-dev-fakebastion-1"
+    def pick(b):
+        send("/extensions")
+        tap(said("Tap to turn on"), "^✓ Development$")
+        tap(said("^Development$"), b)  # not the watch's word that nothing is connected
     real = lambda m: docker("exec", m, "ssh-keygen", "-lf", "/etc/ssh/ssh_host_ed25519_key.pub").split()[1]
     lets_in = lambda m, line: docker("exec", "-u", "bob", m, "sh", "-c", 'mkdir -pm 700 ~/.ssh && printf "%s\\n" "$1" > ~/.ssh/authorized_keys', "x", line)
-    tap(menu("Development"), "^Bastion$")
+    pick("^Bastion$")
     said("^Bastion: The address of the machine")
     send("fakemachine")
     text = said("Send this to the bastion's admin")["params"]["text"]
     line, own = re.search(r"^restrict,port-forwarding.*$", text, re.M)[0], re.search(r"^restrict ssh-ed25519.*$", text, re.M)[0]
-    tap(menu("Development"), "^Connect bastion$")
+    pick("^Connect bastion$")
     said("^Connect bastion: The bastion's address")
     send(docker("port", jump, "22").split()[0])
     said("^Connect bastion: Your user on the bastion")
@@ -1027,11 +1031,11 @@ def dev_bastion():
     tap(said("Is it the same key"), "^Yes, the same$")
     said("The bastion doesn't let this service in as bob")
     lets_in(jump, line.replace("fakemachine:22", "elsewhere:22"))
-    tap(menu("Development"), "^Status$")
+    pick("^Status$")
     said("doesn't pass it on to fakemachine:22")
     lets_in(jump, line)
     lets_in(machine, own)
-    tap(menu("Development"), "^Status$")
+    pick("^Status$")
     said("The bastion works, and fakemachine:22 answers behind it")
     said("The user on the machine itself")
     send("bob")
