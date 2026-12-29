@@ -847,7 +847,6 @@ MAIL.on_show, MAIL.tell = show, tell
 
 
 @functools.lru_cache
-@functools.lru_cache
 def username(token):
     return tg("getMe", token)["username"]
 
