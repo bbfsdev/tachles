@@ -6,7 +6,6 @@ const { randomUUID } = require('crypto');
 const { env, address, name, ai, keeper, auth, key, cwd, sessionFile, mailbox, about, services, recipes } = require('./session.js');
 
 const pause = ms => new Promise(ok => setTimeout(ok, ms));
-const quote = s => `'${s.replaceAll("'", `'\\''`)}'`;
 const headers = { ...auth, 'X-App': '1' };
 let busy = false, link = '', typed = '';
 
@@ -23,7 +22,7 @@ async function tell(what) {  // -> is it still to be open here?
   let read = old ? fs.statSync(file).size : 0;
   ai.app.prepare();
   const args = ai.app.args({ id, old, name, servers: [mailbox, ...known[0]], about: about('The owner opened you in the app and reads all you write here, not in Telegram.') });
-  const terminal = spawn('script', ['-qfec', `stty cols 150 rows 45; exec ${[ai.app.command, ...args].map(quote).join(' ')}`, '/dev/null'],
+  const terminal = spawn('script', ['-qfec', `stty cols 150 rows 45; exec ${[ai.app.command, ...args].map(ai.app.quote).join(' ')}`, '/dev/null'],
     { cwd, stdio: ['pipe', env.APP_SHOW ? 'inherit' : 'ignore', 'inherit'], env: { ...ai.app.env(env), TERM: 'xterm-256color', MAIL_KEY: key, WORK: cwd } });
   terminal.on('exit', code => { console.log(`app session ended: ${code}`); process.exit(link ? 0 : 1); });
   fs.writeFileSync(sessionFile, id);

@@ -24,10 +24,10 @@ import files
 import lock
 import mail
 from mail import Refused
-from events import Events
+from pages import Pages
 
 os.umask(0o077)  # the owner and token files: keeper only
-MAIL = Events(os.environ.get("MAILBOX", "/home/keeper/mailbox.db"))  # the assistant's sessions and their messages, recipes, timers and events
+MAIL = Pages(os.environ.get("MAILBOX", "/home/keeper/mailbox.db"))  # the assistant's sessions and their messages, recipes, timers, events and pages
 
 KEEPER = os.environ["TG_KEEPER_TOKEN"]  # the only token at install; the keeper guides creating the AI bot
 AI_FILE = "/home/keeper/ai_token"  # written when the owner pastes the AI bot's token here
@@ -898,6 +898,8 @@ def in_app(address, link):
 
 
 MAIL.on_app = in_app
+MAIL.on_page = lambda title, link: bg(keeper_says, f"{title}, for you only: {link}\nIt follows what changes, about every 15 minutes.", **thread("main"))
+MAIL.bot_name = lambda: username(TOKEN)
 
 
 def drop_topic(address, text):
@@ -1376,11 +1378,15 @@ class Api(Base):
         """The sorter's key: only /next and /reply know it."""
         return secrets.compare_digest(self.key().encode(), MAIL.sorter.encode())
 
-    def wake(self, running, failed, can_sort):
+    def publishes(self):
+        """The publisher's key: only /page knows it."""
+        return secrets.compare_digest(self.key().encode(), MAIL.publisher.encode())
+
+    def wake(self, running, failed, can_sort, can_publish):
         key = self.key().encode()
         if not any(secrets.compare_digest(key, k.encode()) for s in services().values() if (k := s.get("keys", {}).get("BOT_KEY"))):
             return self.reply(401)
-        MAIL.can_sort = can_sort
+        MAIL.can_sort, MAIL.can_publish = can_sort, can_publish and bool(OWNER and TOKEN)
         end = time.time() + 10
         while not (new := MAIL.waiting(running, failed)) and time.time() < end:
             failed = ()
@@ -1425,7 +1431,11 @@ class Api(Base):
         path, _, args = self.path.partition("?")
         if path == "/wake":
             q = dict(urllib.parse.parse_qsl(args))
-            return self.wake(q.get("running", "").split(","), q.get("failed", "").split(","), "sorter" in q)
+            return self.wake(q.get("running", "").split(","), q.get("failed", "").split(","), "sorter" in q, "publisher" in q)
+        if path == "/page":
+            if not self.publishes():
+                return self.reply(401)
+            return self.reply(200 if (p := MAIL.give_page()) else 204, json.dumps(p).encode() if p else b"")
         if path.startswith("/file/"):
             return self.file(me) if (me := self.me()) else self.reply(401)
         if path != "/next":
@@ -1442,6 +1452,11 @@ class Api(Base):
             return self.new_file(me)
         if self.path == "/mcp/mailbox":
             return self.mailbox(self.rfile.read(min(n, 200000)))
+        if self.path == "/page":
+            if not self.publishes():
+                return self.reply(401)
+            q = json.loads(self.rfile.read(min(n, 2000)))
+            return self.reply(200 if MAIL.published(q.get("slug"), q.get("version"), q.get("link"), q.get("live")) else 400)
         if self.path not in ("/reply", "/reply?failed", "/ask", "/offer", "/app"):
             return self.reply(404)
         if not OWNER:
