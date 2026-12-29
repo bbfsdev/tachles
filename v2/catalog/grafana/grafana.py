@@ -103,7 +103,7 @@ def not_now(e):
         why = json.loads(e.read(1000))
         if why["refused"] == "open":
             return "Another question of this service is open in the owner's chat. Not done: tell them to answer it first."
-        return f"Blocked until {why.get('until') or '10 minutes after it'}: the owner didn't answer the {why.get('asked') or 'last'} question; none is open now. Not done: tell the owner, and don't try again before then."
+        return f"Not done: the owner didn't answer the {why.get('asked') or 'last'} question; none is open now. Tell them. If they then ask for it, call this again at once; by yourself not before {why.get('until') or '10 minutes after it'}."
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
         return "The owner can't be asked now. Not done: tell them, and don't try again for 10 minutes."
 
@@ -128,7 +128,7 @@ def approve(title, text, yes):
     if answer.get("wrote"):
         raise Refused("The owner wrote instead of tapping. Not done: read their message first, then ask again if it still fits.")
     if choice != 0:
-        raise Refused("The owner said no. Not done; don't ask again unless they bring it up." if choice == 1 else "The owner didn't answer. Not done.")
+        raise Refused("The owner said no. Not done; don't ask again unless they bring it up." if choice == 1 else "The owner didn't answer. Not done. If they then ask for it, call this again.")
 
 
 # --- reading

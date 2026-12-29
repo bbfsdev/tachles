@@ -190,7 +190,7 @@ def says(x,code=200):
     try: approve('t','x','Yes'); return 'approved'
     except g.Refused as e: return str(e)
 real=g.web.open; calls=[]; g.began.at=time.time(); g.began.call='c1'; os.environ['ADMIN_TOKEN']='a'
-for x,code,want in ((b'{"refused":"open"}',429,'answer it first'),(b'{"refused":"unanswered"}',429,'Blocked until 10 minutes after it'),(b'{"refused":"unanswered","until":"11:09","asked":"10:56"}',429,"Blocked until 11:09: the owner didn't answer the 10:56 question"),(b'',429,"can't be asked now"),(b'[]',429,"can't be asked now"),
+for x,code,want in ((b'{"refused":"open"}',429,'answer it first'),(b'{"refused":"unanswered"}',429,'not before 10 minutes after it'),(b'{"refused":"unanswered","until":"11:09","asked":"10:56"}',429,"didn't answer the 10:56 question; none is open now. Tell them. If they then ask for it, call this again at once; by yourself not before 11:09"),(b'',429,"can't be asked now"),(b'[]',429,"can't be asked now"),
     (b'{"choice":null,"wrote":true}',200,'wrote instead'),(b'{"choice":null}',200,"didn't answer"),(b'{"choice":1}',200,'said no'),(b'{"choice":0}',200,'approved')): r=says(x,code); ok(f'asking: {want}',want in r,r)
 ok('asking: whose call',set(calls)=={'c1'},calls); g.web.open=real
 g.cfg['me']='me@example.com'; g.approve=lambda *a:asked.append(a); asked.clear(); real=g.get; g.call=lambda *a:(sent.append(a),{'id':'1'})[1]
