@@ -715,7 +715,7 @@ def meet(at, user, name="machine"):
             raise Refused(f"Nothing answers with SSH{' (and an ed25519 key)' * (name == 'machine')} at {at}") from None
 
 
-def compare(k, at, user, **new):
+def compare(k, at, user, new):
     """The owner compares the key; Yes keeps what is new"""
     kind, b = k.split()
     seen = f"{user} {at} {b}"
@@ -736,7 +736,7 @@ def connect(at, user, through_bastion=False):
         return {"next": {"text": hello()}}
     if cfg.get("host"):
         raise Refused("THE MACHINE'S KEY IS ANOTHER ONE NOW. If you didn't set it up anew, something stands in its place. If you did: Forget all, then Connect.")
-    return compare(k, at, user, host=k, at=at, user=user)
+    return compare(k, at, user, {"host": k, "at": at, "user": user})
 
 
 def bastion(machine):
@@ -756,7 +756,7 @@ def bastion_connect(at, user):
         raise Refused("THE BASTION'S KEY IS ANOTHER ONE NOW. Ask its admin. If they set it up anew: Forget all, then Bastion.")
     if (was.get("at"), was.get("user")) == (at, user):
         return behind()
-    return compare(k, at, user, bastion={"host": k, "at": at, "user": user})
+    return compare(k, at, user, {"bastion": {"host": k, "at": at, "user": user}})
 
 
 def behind():

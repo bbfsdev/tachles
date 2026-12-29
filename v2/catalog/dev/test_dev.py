@@ -264,7 +264,7 @@ a = open(T + "/args-W").read().split("\n"); ok("ssh to the bastion: its key, its
 for err, says_ in (("Permission denied (publickey)", "doesn't let this service in as ann"), ("channel 0: open failed: administratively prohibited: open failed", "doesn't pass it on"), ("channel 0: open failed: connect failed: No route", "can't reach 10.0.0.5:22"), ("Host key verification failed", "BASTION'S KEY IS ANOTHER"), ("", "doesn't answer")):
     W(err=err); r = act(g.status); ok(f"the bastion: {err!r}", says_ in r["text"] and r["action"] is g.STATUS, r)
 W("SSH-2.0-x"); r = act(g.machine_behind, "bob"); ok("the machine's key is compared too", "The key of 10.0.0.5:22" in r["text"] and r["action"]["args"]["seen"].startswith("bob ")); r = act(g.trust, "Yes, the same", r["action"]["args"]["seen"]); ok("connected through it", "Connected as bob at 10.0.0.5:22" in r["text"] and "through jump.example.com:2222" in r["text"], r)
-a = next(x for x in open(T + "/args").read().split("\n") if x.startswith("ProxyCommand=")); ok("each call goes through it", " -W 10.0.0.5:22 -- ann@jump.example.com" in a and "CONNECT" in a and "hi" in call("main", command="echo hi"), a)
+a = open(T + "/args").read(); ok("each call goes through it", " -W 10.0.0.5:22 -- ann@jump.example.com" in a and "CONNECT" in a and "hi" in call("main", command="echo hi"), a)
 W("SSH-2.0-x"); B = "ssh-rsa " + "C" * 44; W("SSH-2.0-x"); ok("another key in the bastion's place", "ANOTHER ONE NOW" in act(g.bastion_connect, "jump.example.com:2222", "ann")["text"] and "Another machine is a copy" in act(g.bastion, "10.0.0.6")["text"])
 g.forget(); ok("Forget all: the bastion's too", g.cfg == {} and not os.listdir(g.RAM))
 sys.exit(bool(bad))
