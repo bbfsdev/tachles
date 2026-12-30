@@ -1,0 +1,20 @@
+# Zoom: Zoom's own Meetings MCP server and the files of cloud recordings, with the owner's own sign-in (kept on this service's volume): the assistant
+# reads; every other tool waits for the owner's tap. Ready recordings are events, if ticked. Another account is a copy.
+name: ${PROJECT:-tachles-v2}-zoom
+services:
+  zoom:
+    build: .
+    restart: unless-stopped
+    init: true
+    logging: { options: { max-size: 1m, max-file: "3" } }
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m  # files go through the disk, piece by piece
+    environment: { ADMIN_TOKEN: "${ADMIN_TOKEN}", ASSISTANT: "${ASSISTANT}", HTTPS_PROXY: "http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128" }   # the internet: only its entry's hosts
+    volumes: [data:/data]
+    networks: { svc: { aliases: ["${NAME:?}"] } }
+networks:
+  svc: { external: true, name: "${PROJECT:-tachles-v2}_svc" }
+volumes:
+  data: { name: "${PROJECT:-tachles-v2}_${NAME:?}-data" }
