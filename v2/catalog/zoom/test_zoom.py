@@ -13,6 +13,8 @@ REC = {'uuid': 'U1/abc==', 'id': 123456789, 'topic': 'Weekly sync', 'start_time'
        'recording_files': [{'file_type': 'M4A', 'file_extension': 'M4A', 'status': 'completed', 'recording_end': '2030-01-01T11:00:00Z', 'download_url': None}]}
 TOOLS = [{'name': 'search_meetings', 'description': 'find', 'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': True}},
          {'name': 'delete_meeting', 'description': 'delete', 'inputSchema': {'type': 'object'}, 'annotations': {'destructiveHint': True}},
+         {'name': 'recordings_list', 'description': 'unmarked, known to read', 'inputSchema': {'type': 'object'}},
+         {'name': 'get_meeting_assets', 'description': 'marked as a change: asks', 'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': False}},
          {'name': 'zoom_download', 'description': 'theirs, hidden by ours', 'inputSchema': {'type': 'object'}}]
 
 class F(BaseHTTPRequestHandler):
@@ -25,7 +27,7 @@ class F(BaseHTTPRequestHandler):
     def do_GET(self):
         p, _, q = self.path.partition('?'); Z['seen_auth'].append(self.headers.get('Authorization'))
         if self.headers.get('Authorization') != f"Bearer a{Z['n']}" and p.startswith('/v2'): return self.j(401, {'code': 124, 'message': 'Invalid access token.'})
-        if p == '/v2/users/me': return self.j(200, {'email': 'olga@x.io'})
+        if p == '/v2/users/me': return self.j(400, {'code': 4711, 'message': 'Invalid access token, does not contain scopes:[user:read:user]'}) if Z.get('noscope') else self.j(200, {'email': 'olga@x.io'})
         if p == '/v2/users/me/recordings': return self.j(200, {'meetings': [REC], 'next_page_token': ''})
         if p == '/rec/download/in': return self.send(302, Location=f'http://127.0.0.1:{FS.server_port}/file')
         if p == '/rec/download/out': return self.send(302, Location=f'http://localhost:{FS.server_port}/file')
@@ -93,8 +95,9 @@ ok('2 401: a new key once', g.access['token'] == f"a{Z['n']}" and g.cfg['refresh
 
 # Zoom's tools
 r = g.mcp({'method': 'tools/list'}); names = [t['name'] for t in r['tools']]
-ok('3 their tools and ours, ours once', names == ['search_meetings', 'delete_meeting', 'zoom_download'] and r['tools'][-1] is g.DOWNLOAD, names)
+ok('3 their tools and ours, ours once', names == ['search_meetings', 'delete_meeting', 'recordings_list', 'get_meeting_assets', 'zoom_download'] and r['tools'][-1] is g.DOWNLOAD, names)
 r = tool('search_meetings', q='sync')
+ok('4 known reading tools: free unless Zoom marks them a change', g.reads(g.zoom_tools()['recordings_list']) and not g.reads(g.zoom_tools()['get_meeting_assets']) and not g.reads(g.zoom_tools()['delete_meeting']))
 ok('4 reading: no question, the note first', not Z['asks'] and Z['calls'][-1] == {'name': 'search_meetings', 'arguments': {'q': 'sync'}} and r['content'][0]['text'] == g.NOTE and 'done search_meetings' in text(r), r)
 Z['answer'] = 1; n = len(Z['calls']); r = tool('delete_meeting', meetingId='123', note='a\nb')
 a, call = Z['asks'][-1]
@@ -149,6 +152,7 @@ c, r = http('/events?after=5', 'ADM'); ok('11 no events once disconnected', c ==
 
 # a sign-in Zoom no longer takes
 g.link('client-1234', 'secret-5678', 'https://cb.example.com/z'); q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(g.link()['next']['text'].split('\n')[1]).query)); g.finish(f"https://cb.example.com/z?code=C&state={q['state']}")
+Z['noscope'] = 1; r = g.status(); ok('12 an app without user:read:user (nudnik\'s): connected all the same', r.get('status', '').startswith('Connected as your Zoom account'), r); Z['noscope'] = 0
 Z['refresh'] = 'revoked'; g.access['until'] = 0; r = g.status(); ok('12 ended: Status leads to Connect', r['next']['action']['name'] == 'connect' and 'no longer' in r['next']['text'], r)
 
 print('\n' + (f'{len(bad)} BAD: {bad}' if bad else 'all ok'))
