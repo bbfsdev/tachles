@@ -3,7 +3,7 @@
 of Claude's reply to each (he reads it then), across ALL sessions of this account. Points closer than GAP minutes,
 in any session, are one working stretch; the stretch's minutes go to the session of the later point.
 Writes state/timelog.json and state/time.html (dashboard). Usage: timelog.py [--since YYYY-MM-DD]"""
-import glob, html, json, os, re, sys
+import glob, html, json, os, re, subprocess, sys
 from collections import defaultdict
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -92,3 +92,6 @@ json.dump(data, open(f"{AC}/state/timelog.json", "w"))
 tpl = open(f"{AC}/tools/time-page.html").read()
 open(f"{AC}/state/time.html", "w").write(tpl.replace("__HOME__", html.escape(HOME_NAME)).replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")))
 print(f"{data['total']}h")
+# v2's hours page counts both: when and which task (no words) go to its keeper, if it runs here
+subprocess.run(["docker", "exec", "-i", "tachles-v2-keeper-1", "python3", "/app/hours.py"], text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+               input=json.dumps({"points": [[t.timestamp(), lab, ar] for t, lab, ar, _ in pts], "meetings": [[s.timestamp(), e.timestamp(), title] for s, e, title, _ in MEETS]}))

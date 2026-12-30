@@ -17,7 +17,7 @@ Owner, accounts, org and mail scope: @~/.config/tachles/owner.env (local, never 
              The owner's own PR to a deployed service → "deployed to prod …"; "merged" only when merging is the whole goal)
   blocked-by: <key — words that identify it, e.g. <repo>-deploy (CI/CD fails: missing secrets)>   (tasks with the same blocker share it)
   name: (R)<repo>#<N>/<task>   (only for a review of someone else's PR: the window + session name; default = the id;
-        while pri is P0 the name gets a `(P0)` prefix: derived, never written here; render renames open windows + sessions)
+        every v1 session's name starts with `(V1)`, then `(P0)` while pri is P0: derived, never written here; render renames open windows + sessions)
   remind: YYYY-MM-DD HH:MM   (owner's local time; when due, refresh has the home session send it once to ASSISTANT (owner.env), then renames it to reminded:)
   ```
   Priority: P0 = production broken or member blocked now; P1 = someone waits on the owner today; P2 = this week; P3 = FYI/someday. Waiting > 2 days → bump one level (not to P0 unless production is broken).
