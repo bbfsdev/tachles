@@ -151,7 +151,7 @@ class Events(Assistant):
             self.run("UPDATE sources SET next = ? WHERE name = 'sorter'", time.time() + GAP)  # if it dies: again then
             self.put("keeper", "sorter", "sorter", "sorter", f"{len(es)} events", "done", "keeper")  # counted by full()
             fields = lambda a, *ks: {k: a[k] for k in ks if a[k]}
-            tasks = [fields(a, "address", "type", "title", "pri", "status", "asker", "done_when") for a in self.rows("SELECT * FROM addresses WHERE closed IS NULL AND address != 'main' ORDER BY ifnull(pri, ''), opened DESC LIMIT 100")]
+            tasks = [fields(a, "address", "type", "title", "pri", "status", "asker", "done_when") for a in self.rows("SELECT * FROM addresses WHERE closed IS NULL AND address != 'main' ORDER BY ifnull(pri, ''), opened DESC LIMIT 300")]
             closed = [fields(a, "address", "title") for a in self.rows("SELECT * FROM addresses WHERE closed > ? AND type = 'task' ORDER BY closed DESC LIMIT 30", time.time() - 30 * 86400)]
             shown = []
             for e in es:
