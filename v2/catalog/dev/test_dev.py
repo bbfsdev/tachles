@@ -1,5 +1,5 @@
-"""Quick checks without the keeper or a machine; ssh is replaced by a local shell. In its image (it needs git):
-docker run --rm --network none -v $PWD/catalog/dev:/w:ro <image> python -B /w/test_dev.py"""
+"""Quick checks without the keeper or a machine; ssh is replaced by a local shell. In its image with git added:
+docker run --rm --network none -v $PWD/catalog/dev:/w:ro $(docker build -q --target test catalog/dev) python -B /w/test_dev.py"""
 import importlib.util as iu, io, json, os, re, stat, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 sys.dont_write_bytecode = True
@@ -80,7 +80,7 @@ r = g.file_take("t1", 7); ok("a file taken: bytes as they are, its name without 
 r = g.file_give("t1", "pic a.png"); ok("and given", r == "file 41: pic a.png" and sent == {"path": "/file?name=pic%20a.png", "data": b"\0\xff\n\r1", "size": 5}, (r, sent))
 R.headers = {**R.headers, "Content-Length": "9"}; no("cut on its way", g.file_take, "t1", 7, why="whole")
 
-r = g.git_get("t1", "https://github.com/Team/app.git", pr=5); app = work + "/app"; ok("cloned", "Cloned into app, on main" in r and sh("cat a.txt; git rev-parse v1 origin/pull/5 origin/side | uniq | wc -l; git status -s; git remote -v", app).startswith("one\n1\norigin"), r)
+r = g.git_get("t1", "https://github.com/Team/app.git", pr=5); app = work + "/app"; ok("cloned", "Cloned into app, on main" in r and sh("cat a.txt; git rev-parse v1 pull/5 origin/side | uniq | wc -l; git status -s; git remote -v", app).startswith("one\n1\norigin"), r)
 sh("echo three > c.txt; git add .; git commit -qm more; git push -q ../srv/team/app.git main; git push -q ../srv/team/app.git :side", T + "/seed")
 r = g.git_get("t1", "team/app"); ok("fetched: only origin/* moved", "behind 1" in r and not os.path.exists(app + "/c.txt") and "side" not in sh("git branch -r", app) and sh("git show origin/main:c.txt", app) == "three", r)
 for b in ("main", "MAIN", "master"):
@@ -167,14 +167,21 @@ g.approve = yes; sh("git checkout -qb big origin/main; echo 'a\u202eb\u200bc \u0
 no("another file isn't shown for it", g.git_push, "t1", "team/app", "big", file=7, why="isn't this push"); g.git_push("t1", "team/app", "big", file=41); q = asked.pop()
 ok("a big change goes as a file with the question", q[2] == 41 and b"+200000" in sent["data"] and "a⟨U+202E⟩b⟨U+200B⟩c é" in sent["data"].decode() and "All of it is in the file" in q[1] and len(q[1]) < 50000, (q[2], q[1][:500]))
 no("a branch that isn't there", g.git_push, "t1", "team/app", "nope")
-real, g.ssh = g.ssh, lambda ask, **k: {"sha": "--all"}; no("the machine lies about the commit", g.git_push, "t1", "team/app", "x", why="no commit"); g.ssh = lambda ask, **k: {"sha": "a" * 40}; no("and sends nothing", g.git_push, "t1", "team/app", "x"); g.ssh = real
+real = g.ssh
+def lies(ask, save=None, **k):  # the machine's own words in git's place
+    if ask["do"] == "git" and ask["args"][:2] == ["rev-parse", "--verify"] and "-q" not in ask["args"]:
+        save.write(b"--all\n"); return {"code": 0}
+    return real(ask, save=save, **k)
+
+
+g.ssh = lies; no("the machine lies about the commit", g.git_push, "t1", "team/app", "fix", why="no commit"); g.ssh = real
 sh("git push -q ../srv/team/app.git main:release", T + "/seed"); g.git_get("t1", "team/app"); sh("git push -q ../srv/team/app.git :release; git push -q ../srv/team/app.git main:release/1.2", T + "/seed")
 try:
     r = g.git_get("t1", "team/app")
 except g.Refused as e:
     r = str(e)
 ok("a branch became a folder of branches", "Fetched" in r and "origin/release/1.2" in sh("git branch -r", app), r)
-g.ssh = lambda ask, send=None, **k: real(ask, send=io.BytesIO(send.read()[:60]) if ask["do"] == "take" else send, **k); no("a first clone cut off", g.git_get, "t2", "team/app"); g.ssh = real
+g.ssh = lambda ask, **k: (_ for _ in ()).throw(g.Refused("broke off")) if ask.get("args", [""])[0] == "fetch" else real(ask, **k); no("a first clone cut off", g.git_get, "t2", "team/app"); g.ssh = real
 r = g.git_get("t2", "team/app"); ok("is a clone the next time", "Cloned" in r and os.path.exists(T + "/home/work/t2/app/a.txt"), r)
 sh("git worktree add -q ../wt -b wt origin/main", app)
 try:
@@ -183,12 +190,17 @@ except g.Refused as e:
     r = str(e)
 ok("a worktree is no new clone", "Fetched" in r, r)
 sh("git checkout -q main; echo my > w; git add w; git commit -qm MYWORK; git checkout -q --orphan pages", app); g.git_get("t1", "team/app"); ok("an orphan branch: the local main stays", sh("git log -1 --format=%s main", app) == "MYWORK"); sh("git checkout -qf main", app)
-open(T + "/data/git/team/app.git/packed-refs.lock", "w").close(); hasattr(g, "unlock") and g.unlock(); ok("a lock left by a kill is removed at the start", not os.path.exists(T + "/data/git/team/app.git/packed-refs.lock"))
+# whose token, and where it stays
+given = []; g.ssh = lambda ask, **k: (given.append((ask.get("args", [""])[0], "extraHeader" in json.dumps(ask))), real(ask, **k))[1]; g.approve = yes; sh("git checkout -qb tok origin/main; echo t > t; git add .; git commit -qm t", app); g.git_get("t1", "team/app", pr=5); g.git_push("t1", "team/app", "tok"); asked.clear(); g.ssh = real
+ok("the token: only for commands that talk to the Git host", {c for c, has in given if has} == {"ls-remote", "fetch", "push"} == {c for c, has in given if c in ("ls-remote", "fetch", "push")}, given)
+ok("... and nothing there keeps it, nor this service any repository", not subprocess.run(["grep", "-rlE", "github_pat|extraHeader|" + g.base64.b64encode(b"x-access-token:github_pat_secret").decode(), T + "/home"], capture_output=True).stdout and [x for x in os.listdir(T + "/data") if x != "dev.json"] == [], os.listdir(T + "/data"))
+sh("git clone -q --bare srv/team/app.git srv/team/other.git"); no("another repository's clone isn't mixed up", g.git_get, "t1", "team/other", folder="app", why="another repository")
+sh("git config push.followTags true; git config url.file:///nowhere/.insteadOf zzz; git checkout -qb tagged origin/main; echo g > g; git add .; git commit -qm g; git tag -am HIDDEN sneaky", app); g.git_push("t1", "team/app", "tagged"); asked.clear(); ok("a tag of its own isn't pushed along unseen", "sneaky" not in sh("git -C srv/team/app.git tag")); g.git_get("t1", "team/app"); ok("a local tag stays", "sneaky" in sh("git tag", app)); sh("git checkout -q main", app)
 cutoff = threading.Timer(1.5, lambda: subprocess.run("for p in /proc/[0-9]*; do grep -qz 'import json, os, shutil' $p/cmdline && kill -9 ${p#/proc/}; done", shell=True, stderr=subprocess.DEVNULL)); cutoff.start()
 r = no("the connection lost while it runs", g.run, "t1", "sleep 3; echo went on", wait=20, why="job "); j = re.search("job ([0-9a-f]{16})", str(r)); ok("the job can be asked for", j and "went on" in g.job(j[1], wait=10), r)
-f = g.work.submit(g.update, "team/app", None); g.fetching["team/app", None] = f; f.result(); sh("git checkout -q main; echo new > new.txt; git add .; git commit -qm NEWER; git push -q ../srv/team/app.git main", T + "/seed")
+at = ("t1", "app"); f = g.work.submit(g.update, at, "team/app"); g.fetching[at, "team/app", None] = f; f.result(); sh("git checkout -q main; echo new > new.txt; git add .; git commit -qm NEWER; git push -q ../srv/team/app.git main", T + "/seed")
 g.git_get("t1", "team/app"); ok("an earlier fetch isn't served as new", sh("git log -1 --format=%s origin/main", app) == "NEWER")
-old, g.GIT = g.GIT, "https://nowhere.invalid"; r = no("the token isn't in an error", g.git, "team/app", "ls-remote", g.GIT + "/github_pat_secret/admin-token"); g.GIT = old
+old, g.GIT = g.GIT, "https://nowhere.invalid"; r = no("the token isn't in an error", g.host, at, "team/app", "ls-remote", g.GIT + "/github_pat_secret/admin-token"); g.GIT = old
 
 no("a classic token", g.git_sign_in, "team/app", "ghp_" + "x" * 30, why="classic")
 g.save(); ok("private files", stat.S_IMODE(os.stat(T + "/data/dev.json").st_mode) == 0o600)

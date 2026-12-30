@@ -948,16 +948,14 @@ def git_signs_in(token, answer):
 
 
 def dev_git():
-    host = lambda h: subprocess.run(["docker", "exec", "-e", "GIT_BASE=https://github.com", f"{P}-dev-dev-1", "python", "-Bc", f"import sys; sys.path.insert(0, '/'); import dev; print(dev.git('a/b', 'ls-remote', 'https://{h}', 'HEAD'))"],
-                                    capture_output=True, text=True)
-    out, other = host("github.com/octocat/Hello-World.git"), host("example.org/a/b.git")  # the real way out: that host only
-    assert "HEAD" in out.stdout and "403" in other.stderr, (out.stderr, other.stderr)
+    out = docker("exec", f"{P}-dev-dev-1", "python", "-c", "import urllib.request as u\ntry: u.urlopen('https://github.com', timeout=20); print('out')\nexcept Exception as e: print(e)")
+    assert "403" in out, out  # the service itself gets nowhere but to the machine
     assert "Git sign-in" in dev("git_get", repo="team/app")
     assert "Cloned into open" in dev("git_get", repo="team/open")
     for token, answer in (("ghp_abc", "aren't taken here"), (DEV_TOKEN.replace("0000", "1111"), "didn't take that token"), (DEV_TOKEN, "Git is signed in for team's")):
         git_signs_in(token, answer)
-    assert "Cloned into app, on main" in (r := dev("git_get", repo="team/app", pr=5)) and "origin/pull/5" in r, r
-    r = dev("run", command="cd app && git checkout -qb fix-login && echo two >> a.txt && git -c user.name=olga -c user.email=olga@example.com commit -qam 'Fix the login' && git log --oneline | wc -l; git show origin/pull/5:pr.txt; grep -rl E2E_SECRET ~/work ~/.[a-s]* /tmp 2>/dev/null; git push 2>&1")
+    assert "Cloned into app, on main" in (r := dev("git_get", repo="team/app", pr=5)) and "the PR is pull/5" in r, r
+    r = dev("run", command="cd app && git checkout -qb fix-login && echo two >> a.txt && git -c user.name=olga -c user.email=olga@example.com commit -qam 'Fix the login' && git log --oneline | wc -l; git show pull/5:pr.txt; grep -rl E2E_SECRET ~/work ~/.[a-s]* /tmp 2>/dev/null; git push 2>&1")
     assert "2\npr\n" in r and "github_pat" not in r and "work/" not in r and "[exit code 0]" not in r, r
     there = lambda: docker("exec", f"{P}-dev-fakegit-1", "git", "-C", "/srv/team/app.git", "log", "--format=%s", "fix-login")
     assert "branch of its own" in dev("git_push", repo="team/app", branch="main")
@@ -1046,6 +1044,14 @@ def dev_files():
             break
         time.sleep(1)
     assert r and docker("exec", f"{P}-dev-fakegit-1", "git", "-C", "/srv/team/app.git", "log", "-1", "--format=%s", "big") == "A big one\n"
+    script = {"path": "demo/hello.py", "text": "print('made', 6 * 7)\n"}
+    send(f"e2e: use dev file_write {json.dumps(script)}", token=AT)
+    ai_result("21 bytes written")
+    send(f"e2e: use dev run {json.dumps({'command': 'python3 demo/hello.py'})}", token=AT)
+    ai_result("made 42")
+    assert "hello.py" in docker("exec", f"{P}-dev-fakemachine-1", "sh", "-c", "ls /home/bob/work/main/demo; ls -d /home/bob/work/main/app/.git")
+    look = "find / -xdev \\( -name hello.py -o -name big.txt -o -name '*.pack' -o -name app \\) -not -path '/proc/*' -not -path '/usr/*' -not -path '/opt/*' 2>/dev/null; ls -d /home/bot/work/demo /home/bot/work/app /data/git 2>/dev/null; true"
+    assert not (left := in_bot("sh", "-c", look) + docker("exec", f"{P}-dev-dev-1", "sh", "-c", look)), left  # code and repositories are only there
 
 
 def passphrase_locks():

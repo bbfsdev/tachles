@@ -1,5 +1,5 @@
 # Code and demos: over SSH, on a machine the owner names, as a user they choose there; another machine is a copy. The key is made here and stays on this
-# service's volume, encrypted, as do Git's tokens (your own key instead, only from the server: docker exec -i <container> python3 /dev.py key < file); each push waits for the owner's tap. Status shows what goes to the machine.
+# service's volume, encrypted, as do Git's tokens; repositories are only on the machine (your own key instead, only from the server: docker exec -i <container> python3 /dev.py key < file); each push waits for the owner's tap. Status shows what goes to the machine.
 name: ${PROJECT:-tachles-v2}-dev
 services:
   dev:
@@ -11,7 +11,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     mem_limit: 1g
-    environment: { ADMIN_TOKEN: "${ADMIN_TOKEN}", ASSISTANT: "${ASSISTANT}", HTTPS_PROXY: "http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128" }   # the internet: only its entry's hosts, and SSH to the address the owner types in Connect
+    environment: { ADMIN_TOKEN: "${ADMIN_TOKEN}", ASSISTANT: "${ASSISTANT}", HTTPS_PROXY: "http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128" }   # the way out: only SSH to the address the owner types in Connect
     volumes: [data:/data]
     networks: { svc: { aliases: ["${NAME:?}"] } }
 networks:
