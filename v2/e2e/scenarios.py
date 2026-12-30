@@ -565,7 +565,7 @@ def junk_from_a_service():
 def oversized_file():
     cookies_from(site_menu("example.com"), "^Sign in with cookies$", "Sign in with cookies", "https://example.com/")
     said("cookie extension exported")  # the file is asked first
-    deleted(mid := ctl("document", name="cookies.txt", content="x" * 60000))
+    deleted(mid := ctl("document", name="cookies.txt", content="x" * 300000))
     said("That file is too big")
     send("/extensions")  # a command ends the wait
     said("Tap to turn on")
