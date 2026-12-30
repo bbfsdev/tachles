@@ -917,7 +917,7 @@ def here(a, **where):
     """/here: no longer in claude.ai, also when it hangs there."""
     MAIL.leave_app(a["address"])
     in_claude.pop(a["address"], None)
-    keeper_says("From now on only here." + f" In claude.ai it stays in the list until you archive it: {a['app']}" * str(a["app"]).startswith("https"), **where)
+    keeper_says("From now on only here, after what it is doing now." + f" In claude.ai it stays in the list until you archive it: {a['app']}" * str(a["app"]).startswith("https"), **where)
 
 
 MAIL.on_app = in_app
@@ -972,14 +972,10 @@ def on_words(text, **where):
     elif main:  # its topic, or outside topics
         if not a["topic"]:
             bg(main_topic)
-        if a["app"]:
-            held_back.setdefault("main", time.time())
         inbox.put(text)
         wrote("main")
         MAIL.owner_spoke()
     elif a and not a["closed"]:
-        if a["app"]:
-            held_back.setdefault(a["address"], time.time())
         MAIL.hear(a["address"], text)
         wrote(a["address"])
     else:
@@ -1439,16 +1435,13 @@ class Api(Base):
         end, text = time.time() + 10, ""
         while not text and time.time() < end:
             with taking:
-                if moved() or last_next[me] is not mine:  # it asked again: this call's client is gone, it must not take anything
+                if moved() or MAIL.at(me)["busy"] or last_next[me] is not mine:  # it asked again: this call's client is gone, it must not take anything; busy: a turn began in claude.ai
                     break
                 text = (MAIL.with_reminders(inbox.get()) if me == "main" and not inbox.empty() else MAIL.said(me)) or MAIL.news(me)
             if not text:
                 time.sleep(0.3)
         if text:
             MAIL.turn(me, True)
-            held_back.pop(me, None)
-            if MAIL.at(me)["app"] and MAIL.owner_waits(me, not inbox.empty()):
-                held_back[me] = time.time()
         self.reply(200 if text else 204, text.encode())
 
     def do_GET(self):
@@ -1520,12 +1513,16 @@ class Api(Base):
 
     def app(self, me, q):
         """From bot/app.js, open in claude.ai -> is it still to be?"""
-        if not MAIL.in_app(me, q.get("link"), bool(q.get("spoke"))):
+        if not MAIL.in_app(me, q.get("link"), bool(q.get("spoke")), bool(q.get("began"))):
             return False
         if q.get("spoke"):  # there: a service may ask again; an open question stays, it may be about these words
             spoke[me] = in_claude[me] = time.time()
         if me != "main" and not thread(me):
             return True
+        if MAIL.owner_waits(me, not inbox.empty()):
+            held_back.setdefault(me, time.time())
+        else:
+            held_back.pop(me, None)
         waits = held_back.get(me, math.inf) < time.time() - 120
         if waits:
             held_back[me] = math.inf

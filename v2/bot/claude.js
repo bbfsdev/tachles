@@ -1,5 +1,8 @@
 const fs = require('fs');
 
+// A message's words; of one with only a picture or a file, that it is one
+const words = c => typeof c === 'string' ? c : c?.filter?.(b => b.type === 'text').map(b => b.text).join('\n') || (c?.some?.(b => ['image', 'document'].includes(b.type)) ? '(a picture or a file)' : '');
+
 const LIMITS = ['WebFetch', 'EnterPlanMode', 'ExitPlanMode'];
 
 // What is Claude's own: how it starts, its limits, its modes and its tools' names. Another AI = another file like this one.
@@ -41,8 +44,8 @@ module.exports = {
       fs.writeFileSync(`${f}.${process.pid}`, JSON.stringify({ theme: 'dark', ...c, hasCompletedOnboarding: true, projects }, null, 2), { mode: 0o600 });
       fs.renameSync(`${f}.${process.pid}`, f);
     },
-    line(m) {  // of its transcript -> { link, said, owner, text, end, output, more }
-      const c = m.message?.content ?? m.content, text = typeof c === 'string' ? c : c?.filter?.(b => b.type === 'text').map(b => b.text).join('\n');
+    line(m) {  // of its transcript -> { link, said, owner, text, end, works, output, more }
+      const text = words(m.message?.content ?? m.content);
       const its = m.type === 'assistant' && !m.isSidechain;
       const stopped = m.type === 'user' && /^\[Request interrupted/.test(text);
       return {
@@ -51,8 +54,9 @@ module.exports = {
         owner: m.promptSource === 'queued',  // written in claude.ai; typed: in its terminal; system: e.g. a sub-agent that ended
         text: its ? text : '',
         end: stopped || its && m.message.stop_reason && m.message.stop_reason !== 'tool_use',  // each part of the last message says so: its text may be in the next line
+        works: its && m.message.stop_reason === 'tool_use',  // in a turn, however it began
         output: !m.isSidechain && ['user', 'system'].includes(m.type) && text?.match(/^<local-command-stdout>([^]*)<\/local-command-stdout>/)?.[1].replace(/\x1b\[[\d;]*m/g, ''),  // a /command's answer: its whole turn
-        more: m.attachment?.type === 'queued_command' && m.attachment.origin?.kind === 'human' && m.attachment.prompt,  // the owner's words, taken up in the middle of a turn
+        more: m.attachment?.type === 'queued_command' && m.attachment.origin?.kind === 'human' && words(m.attachment.prompt),  // the owner's words, taken up in the middle of a turn
       };
     },
   },

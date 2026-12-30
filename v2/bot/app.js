@@ -7,7 +7,7 @@ const { env, address, name, ai, keeper, auth, key, cwd, sessionFile, mailbox, ab
 
 const pause = ms => new Promise(ok => setTimeout(ok, ms));
 const headers = { ...auth, 'X-App': '1' };
-let busy = false, link = '', typed = '', command = false, turn = 0, answer = [], ended = false;
+let busy = false, link = '', typed = '', command = false, turn = 0, answer = [], ended = false, read = 0;
 let sending = Promise.resolve();  // to Telegram, in order
 
 async function post(path, body) {  // the keeper may just be starting again: what is for the owner isn't lost
@@ -23,12 +23,19 @@ async function tell(what) {  // -> is it still to be open here?
 }
 
 async function leave() {
-  for (let i = 0; busy && i < 60; i++) await pause(1000);  // hidden, closed or only in Telegram: it may say its last words
+  for (let i = 0, was; busy && i < 60; i = read === was ? i + 1 : 0) {  // hidden, closed or only in Telegram: it may finish, unless nothing moves
+    was = read;
+    await pause(1000);
+  }
   process.exit(0);
 }
 
 const start = () => { busy = true; ended = false; turn++; };
-const spoke = words => { sending = sending.then(() => tell({ spoke: words.slice(0, 20000) })); };  // the owner, there
+const told = what => { sending = sending.then(() => tell(what)); };
+function heard(words, owner) {  // typed here, or the owner's from there
+  if (words.trim() === typed) typed = '';
+  else told(owner ? { spoke: words.slice(0, 20000) } : { began: true });
+}
 function end() {  // its answer; only then the next words
   const body = answer.join('\n\n').trim(), its = turn;
   [answer, ended, command] = [[], false, false];
@@ -38,11 +45,11 @@ function end() {  // its answer; only then the next words
 (async () => {
   const id = fs.existsSync(sessionFile) ? fs.readFileSync(sessionFile, 'utf8').trim() : randomUUID(), file = ai.app.file(id, cwd);
   const old = fs.existsSync(file), known = [await services() || [], recipes()];
-  let read = old ? fs.statSync(file).size : 0;
+  read = old ? fs.statSync(file).size : 0;
   ai.app.prepare();
   const args = ai.app.args({ id, old, name, servers: [mailbox, ...known[0]], about: about('The owner has you open in the app too: they read all you write here, and your answers also go to your chat in Telegram, if there is one; what they write there comes here as their words. A tool that needs their OK asks in Telegram: before you call one, write a line that it waits for their tap there.') });
   const program = terminal(args);
-  program.on('exit', code => { console.log(`app session ended: ${code}`); process.exit(link && !code ? 0 : 1); });
+  program.on('exit', code => { console.log(`app session ended: ${code}`); process.exit(link && code === 0 ? 0 : 1); });
   fs.writeFileSync(sessionFile, id);
 
   setInterval(() => {  // what it writes down: the owner's words, the end of a turn, its link
@@ -59,10 +66,13 @@ function end() {  // its answer; only then the next words
       if (m.said) {
         if (ended) end();
         start();
-        if (m.said.trim() === typed) typed = '';
-        else if (m.owner) spoke(m.said);
+        heard(m.said, m.owner);
       }
-      if (m.more) spoke(m.more);
+      if (m.works && !busy) {  // e.g. a recipe called there by its name
+        start();
+        told({ began: true });
+      }
+      if (m.more) heard(m.more, true);
       if (m.text) answer.push(m.text);
       if (m.end) ended = true;
       if (typeof m.output === 'string' && command) {
@@ -85,6 +95,7 @@ function end() {  // its answer; only then the next words
   };
   for (let first = '?fresh', n = 1; ; n++) {
     await quiet();
+    let next;
     try {
       const r = await fetch(`${keeper}/next${first}`, { headers });
       if (r.status === 401) return leave();
@@ -96,7 +107,7 @@ function end() {  // its answer; only then the next words
         if (now && !busy && JSON.stringify([now, recipes()]) !== JSON.stringify(known)) process.exit(0);
         continue;
       }
-      typed = (await r.text()).replace(/[\x00-\x09\x0b-\x1f\x7f]/g, ' ').trim();  // no keys, only text
+      next = (await r.text()).replace(/[\x00-\x09\x0b-\x1f\x7f]/g, ' ').trim();  // no keys, only text
     } catch (e) {
       console.log(`keeper: ${e.message}`);
       first = '?fresh';
@@ -104,6 +115,7 @@ function end() {  // its answer; only then the next words
       continue;
     }
     await quiet();  // the owner may have written there meanwhile
+    typed = next;
     start();
     if (/^\/(clear|resume|exit|quit)\b/.test(typed)) {  // it would be another conversation, or none
       answer.push(`${typed} doesn't work while this is open in claude.ai.`);

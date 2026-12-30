@@ -663,8 +663,8 @@ class Mailbox:
                 self.hear(address, "[keeper] The owner opened you in claude.ai and reads all you write there. In two or three lines: where this stands, and what you need from them, if anything.", "keeper")
         return "It opens in claude.ai too, after what it is doing now. The keeper gives the owner the link here in a moment: don't wait for it, and don't look for it."
 
-    def in_app(self, me, link=None, spoke=False):
-        """From bot/app.js: its link, the owner wrote there. -> is it still to be open there?"""
+    def in_app(self, me, link=None, spoke=False, began=False):
+        """From bot/app.js: its link, the owner wrote there, a turn began there by itself. -> is it still to be open there?"""
         with self.together():
             if not (a := self.at(me))["app"]:
                 return False
@@ -673,6 +673,7 @@ class Mailbox:
             if spoke:  # as in a topic: what they ask for there, it may do
                 self.status(self.put("owner", me, "owner", "said", "(what they wrote last in claude.ai, above)", "new", "owner"), "taken", me)
                 self.owner_spoke(me)
+            if spoke or began:
                 self.turn(me, True)
         if new:
             self.on_app(me, link)

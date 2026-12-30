@@ -35,6 +35,7 @@ const server = http.createServer((q, r) => {
     if (q.url.startsWith('/next')) return open ? polls.push(r) : r.writeHead(401).end();
     if (q.url === '/reply') log.push(`reply ${body}`);
     if (q.url === '/app' && JSON.parse(body).spoke) log.push(`spoke ${JSON.parse(body).spoke}`);
+    if (q.url === '/app' && JSON.parse(body).began) log.push('began');
     r.writeHead(q.url === '/app' && !open ? 401 : 200).end();
   });
 });
@@ -62,6 +63,14 @@ const logged = (...want) => until(() => log.length >= want.length).then(() => pa
   await until(() => polls.length);
   there({ said: 'two', owner: true }, { text: 'again', end: true });
   check('the same words as the last from Telegram: still shown', await logged('spoke two', 'reply again'));
+  await until(() => polls.length);
+  there({ works: true });
+  await pause(900);
+  polls.pop().end('three');
+  await pause(900);
+  const mixed = fs.readFileSync(file, 'utf8').includes('"three"');
+  there({ more: 'three' }, { text: 'done there', end: true });
+  check('a turn that began in another way: nothing is typed into it', await logged('began', 'spoke three', 'reply done there', 'reply answer to three') && !mixed);
   await say('/fast');
   check("a /command's answer", await logged('reply fast now'));
   await say('/clear');
