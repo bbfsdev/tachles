@@ -1,18 +1,31 @@
 // The other way to run a session, while the owner has it open in the AI's own app (for Claude: claude.ai): a regular session
-// in a terminal nobody sees. What is new is typed into it; the owner's words and answers are in the app, Telegram gets none.
+// in a terminal nobody sees. What is new is typed into it, also what they write in Telegram; what they write in the app, and
+// every answer, goes to Telegram too.
 const fs = require('fs');
 const { randomUUID } = require('crypto');
 const { env, address, name, ai, keeper, auth, key, cwd, sessionFile, mailbox, about, services, recipes, terminal } = require('./session.js');
 
 const pause = ms => new Promise(ok => setTimeout(ok, ms));
 const headers = { ...auth, 'X-App': '1' };
-let busy = false, link = '', typed = '';
+let busy = false, link = '', typed = '', turn = 0, answer = [], ended = false;
+let sending = Promise.resolve();  // to Telegram, in order
 
 async function tell(what) {  // -> is it still to be open here?
   const r = await fetch(`${keeper}/app`, { method: 'POST', headers, body: JSON.stringify(what) }).catch(e => console.log(`keeper: ${e.message}`));
-  if (r?.status !== 401) return;
-  for (let i = 0; busy && i < 60; i++) await pause(1000);  // hidden or closed: it may say its last words
+  if (r?.status === 401) leave();
+}
+
+async function leave() {
+  for (let i = 0; busy && i < 60; i++) await pause(1000);  // hidden, closed or back in Telegram: it may say its last words
   process.exit(0);
+}
+
+const start = () => { busy = true; ended = false; turn++; };
+function end() {  // its answer; only then the next words
+  const body = answer.join('\n\n').trim(), its = turn;
+  [answer, ended] = [[], false];
+  sending = sending.then(() => fetch(`${keeper}/reply`, { method: 'POST', headers, body })).then(r => r.ok || console.log(`keeper: reply HTTP ${r.status}`), e => console.log(`keeper: ${e.message}`))
+    .then(() => { if (turn === its) busy = false; });
 }
 
 (async () => {
@@ -20,7 +33,7 @@ async function tell(what) {  // -> is it still to be open here?
   const old = fs.existsSync(file), known = [await services() || [], recipes()];
   let read = old ? fs.statSync(file).size : 0;
   ai.app.prepare();
-  const args = ai.app.args({ id, old, name, servers: [mailbox, ...known[0]], about: about('The owner opened you in the app and reads all you write here, not in Telegram.') });
+  const args = ai.app.args({ id, old, name, servers: [mailbox, ...known[0]], about: about('The owner has you open in the app too: they read all you write here, and your answers also go to your chat in Telegram, if there is one; what they write there comes here as their words. A tool that needs their OK asks in Telegram: before you call one, write a line that it waits for their tap there.') });
   const program = terminal(args);
   program.on('exit', code => { console.log(`app session ended: ${code}`); process.exit(link ? 0 : 1); });
   fs.writeFileSync(sessionFile, id);
@@ -30,16 +43,24 @@ async function tell(what) {  // -> is it still to be open here?
     const fd = fs.openSync(file), more = Buffer.alloc(fs.fstatSync(fd).size - read);
     fs.readSync(fd, more, 0, more.length, read);
     fs.closeSync(fd);
-    const end = more.lastIndexOf(10) + 1;  // whole lines only
-    read += end;
-    for (const l of more.subarray(0, end).toString().split('\n').filter(Boolean)) {
+    const whole = more.lastIndexOf(10) + 1;  // lines
+    read += whole;
+    if (ended && !whole) end();  // nothing came after it
+    for (const l of more.subarray(0, whole).toString().split('\n').filter(Boolean)) {
       const m = ai.app.line(JSON.parse(l));
       if (m.link && m.link !== link) tell({ link: link = m.link });
       if (m.said) {
-        busy = true;
-        if (m.owner && m.said.trim() !== typed.trim()) tell({ spoke: true });
+        if (ended) end();
+        start();
+        if (m.owner && m.said.trim() !== typed.trim()) sending = sending.then(() => tell({ spoke: m.said.slice(0, 20000) }));
       }
-      if (m.end) busy = false;
+      if (m.text) answer.push(m.text);
+      if (m.asks) sending = sending.then(() => tell({ asks: true }));
+      if (m.end) ended = true;
+      if (typeof m.output === 'string' && typed.startsWith('/')) {
+        answer.push(m.output);
+        ended = true;
+      }
     }
   }, 500);
 
@@ -72,13 +93,19 @@ async function tell(what) {  // -> is it still to be open here?
       await pause(5000);
       continue;
     }
-    busy = true;
+    start();
     const before = read;
     program.stdin.write(`\x1b[200~${typed}\x1b[201~`);  // as one paste
     await pause(500);
     program.stdin.write('\r');
     for (let i = 0; read === before; i++) {  // it didn't arrive, e.g. a question on the screen took it
       if (i > 60) process.exit(1);
+      if (i === 15 && typed.startsWith('/')) {  // a /command that shows a list to choose from
+        program.stdin.write('\x1b');
+        answer.push(`${typed} needs its screen: write it in claude.ai, or with what to choose.`);
+        end();
+        break;
+      }
       await pause(1000);
     }
   }

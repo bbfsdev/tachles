@@ -6,6 +6,7 @@ const check = (name, m, want) => {
   bad += !ok;
   console.log(ok ? 'PASS' : 'FAIL', name);
 };
+const has = (name, m, want) => { const got = app.line(m), ok = Object.entries(want).every(([k, v]) => got[k] === v); bad += !ok; console.log(ok ? 'PASS' : 'FAIL', name); };
 const user = (content, more) => ({ type: 'user', isSidechain: false, message: { role: 'user', content }, ...more });
 const ai = (stop_reason, more) => ({ type: 'assistant', isSidechain: false, message: { content: [], stop_reason }, ...more });
 check('its link', { type: 'bridge-session', bridgeSessionId: 'cse_01Ab' }, { link: 'https://claude.ai/code/session_01Ab' });
@@ -21,6 +22,12 @@ check('the owner stopped it', user([{ type: 'text', text: '[Request interrupted 
 check('it calls a tool', ai('tool_use'), {});
 check('the end of its turn', ai('end_turn'), { end: true });
 check("the end of a sub-agent's", ai('end_turn', { isSidechain: true }), {});
+has('its words', { ...ai('end_turn'), message: { content: [{ type: 'text', text: 'hi' }], stop_reason: 'end_turn' } }, { text: 'hi', asks: false });
+has("a sub-agent's words: not its own", { ...ai('end_turn', { isSidechain: true }), message: { content: [{ type: 'text', text: 'hi' }], stop_reason: 'end_turn' } }, { text: '' });
+has('it asks the owner', ai('tool_use', { message: { content: [{ type: 'tool_use', name: 'AskUserQuestion' }], stop_reason: 'tool_use' } }), { asks: true, text: '' });
+has("a /command's answer", { type: 'system', subtype: 'local_command', content: '<local-command-stdout>Set model to \x1b[1mOpus\x1b[22m</local-command-stdout>' }, { output: 'Set model to Opus' });
+has('... an empty one', { type: 'system', subtype: 'local_command', content: '<local-command-stdout></local-command-stdout>' }, { output: '' });
+has('the /command itself', { type: 'system', subtype: 'local_command', content: '<command-name>/model</command-name>' }, { output: undefined, said: false });
 // The publisher's transcript
 const lines = (...ms) => ms.map(m => JSON.stringify(m) + '\n').join('');
 const call = (id, tool) => ai('tool_use', { message: { content: [{ type: 'tool_use', id, name: `mcp__claude-artifacts__${tool}` }], stop_reason: 'tool_use' } });

@@ -385,7 +385,7 @@ LINK = "https://claude.ai/code/session_01Ab"; X = {"X-App": "1"}
 def app(what, me="main/a"): return api("/app", json.dumps(what).encode(), me=me)[0]
 def tool(name, me="main", **a): r = json.loads(api("/mcp/mailbox", json.dumps({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": name, "arguments": a}}).encode(), me=me)[1])["result"]; return ("refused: " if r["isError"] else "") + r["content"][0]["text"]
 check("not open there: nothing to tell", app({"link": LINK}) == 401 and api("/next", me="main/a", headers=X)[0] == 401)
-check("only main opens one there, not itself", tool("app", me="main/a", address="main/a").startswith("refused") and tool("app", address="main").startswith("refused"))
+check("only main opens one there, not itself", tool("app", me="main/a", address="main/a").startswith("refused") and tool("app", me="main/a", address="main/a", off=True).startswith("refused"))
 MAIL.read("main/a"); MAIL.turn("main/a", False); topics.clear(); r = tool("app", address="main/a")
 check("main opens it there: started again, that way, with its name", "It opens in claude.ai" in r and api("/next", me="main/a")[0] == 401 and [(s["name"], bool(s["app"])) for s in json.loads(api("/wake?running=main", k="BOT")[1]) if s["address"] == "main/a"] == [("main/a", True)])
 check("a link of another site isn't one", app({"link": "https://evil.example/code/session_1"}) == 200 and not inmain("evil", 0.2) and MAIL.at("main/a")["app"] == "opening")
@@ -394,16 +394,32 @@ check("it is asked where it stands", "[keeper] The owner opened you in claude.ai
 MAIL.turn("main/a", False); out = {}
 def swap(headers, move):  # one waits for news while it is moved
     t = threading.Thread(target=lambda: out.update(r=api("/next", me="main/a", headers=headers))); t.start(); time.sleep(1); move(); t.join(12); return out["r"][1] == ""
-ok = swap(X, lambda: ask("main/a")), swap({}, lambda: tool("app", address="main/a")); check("the one that ends takes nothing meant for the other", ok == (True, True) and "[keeper] The owner opened" in MAIL.said("main/a")); app({"link": LINK}); MAIL.turn("main/a", False)
+ok = swap(X, lambda: tool("app", address="main/a", off=True)), swap({}, lambda: tool("app", address="main/a")); check("the one that ends takes nothing meant for the other", ok == (True, True) and "[keeper] The owner opened" in MAIL.said("main/a")); app({"link": LINK}); MAIL.turn("main/a", False)
 check("it runs as long as it is open, with no mail too", [s["address"] for s in MAIL.waiting(["main"])] == ["main/a"])
-owner("hello", 501); check("its topic takes nothing meanwhile", intopic("write there, " + LINK) and not MAIL.said("main/a"))
-check("a line for the owner: not to Telegram", tool("show", me="main/a", text="x").startswith("refused")); f = MAIL.put_file("main/a", "r.txt", b"r")
+# both at once
+quiet = lambda text: [bool(p.get("disable_notification")) for m, p in topics if p.get("message_thread_id") == 501 and text in p.get("text", "")]
+owner("hello", 501); check("written in its topic: typed in there", wait(lambda: MAIL.row("SELECT 1 FROM mail WHERE text = 'hello' AND status = 'new'")) and api("/next", me="main/a", headers=X)[1] == "hello")
+api("/reply", b"hi from both", me="main/a", headers=X); check("... its answer is in Telegram, with a sound", quiet("hi from both") == [False])
+app({"spoke": "from there"}); api("/reply", b"seen there", me="main/a", headers=X); check("written in claude.ai: shown in the topic with the answer, both silent", quiet("you (claude.ai): from there") == [True] and quiet("seen there") == [True])
+topics.clear(); app({"asks": True}); check("a question there: Telegram says so, with a sound", quiet("A question waits for you in claude.ai: " + LINK) == [False])
+owner("are you there", 501); wait(lambda: "main/a" in K["held_back"]); app({"link": LINK}); early = quiet("still waits"); K["held_back"]["main/a"] -= 121; app({"link": LINK}); app({"link": LINK})
+check("words that wait for two minutes: said once", early == [] and len(quiet("still waits")) == 1); api("/next", me="main/a", headers=X); api("/reply", b"yes, here", me="main/a", headers=X); check("the owner is back in Telegram: a sound again, no more waiting", quiet("yes, here") == [False] and not K["held_back"])
+owner("/here", 501); check("/here: only in Telegram", intopic("From now on only here") and app({}) == 401 and MAIL.at("main/a")["app"] is None and LINK in topics[-1][1]["text"])
+MAIL.turn("main/a", False); tool("app", address="main/a"); app({"link": LINK}); topics.clear(); r = ask("main/a"); check("its topic asked for: it stays open there", "stays open in claude.ai" in r and app({}) == 200)
+MAIL.said("main/a"); MAIL.turn("main/a", False); MAIL.set_topic("main/a", None); topics.clear(); app({"spoke": "just there"}); api("/reply", b"and there", me="main/a", headers=X); app({"asks": True}); check("no topic: nothing of it in Telegram", not topics); MAIL.set_topic("main/a", 501)
+# the main chat too
+r = tool("app", address="main"); check("main opens itself there", "It opens in claude.ai too" in r and api("/next", me="main")[0] == 401 and [bool(s["app"]) for s in json.loads(api("/wake?running=main/a", k="BOT")[1]) if s["address"] == "main"] == [True])
+app({"link": LINK + "m"}, me="main"); check("... its link", inmain("This chat is open in claude.ai:\n" + LINK + "m")); MAIL.said("main"); topics.clear()
+owner("from Telegram"); check("... words from Telegram", api("/next", me="main", headers=X)[1] == "from Telegram"); app({"spoke": "from claude"}, me="main"); api("/reply", b"to both", me="main", headers=X); check("... and from there", inmain("you (claude.ai): from claude") and inmain("to both"))
+MAIL.waiting([], ["main"]); once = MAIL.at("main")["app"]; MAIL.waiting([], ["main"]); check("claude.ai fails twice: main goes on in Telegram", once == LINK + "m" and MAIL.at("main")["app"] is None and MAIL.at("main")["cuts"] == 0 and inmain("It goes on here") and api("/next?fresh", me="main")[0] != 401)
+tool("app", address="main"); app({"link": LINK}, me="main"); MAIL.waiting([], ["main"]); api("/next", me="main", headers=X); check("a failure long ago doesn't count, and main isn't told of a cut", MAIL.at("main")["cuts"] == 0); check("... off", LINK in tool("app", address="main", off=True) and app({}, me="main") == 401)
+MAIL.set_topic("main/a", None); check("no topic, a line for the owner: not to Telegram", tool("show", me="main/a", text="x").startswith("refused")); f = MAIL.put_file("main/a", "r.txt", b"r")
 check("... a file: to the main chat", tool("show", me="main/a", text="report", file=f) == "shown" and any(m == "sendDocument" and p.get("message_thread_id") == 900 for m, p in topics))
-K["spoke"].clear()
-check("hiding itself: only when the owner wrote there (then a service may ask again too)", tool("hide", me="main/a", address="main/a").startswith("refused") and not K["spoke"] and app({"spoke": True}) == 200 and list(K["spoke"]) == ["main/a"] and tool("hide", me="main/a", address="main/a").startswith("hidden") and inmain("you archive it there: " + LINK))
+K["spoke"].clear(); MAIL.turn("main/a", False)
+check("hiding itself: only when the owner wrote there (then a service may ask again too)", tool("hide", me="main/a", address="main/a").startswith("refused") and not K["spoke"] and app({"spoke": "hide it"}) == 200 and list(K["spoke"]) == ["main/a"] and tool("hide", me="main/a", address="main/a").startswith("hidden") and inmain("you archive it there: " + LINK))
 check("hidden: it ends there, and doesn't start by itself", app({}) == 401 and MAIL.at("main/a")["status"] == "waiting" and "main/a" not in [s["address"] for s in MAIL.waiting(["main"])])
 MAIL.turn("main/a", False); tool("app", address="main/a"); app({"link": LINK}); check("main hides it: told what stays there", "until the owner archives it there: " + LINK in tool("hide", address="main/a"))
-tool("app", address="main/a"); app({"link": LINK}); MAIL.set_topic("main/a", None); check("its topic asked for: back in Telegram", "no longer open in claude.ai" in ask("main/a") and app({}) == 401 and MAIL.at("main/a")["topic"] == 501)
+tool("app", address="main/a"); app({"link": LINK}); ask("main/a"); check("its topic asked for: both", app({}) == 200 and MAIL.at("main/a")["topic"] == 501); tool("app", address="main/a", off=True)
 tool("app", address="main/a"); MAIL.waiting(["main"], ["main/a"]); MAIL.waiting(["main"], ["main/a"]); check("it can't open twice in a row: given up, the owner is told", MAIL.at("main/a")["app"] is None and inmain("couldn't be opened in claude.ai"))
 K["mail"].APPS = 0; check("not too many at once", "each takes memory" in tool("app", address="main/a")); K["mail"].APPS = 12
 MAIL.read("main"); MAIL.started("main/a"); MAIL.said("main/a"); MAIL.turn("main/a", False); topics.clear()

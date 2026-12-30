@@ -34,20 +34,24 @@ module.exports = {
       '--allowedTools', ['WebSearch', 'Bash(catalog:*)', 'Bash(mailfile:*)', ...servers.map(s => `mcp__${s.name}`)].join()],
     file: (id, cwd) => `${process.env.HOME}/.claude/projects/${cwd.replace(/[^a-zA-Z0-9]/g, '-')}/${id}.jsonl`,
     prepare() {  // what it asks at its first start, answered before; a folder's trust holds for those in it
-      const f = `${process.env.HOME}/.claude.json`, c = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f)) : {}, sessions = `${process.env.HOME}/sessions`;
-      if (c.hasCompletedOnboarding && c.projects?.[sessions]?.hasTrustDialogAccepted) return;
-      const projects = { ...c.projects, [sessions]: { hasTrustDialogAccepted: true } };
+      const f = `${process.env.HOME}/.claude.json`, c = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f)) : {}, ours = ['sessions', 'work'].map(d => `${process.env.HOME}/${d}`);
+      if (c.hasCompletedOnboarding && ours.every(d => c.projects?.[d]?.hasTrustDialogAccepted)) return;
+      const projects = { ...c.projects, ...Object.fromEntries(ours.map(d => [d, { hasTrustDialogAccepted: true }])) };
       fs.writeFileSync(`${f}.${process.pid}`, JSON.stringify({ theme: 'dark', ...c, hasCompletedOnboarding: true, projects }, null, 2), { mode: 0o600 });
       fs.renameSync(`${f}.${process.pid}`, f);
     },
-    line(m) {  // of its transcript -> { link, said, owner, end }
-      const c = m.message?.content, text = typeof c === 'string' ? c : c?.filter?.(b => b.type === 'text').map(b => b.text).join('\n');
+    line(m) {  // of its transcript -> { link, said, owner, text, asks, end, output }
+      const c = m.message?.content ?? m.content, text = typeof c === 'string' ? c : c?.filter?.(b => b.type === 'text').map(b => b.text).join('\n');
+      const its = m.type === 'assistant' && !m.isSidechain;
       const stopped = m.type === 'user' && /^\[Request interrupted/.test(text);
       return {
         link: m.bridgeSessionId && `https://claude.ai/code/session_${m.bridgeSessionId.replace(/^[a-z]+_/, '')}`,
         said: m.type === 'user' && !m.isMeta && !m.isSidechain && !m.isCompactSummary && !stopped && !/^<(local-)?command-/.test(text) && text,
         owner: m.promptSource === 'queued',  // written in claude.ai; typed: in its terminal; system: e.g. a sub-agent that ended
-        end: stopped || m.type === 'assistant' && !m.isSidechain && m.message.stop_reason && m.message.stop_reason !== 'tool_use',
+        text: its ? text : '',
+        asks: its && c.some(b => b.name === 'AskUserQuestion'),  // the owner, on its screen
+        end: stopped || its && m.message.stop_reason && m.message.stop_reason !== 'tool_use',  // each part of the last message says so: its text may be in the next line
+        output: m.subtype === 'local_command' && text?.match(/^<local-command-stdout>([^]*)<\/local-command-stdout>/)?.[1].replace(/\x1b\[[\d;]*m/g, ''),  // a /command's answer: its whole turn
       };
     },
   },
