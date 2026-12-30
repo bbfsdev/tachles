@@ -267,4 +267,15 @@ W("SSH-2.0-x"); r = act(g.machine_behind, "bob"); ok("the machine's key is compa
 a = open(T + "/args").read(); ok("each call goes through it", " -W 192.0.2.5:22 -- ann@jump.example.com" in a and "CONNECT" in a and "hi" in call("main", command="echo hi"), a)
 r = act(g.bastion_connect, "new.example.com", "ann"); ok("No to another bastion: how to get back", "type its address again" in act(g.trust, "No", r["action"]["args"]["seen"])["text"] and g.cfg["bastion"]["at"] == "jump.example.com:2222"); W("SSH-2.0-x"); B = "ssh-rsa " + "C" * 44; W("SSH-2.0-x"); ok("another key in the bastion's place", "ANOTHER ONE NOW" in act(g.bastion_connect, "jump.example.com:2222", "ann")["text"] and "Another machine is a copy" in act(g.bastion, "192.0.2.6")["text"])
 g.forget(); ok("Forget all: the bastion's too", g.cfg == {} and not os.listdir(g.RAM))
+
+# the owner's own key, from the server's command line
+web = g.ThreadingHTTPServer(("127.0.0.1", 8000), g.H); threading.Thread(target=web.serve_forever, daemon=True).start()
+sh("ssh-keygen -q -t rsa -b 2048 -N '' -C mine -f own; ssh-keygen -q -t ed25519 -N secret -f shut"); own = open(T + "/own").read(); g.bastion("192.0.2.5"); made = g.cfg["pub"]
+def push(to, text):
+    p = subprocess.run([sys.executable, "-B", g.__file__, "key", *to], input=text, capture_output=True, text=True); return p.returncode, p.stdout + p.stderr
+code, r = push(["bastion"], own.replace("\n", "\r\n")); ok("own key for the bastion: only its public half is shown", code == 0 and "ssh-rsa " in r and "PRIVATE" not in r and g.cfg["bastion_key"] == own and g.cfg["bastion_pub"].split()[:2] == open(T + "/own.pub").read().split()[:2] and g.cfg["bastion_pub"] in g.setup() and g.cfg["pub"] == made, r)
+g.files(); ok("... ssh uses it, on the disk only encrypted", open(g.RAM + "/bastion").read() == own and b"PRIVATE" not in raw()); ok("... and for the machine", push(["machine"], own)[0] == 0 and g.cfg["key"] == own)
+for to, text, why in ((["machine"], open(T + "/shut").read(), "has a passphrase"), (["machine"], open(T + "/own.pub").read(), "isn't an SSH private key"), (["machine"], "", "isn't an SSH private key"), (["other"], own, "machine or bastion"), ([], own, "machine or bastion")):
+    code, r = push(to, text); ok(f"not taken: {why}", code == 1 and why in r and g.cfg["key"] == own, r)
+ok("not in the menu", "own-key" not in json.dumps(g.FEATURES)); g.forget(); ok("Forget all: own keys too", g.cfg == {} and g.key() != made and "PRIVATE" in g.cfg["key"] != own)
 sys.exit(bool(bad))

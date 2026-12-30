@@ -12,6 +12,7 @@ import secrets
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -663,7 +664,7 @@ FEATURES = [
 
 
 def key(name=""):
-    """This service's own key, made here: the private half never leaves -> the public half. name: bastion_, the one for the bastion"""
+    """This service's own key, made here (or put in by own_key): the private half never leaves -> the public half. name: bastion_, the one for the bastion"""
     with lock:
         if not cfg.get(name + "pub"):
             with tempfile.TemporaryDirectory(dir=RAM) as d:
@@ -671,6 +672,21 @@ def key(name=""):
                 with open(d + "/key") as f, open(d + "/key.pub") as p:
                     save(**{name + "key": f.read(), name + "pub": p.read().strip()})
         return cfg[name + "pub"]
+
+
+def own_key(to, private):
+    """The owner's own key in place of the one made here. Only from the server's command line (the end of this file), never in the menu"""
+    if to not in ("machine", "bastion"):
+        raise Refused("For machine or bastion?")
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as d:
+        with open(os.open(d + "/key", os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
+            f.write(private := private.replace("\r", "").strip() + "\n")
+        p = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", d + "/key"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if p.returncode:
+        raise Refused("Not taken: it has a passphrase. Give a copy without one (ssh-keygen -p on the copy), then delete the copy." if "passphrase" in p.stderr else "Not taken: that isn't an SSH private key.")
+    name = "bastion_" * (to == "bastion")
+    save(**{name + "key": private, name + "pub": p.stdout.strip()})
+    return {"text": f"Taken for the {to}, its public half: {cfg[name + 'pub']}\nForget all in the menu deletes it here."}
 
 
 def lets_in():
@@ -906,7 +922,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply(401)
         does = {("/features", False): lambda: {"features": FEATURES}, ("/status", False): status, ("/connect", True): lambda: connect(body.get("address"), body.get("user")), ("/bastion", True): lambda: bastion(body.get("machine")), ("/bastion-connect", True): lambda: bastion_connect(body.get("address"), body.get("user")),
                 ("/behind", True): lambda: machine_behind(body.get("user")), ("/trust", True): lambda: trust(body.get("same"), body.get("seen")),
-                ("/git", True): lambda: git_sign_in(body.get("repo"), body.get("token")), ("/forget", True): forget}.get((path, body is not None))
+                ("/git", True): lambda: git_sign_in(body.get("repo"), body.get("token")), ("/forget", True): forget,
+                ("/own-key", True): lambda: own_key(body.get("to"), str(body.get("key")))}.get((path, body is not None))
         if not does:
             return self.reply(404)
         def go():
@@ -929,5 +946,10 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["key"]:  # on the server: docker exec -i tachles-v2-dev-dev-1 python3 /dev.py key bastion < the private key's file
+        ask = urllib.request.Request("http://127.0.0.1:8000/own-key", json.dumps({"to": sys.argv[2:] and sys.argv[2], "key": sys.stdin.read()}).encode(), {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}"})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(ask, timeout=60) as r:
+            said = json.load(r)
+        sys.exit(said.get("error") or print(said["text"]))
     unlock()
     ThreadingHTTPServer(("", 8000), H).serve_forever()
