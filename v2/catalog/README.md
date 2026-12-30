@@ -73,7 +73,7 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   Its `"args"` are inputs already known: not asked again (e.g. the website, so only the file is asked).
   After an input the text is shown without the action's title, so it must make sense on its own ("Account work saved", not "Saved").
 - **Asking the owner: `POST http://tachles_keeper:8082/ask`** with its own `ADMIN_TOKEN`, `{"title", "options": [...]}`
-  → `{"choice": <index>}`, or `{"choice": null}` after two minutes (= no). One at a time: 429 `{"refused": "open"}` while its last question is
+  → `{"choice": <index>}`, or `{"choice": null}` after two minutes (not done, but not a no). One at a time: 429 `{"refused": "open"}` while its last question is
   still open, 429 `{"refused": "unanswered", "asked": "10:56", "until": "11:09"}` (the owner's local time) for 10 minutes after one got no answer,
   unless the owner has written since to the session that calls ("send it again"): so tell the assistant to try again when they write, not before.
   If they write to the session that called instead of tapping, the question closes at once: `{"choice": null, "wrote": true}` (= not done; the next call may ask again).

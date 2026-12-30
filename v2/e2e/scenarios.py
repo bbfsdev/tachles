@@ -329,11 +329,16 @@ def ask_for_new_site(host, choice, expect_ok):
 
 
 def new_site_asks():
-    ask_for_new_site("www.iana.org", "^Just once$", True)
-    ask_for_new_site("www.iana.org", "^Deny$", False)  # Just once was for once
+    ask_for_new_site("www.iana.org", "^For 10 minutes$", True)
     start_over()
-    assert "didn't allow" in mcp("browse", {"url": "https://www.iana.org/"}).get("error", "")
-    assert not asked_about("iana.org"), "asked again after Deny"
+    assert mcp("browse", {"url": "https://www.iana.org/"}).get("status") == 200 and not asked_about("iana.org"), "asked again within the 10 minutes"
+    ask_for_new_site("www.icann.org", "^Deny$", False)
+    start_over()
+    assert "tapped Deny at" in mcp("browse", {"url": "https://www.icann.org/"}).get("error", "")
+    assert not asked_about("icann.org"), "asked again after Deny"
+    send("try again", token=AT)  # the owner wants it after all: the buttons again
+    time.sleep(2)
+    ask_for_new_site("www.icann.org", "^Deny$", False)
     ask_for_new_site("example.org", "^Allow this site$", True)
     assert listed("example.org"), "Allow wasn't saved"
     start_over()
@@ -428,7 +433,7 @@ def two_questions_at_once():
     assert "example" in mcp("accounts", {})["accounts"] and time.time() - t0 < 5, "another call waited for the open question"
     b = later(mcp, "browse", {"url": "https://www.w3.org/"})(30)
     assert "busy asking" in b.get("r", {}).get("error", ""), b
-    tap(q, "^Just once$")
+    tap(q, "^For 10 minutes$")
     assert a().get("r", {}).get("status") == 200, a()
     assert not asked_about("w3.org"), "the second question reached the owner"
     b = later(mcp, "browse", {"url": "https://www.w3.org/"})
@@ -463,8 +468,8 @@ def keeper_restarts():
     assert json.dumps(record(), sort_keys=True) == keys, "the keeper's record changed"
     assert "example" in mcp("accounts", {})["accounts"]
     r = later(mcp, "browse", {"url": "https://example.org/"})
-    tap(said("wants to read example.org", timeout=90), "^Just once$")  # not held as denied: the owner never said no
-    assert (out := r()).get("r", {}).get("status") == 200, f"after Just once: {out}"
+    tap(said("wants to read example.org", timeout=90), "^For 10 minutes$")  # not held as denied: the owner never said no
+    assert (out := r()).get("r", {}).get("status") == 200, f"after For 10 minutes: {out}"
     wait(lambda c: c["method"] == "createForumTopic" and c["params"]["name"] == "main", "main topic at the start, before the owner wrote to the assistant", since=0)
 
 
@@ -1909,7 +1914,7 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("Sign in with a password on a real login form: it reads as you; a wrong password doesn't", password_sign_in),
         ("cookies nobody asked for: deleted", unasked_cookies_deleted),
         ("a site with a sign-in read as a stranger: Sign in offered in the AI chat, once; its steps and the file in the keeper's", sign_in_offered),
-        ("a new site asks the owner: Just once is for once, Deny isn't asked again, Allow is kept", new_site_asks),
+        ("a new site asks the owner: For 10 minutes holds, Deny isn't asked again until they write, Allow is kept", new_site_asks),
         ("Turn off and on: accounts kept", off_and_on_keeps_accounts),
     ],
     "bot": [
