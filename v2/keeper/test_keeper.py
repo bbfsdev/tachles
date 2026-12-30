@@ -557,6 +557,11 @@ def connect(to, key):
     with socket.create_connection(X.server_address, timeout=5) as c:
         c.sendall(f"CONNECT {to} HTTP/1.1\r\n{key and 'Proxy-Authorization: Basic ' + base64.b64encode(b'x:' + key.encode()).decode()}\r\n\r\n".encode()); return int(c.recv(99).split()[1])
 check("the services' proxy: only its own hosts, with its own key", [connect(*a) for a in (("cdn.example:443", "WA"), ("cdn.example:80", "WA"), ("other.example:443", "WA"), ("cdn.example:443", "WEB"), ("cdn.example:443", "no"), ("cdn.example:443", ""), ("api.anthropic.com:443", "WA"))] == [200] + [403] * 6 and went == [("cdn.example", 443)])
+K["bot_catalog"] = lambda: {"wa": {"hosts": ["cdn.example", "*.zoom.example"]}, "web": {}, "new": {}}
+ips0 = {"us06web.zoom.example": "93.184.216.34", "a.b.zoom.example": "93.184.216.35", "in.zoom.example": "10.0.0.5"}
+Net.getaddrinfo = lambda self, h, *a: [(2, 1, 6, "", (ips0[h], 443))] if h in ips0 else (_ for _ in ()).throw(socket.gaierror())
+went.clear(); check("*.zoom.example: any name under it, public only, never zoom.example itself or a look-alike", [connect(*a) for a in (("us06web.zoom.example:443", "WA"), ("a.b.zoom.example:443", "WA"), ("in.zoom.example:443", "WA"), ("zoom.example:443", "WA"), ("evilzoom.example:443", "WA"), ("us06web.zoom.example:80", "WA"), ("us06web.zoom.example:443", "WEB"), ("US06WEB.zoom.example:443", "WA"), ("x_y.zoom.example:443", "WA"), ("cdn.example:443", "WA"))] == [200, 200, 502, 403, 403, 403, 403, 403, 403, 200] and went == [("93.184.216.34", 443), ("93.184.216.35", 443), ("cdn.example", 443)])
+del Net.getaddrinfo
 
 # the address the owner types for a service: opened for it alone
 kept = {"fake": {"keys": {"ADMIN_TOKEN": "FA"}}, "wa": {"keys": {"ADMIN_TOKEN": "WA"}}}; K["services"] = lambda: json.loads(json.dumps(kept)); K["save"] = lambda s: (kept.clear(), kept.update(s)); K["bot_catalog"] = K["catalog"] = lambda *a: {"fake": {"url": f"http://127.0.0.1:{S.server_port}", "title": "Fake", "on": True, "kind": "service", "features": "/features"}, "wa": {}}

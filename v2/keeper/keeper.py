@@ -1674,11 +1674,16 @@ class Proxy(Base):
 
     def where(self, host):
         """Looked up again each time: a typed name may point elsewhere by now."""
-        return machine(self.path) if self.path in self.typed else public(host) if host in self.typed else host
+        return machine(self.path) if self.path in self.typed else public(host) if host in self.typed or host not in self.hosts() else host
+
+    def allowed(self, host):
+        """One of its hosts, or a name under one written "*.zoom.us" (any depth, never zoom.us itself): for hosts that differ per account."""
+        hosts = self.hosts()
+        return host in hosts or bool(re.fullmatch(r"([a-z0-9-]+\.)+[a-z][a-z0-9-]*", host)) and any(h and h.startswith("*.") and host.endswith(h[1:]) for h in hosts)
 
     def do_CONNECT(self):
         host, _, port = self.path.rpartition(":")
-        if not host or (host not in self.hosts() or port != "443") and self.path not in self.typed:
+        if not host or (not self.allowed(host) or port != "443") and self.path not in self.typed:
             print(f"proxy: blocked {self.path}")
             return self.reply(403)
         try:
