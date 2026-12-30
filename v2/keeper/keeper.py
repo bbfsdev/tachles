@@ -909,12 +909,12 @@ def in_app(address, link):
     what, then = ("This chat", "It goes on here.") if address == "main" else (address, "Its conversation is kept: ask here to try again, or for its topic.")
     text = f"{what} couldn't be opened in claude.ai. {then}"
     if link:
-        text = f"{what} is open in claude.ai:\n{link}\n" + ("Write there or here, both show it. /here ends it there." if address == "main" else "Write to it there, or in its topic if it has one: both show it. When you are done, tell me here or there to hide or close it.")
+        text = f"{what} is open in claude.ai:\n{link}\n" + ("Write there or here, both show it. /close_claude ends it there." if address == "main" else "Write to it there, or in its topic if it has one: both show it. When you are done, tell me here or there to hide or close it.")
     bg(keeper_says, text, **thread("main"))
 
 
-def here(a, **where):
-    """/here: no longer in claude.ai, also when it hangs there."""
+def close_claude(a, **where):
+    """/close_claude: no longer in claude.ai, also when it hangs there."""
     MAIL.leave_app(a["address"])
     in_claude.pop(a["address"], None)
     keeper_says("From now on only here, after what it is doing now." + f" In claude.ai it stays in the list until you archive it: {a['app']}" * str(a["app"]).startswith("https"), **where)
@@ -967,8 +967,8 @@ def on_words(text, **where):
             bg(keeper_says, f"Write {text} in a task's topic, or tell your assistant which task.", **where)
         else:
             bg(leave, text[1:], a and a["address"], **where)
-    elif text == "/here" and a:
-        bg(here, a, **where)
+    elif text == "/close_claude" and a:
+        bg(close_claude, a, **where)
     elif main:  # its topic, or outside topics
         if not a["topic"]:
             bg(main_topic)
@@ -1530,7 +1530,7 @@ class Api(Base):
             if q.get("spoke"):
                 write(f"you (claude.ai): {q['spoke']}", **thread(me), **quiet(me))
             if waits:
-                keeper_says(f"What you wrote here still waits: it is at work, or a question waits for you in claude.ai: {MAIL.at(me)['app']}\n/here ends it there and goes on here.", **thread(me))
+                keeper_says(f"What you wrote here still waits: it is at work, or a question waits for you in claude.ai: {MAIL.at(me)['app']}\n/close_claude ends it there and goes on here.", **thread(me))
         except Exception as e:  # Telegram's answer
             print(f"telegram: {e}")
         return True
