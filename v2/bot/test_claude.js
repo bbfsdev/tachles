@@ -22,10 +22,12 @@ check('the owner stopped it', user([{ type: 'text', text: '[Request interrupted 
 check('it calls a tool', ai('tool_use'), {});
 check('the end of its turn', ai('end_turn'), { end: true });
 check("the end of a sub-agent's", ai('end_turn', { isSidechain: true }), {});
-has('its words', { ...ai('end_turn'), message: { content: [{ type: 'text', text: 'hi' }], stop_reason: 'end_turn' } }, { text: 'hi', asks: false });
+has('its words', { ...ai('end_turn'), message: { content: [{ type: 'text', text: 'hi' }], stop_reason: 'end_turn' } }, { text: 'hi' });
 has("a sub-agent's words: not its own", { ...ai('end_turn', { isSidechain: true }), message: { content: [{ type: 'text', text: 'hi' }], stop_reason: 'end_turn' } }, { text: '' });
-has('it asks the owner', ai('tool_use', { message: { content: [{ type: 'tool_use', name: 'AskUserQuestion' }], stop_reason: 'tool_use' } }), { asks: true, text: '' });
+has('the owner, in the middle of a turn', { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'wait', origin: { kind: 'human' } } }, { more: 'wait', said: false });
+has('... a sub-agent that ended', { type: 'attachment', attachment: { type: 'queued_command', prompt: 'x', origin: { kind: 'task-notification' } } }, { more: false });
 has("a /command's answer", { type: 'system', subtype: 'local_command', content: '<local-command-stdout>Set model to \x1b[1mOpus\x1b[22m</local-command-stdout>' }, { output: 'Set model to Opus' });
+has('... in its other shape', user('<local-command-stdout>Set model to Sonnet</local-command-stdout>'), { output: 'Set model to Sonnet', said: false });
 has('... an empty one', { type: 'system', subtype: 'local_command', content: '<local-command-stdout></local-command-stdout>' }, { output: '' });
 has('the /command itself', { type: 'system', subtype: 'local_command', content: '<command-name>/model</command-name>' }, { output: undefined, said: false });
 // The publisher's transcript

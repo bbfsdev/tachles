@@ -188,6 +188,10 @@ class Mailbox:
         """Is its turn about the owner's words?"""
         return bool(self.row("SELECT 1 FROM mail WHERE recipient = ? AND kind = 'said' AND status = 'taken'", address))
 
+    def owner_waits(self, address, inbox):
+        """Is there more from the owner that it hasn't taken? inbox: the main chat's."""
+        return inbox if address == "main" else bool(self.row("SELECT 1 FROM mail WHERE recipient = ? AND sender = 'owner' AND kind = 'said' AND status = 'new'", address))
+
     def at_topic(self, topic):
         return self.row("SELECT * FROM addresses WHERE topic = ?", topic)
 
@@ -655,11 +659,11 @@ class Mailbox:
             if len(others := self.rows("SELECT address FROM addresses WHERE app IS NOT NULL")) >= APPS:
                 raise Refused(f"{APPS} are open there, each takes memory: one of them first: off, hidden or closed: " + ", ".join(o["address"] for o in others))
             self.run("UPDATE addresses SET app = ?, status = CASE status WHEN 'waiting' THEN 'preparing' ELSE status END WHERE address = ?", OPENING, address)
-            if not self.row("SELECT 1 FROM mail WHERE recipient = ? AND status = 'new'", address):  # e.g. just opened: its task comes first
+            if address != "main" and not self.row("SELECT 1 FROM mail WHERE recipient = ? AND status = 'new'", address):  # e.g. just opened: its task comes first
                 self.hear(address, "[keeper] The owner opened you in claude.ai and reads all you write there. In two or three lines: where this stands, and what you need from them, if anything.", "keeper")
         return "It opens in claude.ai too, after what it is doing now. The keeper gives the owner the link here in a moment: don't wait for it, and don't look for it."
 
-    def in_app(self, me, link=None, spoke=""):
+    def in_app(self, me, link=None, spoke=False):
         """From bot/app.js: its link, the owner wrote there. -> is it still to be open there?"""
         with self.together():
             if not (a := self.at(me))["app"]:
@@ -668,7 +672,7 @@ class Mailbox:
                 self.run("UPDATE addresses SET app = ? WHERE address = ?", link, me)
             if spoke:  # as in a topic: what they ask for there, it may do
                 self.status(self.put("owner", me, "owner", "said", "(what they wrote last in claude.ai, above)", "new", "owner"), "taken", me)
-                self.owner_spoke(None if me == "main" else me)
+                self.owner_spoke(me)
                 self.turn(me, True)
         if new:
             self.on_app(me, link)

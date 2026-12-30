@@ -812,7 +812,7 @@ def thread(address):
 
 def quiet(address):
     """The owner reads it in claude.ai at the moment: no ringing here."""
-    return {"disable_notification": True} if time.time() - in_claude.get(address, 0) < 1800 else {}
+    return {"disable_notification": True} if time.time() - in_claude.get(address, 0) < 1800 and MAIL.at(address)["app"] else {}
 
 
 def write(text, **where):
@@ -906,15 +906,18 @@ MAIL.on_topic = open_topic
 
 
 def in_app(address, link):
-    what, main = "This chat" if address == "main" else address, address == "main"
-    bg(keeper_says, not link and f"{what} couldn't be opened in claude.ai. " + ("It goes on here." if main else "Its conversation is kept: ask here to try again, or for its topic.")
-       or f"{what} is open in claude.ai:\n{link}\n" + ("Write there or here, both show it. /here ends it there." if main else "Write to it there, or in its topic if it has one: both show it. When you are done, tell me here or there to hide or close it."), **thread("main"))
+    what, then = ("This chat", "It goes on here.") if address == "main" else (address, "Its conversation is kept: ask here to try again, or for its topic.")
+    text = f"{what} couldn't be opened in claude.ai. {then}"
+    if link:
+        text = f"{what} is open in claude.ai:\n{link}\n" + ("Write there or here, both show it. /here ends it there." if address == "main" else "Write to it there, or in its topic if it has one: both show it. When you are done, tell me here or there to hide or close it.")
+    bg(keeper_says, text, **thread("main"))
 
 
 def here(a, **where):
     """/here: no longer in claude.ai, also when it hangs there."""
     MAIL.leave_app(a["address"])
-    keeper_says("From now on only here." + f" In claude.ai it stays in the list until you archive it: {a['app']}" * a["app"].startswith("https"), **where)
+    in_claude.pop(a["address"], None)
+    keeper_says("From now on only here." + f" In claude.ai it stays in the list until you archive it: {a['app']}" * str(a["app"]).startswith("https"), **where)
 
 
 MAIL.on_app = in_app
@@ -964,7 +967,7 @@ def on_words(text, **where):
             bg(keeper_says, f"Write {text} in a task's topic, or tell your assistant which task.", **where)
         else:
             bg(leave, text[1:], a and a["address"], **where)
-    elif text == "/here" and a and a["app"]:
+    elif text == "/here" and a:
         bg(here, a, **where)
     elif main:  # its topic, or outside topics
         if not a["topic"]:
@@ -1430,6 +1433,8 @@ class Api(Base):
             return self.reply(401)
         with taking:
             last_next[me] = mine = object()
+        if fresh and me == "main" and MAIL.at(me)["busy"]:  # the others find it in their mailbox
+            bg(keeper_says, "The last turn here was cut off. If something you wrote has no answer, send it again.", **thread(me))
         MAIL.started(me) if fresh else MAIL.turn(me, False)
         end, text = time.time() + 10, ""
         while not text and time.time() < end:
@@ -1442,6 +1447,8 @@ class Api(Base):
         if text:
             MAIL.turn(me, True)
             held_back.pop(me, None)
+            if MAIL.at(me)["app"] and MAIL.owner_waits(me, not inbox.empty()):
+                held_back[me] = time.time()
         self.reply(200 if text else 204, text.encode())
 
     def do_GET(self):
@@ -1500,7 +1507,7 @@ class Api(Base):
             return self.reply(200 if self.app(me, json.loads(text)) else 401)
         if self.path == "/ask":
             return self.ask("The bot asks" if me == "main" else f"Session {me} asks", text, pool=svc_slots.setdefault(("bot", me), threading.BoundedSemaphore(3)), **thread(me))  # stays under the bridge's 300 s fetch limit
-        where, asked = thread(me), me == "main" or MAIL.answering(me)
+        where, asked = thread(me), me == "main" or "X-App" in self.headers or MAIL.answering(me)
         code = 200
         try:
             if me == "main" or where:  # the owner hears a session in its topic only; without one this is just the end of a turn
@@ -1525,8 +1532,8 @@ class Api(Base):
         try:
             if q.get("spoke"):
                 write(f"you (claude.ai): {q['spoke']}", **thread(me), **quiet(me))
-            if q.get("asks") or waits:
-                keeper_says(("A question waits for you in claude.ai" if q.get("asks") else "What you wrote here still waits: it is at work, or a question waits for you in claude.ai") + f": {MAIL.at(me)['app']}\n/here ends it there and goes on here.", **thread(me))
+            if waits:
+                keeper_says(f"What you wrote here still waits: it is at work, or a question waits for you in claude.ai: {MAIL.at(me)['app']}\n/here ends it there and goes on here.", **thread(me))
         except Exception as e:  # Telegram's answer
             print(f"telegram: {e}")
         return True

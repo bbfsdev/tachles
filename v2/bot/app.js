@@ -7,25 +7,32 @@ const { env, address, name, ai, keeper, auth, key, cwd, sessionFile, mailbox, ab
 
 const pause = ms => new Promise(ok => setTimeout(ok, ms));
 const headers = { ...auth, 'X-App': '1' };
-let busy = false, link = '', typed = '', turn = 0, answer = [], ended = false;
+let busy = false, link = '', typed = '', command = false, turn = 0, answer = [], ended = false;
 let sending = Promise.resolve();  // to Telegram, in order
 
+async function post(path, body) {  // the keeper may just be starting again: what is for the owner isn't lost
+  for (let i = 0; i < 5; i++) {
+    try { return await fetch(keeper + path, { method: 'POST', headers, body }); }
+    catch (e) { console.log(`keeper: ${e.message}`); await pause(3000); }
+  }
+}
+
 async function tell(what) {  // -> is it still to be open here?
-  const r = await fetch(`${keeper}/app`, { method: 'POST', headers, body: JSON.stringify(what) }).catch(e => console.log(`keeper: ${e.message}`));
-  if (r?.status === 401) leave();
+  if ((await post('/app', JSON.stringify(what)))?.status !== 401) return true;
+  leave();
 }
 
 async function leave() {
-  for (let i = 0; busy && i < 60; i++) await pause(1000);  // hidden, closed or back in Telegram: it may say its last words
+  for (let i = 0; busy && i < 60; i++) await pause(1000);  // hidden, closed or only in Telegram: it may say its last words
   process.exit(0);
 }
 
 const start = () => { busy = true; ended = false; turn++; };
+const spoke = words => { sending = sending.then(() => tell({ spoke: words.slice(0, 20000) })); };  // the owner, there
 function end() {  // its answer; only then the next words
   const body = answer.join('\n\n').trim(), its = turn;
-  [answer, ended] = [[], false];
-  sending = sending.then(() => fetch(`${keeper}/reply`, { method: 'POST', headers, body })).then(r => r.ok || console.log(`keeper: reply HTTP ${r.status}`), e => console.log(`keeper: ${e.message}`))
-    .then(() => { if (turn === its) busy = false; });
+  [answer, ended, command] = [[], false, false];
+  sending = sending.then(() => post('/reply', body)).then(() => { if (turn === its) busy = false; });
 }
 
 (async () => {
@@ -35,7 +42,7 @@ function end() {  // its answer; only then the next words
   ai.app.prepare();
   const args = ai.app.args({ id, old, name, servers: [mailbox, ...known[0]], about: about('The owner has you open in the app too: they read all you write here, and your answers also go to your chat in Telegram, if there is one; what they write there comes here as their words. A tool that needs their OK asks in Telegram: before you call one, write a line that it waits for their tap there.') });
   const program = terminal(args);
-  program.on('exit', code => { console.log(`app session ended: ${code}`); process.exit(link ? 0 : 1); });
+  program.on('exit', code => { console.log(`app session ended: ${code}`); process.exit(link && !code ? 0 : 1); });
   fs.writeFileSync(sessionFile, id);
 
   setInterval(() => {  // what it writes down: the owner's words, the end of a turn, its link
@@ -52,12 +59,13 @@ function end() {  // its answer; only then the next words
       if (m.said) {
         if (ended) end();
         start();
-        if (m.owner && m.said.trim() !== typed.trim()) sending = sending.then(() => tell({ spoke: m.said.slice(0, 20000) }));
+        if (m.said.trim() === typed) typed = '';
+        else if (m.owner) spoke(m.said);
       }
+      if (m.more) spoke(m.more);
       if (m.text) answer.push(m.text);
-      if (m.asks) sending = sending.then(() => tell({ asks: true }));
       if (m.end) ended = true;
-      if (typeof m.output === 'string' && typed.startsWith('/')) {
+      if (typeof m.output === 'string' && command) {
         answer.push(m.output);
         ended = true;
       }
@@ -69,40 +77,52 @@ function end() {  // its answer; only then the next words
     await pause(1000);
   }
   console.log(`app ${address} ${link}`);
-  for (let first = '?fresh', n = 1; ; n++) {
-    if (busy) {  // a question may wait there for the owner for hours: that isn't being stuck
+  const quiet = async () => {  // a question may wait there for the owner for hours: that isn't being stuck
+    for (let n = 1; busy; n++) {
       await pause(1000);
       if (n % 10 === 0) await tell({ link });
-      continue;
     }
+  };
+  for (let first = '?fresh', n = 1; ; n++) {
+    await quiet();
     try {
       const r = await fetch(`${keeper}/next${first}`, { headers });
-      if (r.status === 401) process.exit(0);
+      if (r.status === 401) return leave();
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       first = '';
       if (r.status === 204) {
         await tell({ link });  // again: it may have been closed and opened in between
-        const now = n % 6 === 0 && await services();  // a service turned on or off, a recipe changed: the same conversation again, with them
-        if (now && JSON.stringify([now, recipes()]) !== JSON.stringify(known)) process.exit(0);
+        const now = n % 6 === 0 && !busy && await services();  // a service turned on or off, a recipe changed: the same conversation again, with them
+        if (now && !busy && JSON.stringify([now, recipes()]) !== JSON.stringify(known)) process.exit(0);
         continue;
       }
-      typed = (await r.text()).replace(/[\x00-\x09\x0b-\x1f\x7f]/g, ' ');  // no keys, only text
+      typed = (await r.text()).replace(/[\x00-\x09\x0b-\x1f\x7f]/g, ' ').trim();  // no keys, only text
     } catch (e) {
       console.log(`keeper: ${e.message}`);
       first = '?fresh';
       await pause(5000);
       continue;
     }
+    await quiet();  // the owner may have written there meanwhile
     start();
-    const before = read;
+    if (/^\/(clear|resume|exit|quit)\b/.test(typed)) {  // it would be another conversation, or none
+      answer.push(`${typed} doesn't work while this is open in claude.ai.`);
+      end();
+      continue;
+    }
+    command = typed.startsWith('/');
+    const before = read, most = /^\/compact\b/.test(typed) ? 300 : 60;
     program.stdin.write(`\x1b[200~${typed}\x1b[201~`);  // as one paste
     await pause(500);
     program.stdin.write('\r');
     for (let i = 0; read === before; i++) {  // it didn't arrive, e.g. a question on the screen took it
-      if (i > 60) process.exit(1);
-      if (i === 15 && typed.startsWith('/')) {  // a /command that shows a list to choose from
-        program.stdin.write('\x1b');
+      if (i > most) process.exit(1);
+      if (i === 3 && /^\/model \S/.test(typed)) program.stdin.write('\r');  // sure?
+      if (i === 15 && command && most === 60) {  // a /command that shows a list to choose from: closed, it may say so
         answer.push(`${typed} needs its screen: write it in claude.ai, or with what to choose.`);
+        program.stdin.write('\x1b');
+      }
+      if (i === 18 && command && most === 60) {
         end();
         break;
       }

@@ -22,7 +22,8 @@ module.exports = {
     service: name.match(/^mcp__(.+?)__/)?.[1],
     writes: ['Write', 'Edit'].includes(name) ? i.file_path : undefined,
   }),
-  // Open in claude.ai (app.js): the same conversation as a regular session with Remote Control
+  // Open in claude.ai (app.js): the same conversation as a regular session with Remote Control. No AskUserQuestion: nobody outside its screen could know of
+  // it (it is written down only once answered); it asks in words, which Telegram shows too
   app: {
     command: 'claude',
     quote: s => `'${s.replaceAll("'", `'\\''`)}'`,  // for the shell that starts it
@@ -30,7 +31,7 @@ module.exports = {
     args: ({ id, old, name, servers, about }) => [old ? '--resume' : '--session-id', id, '--name', name, '--remote-control', name,
       '--permission-mode', 'auto', '--setting-sources', '', '--strict-mcp-config', '--append-system-prompt', about,
       '--mcp-config', JSON.stringify({ mcpServers: Object.fromEntries(servers.map(({ name, headers, ...s }) => [name, { ...s, headers: Object.fromEntries(headers.map(h => [h.name, h.value.replace(/^Bearer .*/, 'Bearer ${MAIL_KEY}')])) }])) }),
-      '--tools', 'Agent,AskUserQuestion,Bash,Edit,Glob,Grep,Read,Skill,ToolSearch,WebSearch,Write', '--disallowedTools', LIMITS.join(),
+      '--tools', 'Agent,Bash,Edit,Glob,Grep,Read,Skill,ToolSearch,WebSearch,Write', '--disallowedTools', LIMITS.join(),
       '--allowedTools', ['WebSearch', 'Bash(catalog:*)', 'Bash(mailfile:*)', ...servers.map(s => `mcp__${s.name}`)].join()],
     file: (id, cwd) => `${process.env.HOME}/.claude/projects/${cwd.replace(/[^a-zA-Z0-9]/g, '-')}/${id}.jsonl`,
     prepare() {  // what it asks at its first start, answered before; a folder's trust holds for those in it
@@ -40,7 +41,7 @@ module.exports = {
       fs.writeFileSync(`${f}.${process.pid}`, JSON.stringify({ theme: 'dark', ...c, hasCompletedOnboarding: true, projects }, null, 2), { mode: 0o600 });
       fs.renameSync(`${f}.${process.pid}`, f);
     },
-    line(m) {  // of its transcript -> { link, said, owner, text, asks, end, output }
+    line(m) {  // of its transcript -> { link, said, owner, text, end, output, more }
       const c = m.message?.content ?? m.content, text = typeof c === 'string' ? c : c?.filter?.(b => b.type === 'text').map(b => b.text).join('\n');
       const its = m.type === 'assistant' && !m.isSidechain;
       const stopped = m.type === 'user' && /^\[Request interrupted/.test(text);
@@ -49,9 +50,9 @@ module.exports = {
         said: m.type === 'user' && !m.isMeta && !m.isSidechain && !m.isCompactSummary && !stopped && !/^<(local-)?command-/.test(text) && text,
         owner: m.promptSource === 'queued',  // written in claude.ai; typed: in its terminal; system: e.g. a sub-agent that ended
         text: its ? text : '',
-        asks: its && c.some(b => b.name === 'AskUserQuestion'),  // the owner, on its screen
         end: stopped || its && m.message.stop_reason && m.message.stop_reason !== 'tool_use',  // each part of the last message says so: its text may be in the next line
-        output: m.subtype === 'local_command' && text?.match(/^<local-command-stdout>([^]*)<\/local-command-stdout>/)?.[1].replace(/\x1b\[[\d;]*m/g, ''),  // a /command's answer: its whole turn
+        output: !m.isSidechain && ['user', 'system'].includes(m.type) && text?.match(/^<local-command-stdout>([^]*)<\/local-command-stdout>/)?.[1].replace(/\x1b\[[\d;]*m/g, ''),  // a /command's answer: its whole turn
+        more: m.attachment?.type === 'queued_command' && m.attachment.origin?.kind === 'human' && m.attachment.prompt,  // the owner's words, taken up in the middle of a turn
       };
     },
   },
