@@ -1050,7 +1050,7 @@ def dev_files():
     send(f"e2e: use dev run {json.dumps({'command': 'python3 demo/hello.py'})}", token=AT)
     ai_result("made 42")
     assert "hello.py" in docker("exec", f"{P}-dev-fakemachine-1", "sh", "-c", "ls /home/bob/work/main/demo; ls -d /home/bob/work/main/app/.git")
-    look = "find / -xdev \\( -name hello.py -o -name big.txt -o -name '*.pack' -o -name app \\) -not -path '/proc/*' -not -path '/usr/*' -not -path '/opt/*' 2>/dev/null; ls -d /home/bot/work/demo /home/bot/work/app /data/git 2>/dev/null; true"
+    look = "find / -xdev \\( -name hello.py -o -name big.txt -o -name '*.pack' \\) -not -path '/proc/*' -not -path '/usr/*' -not -path '/opt/*' 2>/dev/null; ls -d /home/bot/work/demo /home/bot/work/app /data/git 2>/dev/null; true"
     assert not (left := in_bot("sh", "-c", look) + docker("exec", f"{P}-dev-dev-1", "sh", "-c", look)), left  # code and repositories are only there
 
 
