@@ -1,4 +1,4 @@
-# Web Browsing: galshan, a headless browser with no AI, built from the commit pinned in entry.json. It only opens pages
+# Galshan: web browsing in a headless browser with no AI, built from the commit pinned in entry.json. It only opens pages
 # (no clicks or forms); private networks blocked in the kernel (it starts as root only to set that, then drops every
 # capability). It keeps the owner's websites and accounts on its volume and asks the owner through the keeper before
 # a new site; the keeper holds its keys.

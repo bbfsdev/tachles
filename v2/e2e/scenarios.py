@@ -127,7 +127,7 @@ def mcp(tool, args, timeout=200):
     return json.loads(mcp_text("galshan", tool, args, timeout))
 
 
-def menu(title="Web Browsing"):
+def menu(title="Galshan"):
     send("/extensions")
     tap(said("Tap to turn on"), f"^✓ {re.escape(title)}$")
     return said(rf"^{re.escape(title)}(:|$)")
@@ -240,9 +240,9 @@ def ai_token():
 
 def web_browsing_on():
     send("/extensions")
-    tap(said("Tap to turn on"), "Web Browsing")
-    said("Starting Web Browsing")
-    said("Web Browsing is on", timeout=1500)
+    tap(said("Tap to turn on"), "Galshan")
+    said("Starting Galshan")
+    said("Galshan is on", timeout=1500)
     g = record()["galshan"]
     assert sorted(g) == ["keys", "started"] and sorted(g["keys"]) == sorted(g["started"]) == ["ADMIN_TOKEN", "ASSISTANT"], f"keeper record: {sorted(g)}"
 
@@ -298,7 +298,7 @@ def sign_in_offered():
     tap(menu(), "^Add website$")
     fill("Add website", {"Which website": "example.net"})
     assert mcp("browse", {"url": "https://example.net/"}).get("status") == 200
-    m = said("^🔒 Keeper: Web Browsing: «example.net has a sign-in", timeout=20)
+    m = said("^🔒 Keeper: Galshan: «example.net has a sign-in", timeout=20)
     assert m["token"] == AT, "not offered in the assistant's chat"
     assert mcp("browse", {"url": "https://example.net/"}).get("status") == 200
     time.sleep(2)
@@ -322,7 +322,7 @@ def ask_for_new_site(host, choice, expect_ok):
     start_over()
     r = later(mcp, "browse", {"url": f"https://{host}/"})
     q = said(f"Your assistant wants to read {host.removeprefix('www.')}", timeout=90)
-    assert q["token"] == AT and q["params"]["text"].startswith("🔒 Keeper: Web Browsing: "), "not asked in the assistant's chat"
+    assert q["token"] == AT and q["params"]["text"].startswith("🔒 Keeper: Galshan: "), "not asked in the assistant's chat"
     tap(q, choice)
     r = r().get("r", {})
     assert r.get("status") == 200 if expect_ok else "didn't allow" in r.get("error", ""), r.get("error") or r.get("status")
@@ -349,10 +349,10 @@ def new_site_asks():
 
 def off_and_on_keeps_accounts():
     tap(menu(), "^Turn off$")
-    said("Web Browsing is off", timeout=300)
+    said("Galshan is off", timeout=300)
     send("/extensions")
-    tap(said("Tap to turn on"), "Web Browsing")
-    said("Web Browsing is on", timeout=600)
+    tap(said("Tap to turn on"), "Galshan")
+    said("Galshan is on", timeout=600)
     assert "example" in mcp("accounts", {})["accounts"]
 
 
@@ -560,7 +560,7 @@ def junk_from_a_service():
     assert ask({"title": "t", "options": []}) == "400"
     assert ask({"title": "t"}) == "400"
     big = later(ask, {"title": "x" * 5000, "options": [f"o{i}" for i in range(50)]})
-    q = said("Web Browsing: «x+", timeout=30)  # the asker's words, quoted
+    q = said("Galshan: «x+", timeout=30)  # the asker's words, quoted
     assert len(buttons(q)) <= 6 and len(q["params"]["text"]) < 700, (len(buttons(q)), len(q["params"]["text"]))
     assert ask({"title": "again", "options": ["a"]}) == "429", "a second open question was let through"
     tap(q, "^o0$")
@@ -584,10 +584,10 @@ def stray_taps():
     assert not [c for c in calls(start) if to_owner(c) and c["n"] > m["n"]], "a stranger's tap did something"
     send("/extensions")
     lst = said("Tap to turn on")
-    tap(lst, "Web Browsing")
-    said(r"^Web Browsing$")
+    tap(lst, "Galshan")
+    said(r"^Galshan$")
     n = len(calls(0))
-    tap(lst, "Web Browsing")  # the same list again: only the first tap counts
+    tap(lst, "Galshan")  # the same list again: only the first tap counts
     time.sleep(2)
     assert not [c for c in calls(n) if to_owner(c) and c["method"] == "sendMessage"], "a second tap on a used list did something"
 
@@ -630,7 +630,7 @@ def bot_works_unasked():
     send("e2e: search", token=AT)
     ai_result("RESULT: ")
     send("e2e: run catalog", token=AT)
-    ai_result("RESULT: .*Web Browsing")
+    ai_result("RESULT: .*Galshan")
 
 
 def bot_asks_the_owner():
@@ -1872,7 +1872,7 @@ def prod_forgets():
 LANES = {  # each on its own fresh install, side by side (run.sh); within one, steps build on earlier ones
     "web": [
         ("a stranger gets no answer", stranger_ignored),
-        ("Web Browsing turned on: built, started, keeper keeps its keys only", web_browsing_on),
+        ("Galshan turned on: built, started, keeper keeps its keys only", web_browsing_on),
         ("the service's own buttons in its menu; Add website, then Websites lists it", add_website),
         ("Sign in sent as a file: deleted, account listed", cookies_as_file),
         ("Add cookies pasted as text: deleted, added", cookies_pasted),
@@ -1884,7 +1884,7 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("Turn off and on: accounts kept", off_and_on_keeps_accounts),
     ],
     "bot": [
-        ("Web Browsing turned on: built, started, keeper keeps its keys only", web_browsing_on),
+        ("Galshan turned on: built, started, keeper keeps its keys only", web_browsing_on),
         ("the service's own buttons in its menu; Add website, then Websites lists it", add_website),
         ("Sign in sent as a file: deleted, account listed", cookies_as_file),
         ("WhatsApp turned on and linked with a phone code", whatsapp_on_and_linked),

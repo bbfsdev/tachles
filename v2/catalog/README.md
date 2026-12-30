@@ -9,7 +9,7 @@ in the keeper, the installer or the bot changes for it.
 
 | Field | Meaning |
 |---|---|
-| `title` | What the owner sees in `/extensions`, e.g. "Web Browsing" |
+| `title` | What the owner sees in `/extensions`, e.g. "Galshan" |
 | `kind` | `service` (this guide); `assistant` is the AI bot itself (`catalog/claude`) |
 | `source` | `https://github.com/<owner>/<repo>@<full commit>`: downloaded into the build context `${SRC}`. Or leave it out and use published images pinned by digest. Review the commit, not the repo name (a fork's commits show under the parent's address too) |
 | `keys` | Keys the keeper makes for this setup and passes to the compose file as environment variables. `ADMIN_TOKEN`: the owner's actions; `ASSISTANT`: the assistant's calls. Never put a key in the repo |
@@ -113,7 +113,7 @@ session. The keeper never stores them and never forwards them.
 
 - **One account = one copy**, for every connection (WhatsApp, Slack, GitHub, Google): `"copies": true`, one container set
   per account, named `<name>-<label>`, with its own keys, tools and settings.
-- **Only Web Browsing** keeps accounts inside one service: site logins are many and small. There every tool takes an `account` argument, and the service offers an `accounts` tool that names
+- **Only Galshan** keeps accounts inside one service: site logins are many and small. There every tool takes an `account` argument, and the service offers an `accounts` tool that names
   them and what each covers, live (never the secrets). When exactly one account fits, the service uses it without being
   told; with several, it refuses and lists them. Tools never return a secret.
 - **The owner manages them** through owner actions: add (with secret, file or link inputs), sign in again, rename,
@@ -140,7 +140,7 @@ session. The keeper never stores them and never forwards them.
 ## Examples
 
 - `katzran/`: Voice to text, for other services (`uses`), the keeper (`hears`) and the assistant (its tool `to_text`: a file's number → its words): no owner actions, one for the whole system.
-- `galshan/`: Web Browsing. Tools `browse` (with `account`) and `accounts`; it keeps the owner's websites and accounts
+- `galshan/`: Galshan, web browsing. Tools `browse` (with `account`), `accounts`, and short links (`shorten`, `stats`, on zip1.io); it keeps the owner's websites and accounts
   on its volume and asks through `/ask` before a new site. Owner actions at `/features`: websites, sign in with a
   password (secret) or cookies (file), add cookies, rename and remove (the current accounts as choices), status, stop.
 - `whatsapp/`: read-only WhatsApp, with copies for more accounts. Owner actions at `/admin/features`: Status (not
