@@ -13,7 +13,7 @@ from events import Events
 
 DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pages")
 GAP = int(os.environ.get("PAGES_SECONDS", "900"))  # between updates of a page, at least; 0: no pages
-CLOSED = 100  # the last ones, on the board
+CLOSED = 1000  # the last ones, on the board
 PUBLISHER = ".publisher"  # no session of the mailbox can have this name
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS pages (name TEXT PRIMARY KEY, slug TEXT, version TEXT, link TEXT, sent TEXT DEFAULT '{}');  -- sent: file -> its hash, as it is there now
@@ -68,7 +68,8 @@ class Pages(Events):
                  for a in self.rows("""SELECT * FROM addresses WHERE type = 'task' AND closed IS NULL ORDER BY ifnull(pri, 'P2'), ifnull("order", 999) + 0, since, address""")]
         closed = [{"id": a["address"], "title": a["title"], "closed": clock(a["closed"], "%Y-%m-%d"), "why": (a["ended"] or "done")[:200]}
                   for a in self.rows("SELECT * FROM addresses WHERE type = 'task' AND closed ORDER BY closed DESC LIMIT ?", CLOSED)]
-        return {"tasks.json": {"bot": self.bot_name(), "tasks": tasks}, "closed.json": closed}
+        projects = {a["address"]: a["title"] for a in self.rows("SELECT address, title FROM addresses WHERE type = 'project' ORDER BY rowid")}
+        return {"tasks.json": {"bot": self.bot_name(), "projects": projects, "tasks": tasks}, "closed.json": closed}
 
     def page(self):
         """What the publisher is to do now: the files of one page that changed; None: nothing."""

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Task board</title>
-<meta name="claude:search" content="A private task board: tables of open tasks grouped by what needs the owner, what is open now, what waits and the rest, plus the closed ones. Search, filter by priority or status, sort, open a task for its latest updates, and collect short instructions about tasks into one message to send.">
+<meta name="claude:search" content="A private task board: tables of open tasks grouped by project, plus the closed ones. Search, filter by what needs the owner, priority, status or project, sort, open a task for its latest updates, and collect short instructions about tasks into one message to send.">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
@@ -46,7 +46,8 @@ tr.row td:first-child { border-left: 4px solid var(--pc); font-weight: 700; colo
 .chip.ready-for-review { color: var(--ok); font-weight: 700 } .chip.waiting { color: var(--warn) }
 .prs { display: block; font-size: .75rem; color: var(--muted); margin-top: 2px }
 .age { white-space: nowrap; text-align: right } .age.w { color: var(--warn); font-weight: 700 } .age.b { color: var(--bad); font-weight: 700 }
-.small { font-size: .82rem; color: var(--muted) }
+.small { font-size: .82rem; color: var(--muted) } .day { white-space: nowrap }
+@media (min-width: 761px) { td:nth-child(2) { min-width: 34ch } }
 tr.detail td { background: var(--bg); font-size: .85rem; padding: 10px 14px 14px 24px }
 tr.detail h3 { font-size: .72rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 6px 0 4px }
 tr.detail ul { margin: 0; padding-left: 18px; display: grid; gap: 3px }
@@ -93,8 +94,9 @@ const W = (k, v) => { try { localStorage.setItem("board." + k, v) } catch {} };
 // All words come from outside: escaped here, links only as [words](https://...) or a bare address
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt()};`);
 const md = s => esc(s).replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+)/g, (_, w, u, v) => `<a href="${u || v}" target="_blank" rel="noopener">${w || v}</a>`);
-const GROUPS = [["Needs you", t => t.status === "ready-for-review" || t.pri === "P0"], ["Open now", t => t.app || t.topic], ["Waiting", t => t.status === "waiting" || t.blocked], ["The rest", () => true]];
-let TASKS = [], CLOSED = [], BOT = "", pri = S("pri", ""), st = S("st", ""), proj = S("proj", ""), q = "", sortK = S("sortK", ""), dir = +S("dir", 1), open = new Set(), shut = JSON.parse(S("shut", '{"Closed":true}'));
+const VIEWS = [["Needs you", t => t.status === "ready-for-review" || t.pri === "P0"], ["Open now", t => t.app || t.topic]];
+let TASKS = [], CLOSED = [], PROJECTS = {}, BOT = "", pri = S("pri", ""), st = S("st", ""), proj = S("proj", ""), q = "", sortK = S("sortK", ""), dir = +S("dir", 1), open = new Set(), groups = JSON.parse(S("groups", "{}"));
+const isOpen = g => groups[g] ?? !!(g === "Archived" ? q : pri || st || proj || q);  // closed, unless clicked or something is looked for
 
 function row(t) {
   const on = open.has(t.id), wait = [t.asker && "for " + t.asker, t.blocked && "blocked by " + t.blocked].filter(Boolean).join(" · ");
@@ -110,13 +112,13 @@ function row(t) {
 }
 function render() {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean), has = o => { const all = Object.values(o).join(" ").toLowerCase(); return words.every(w => all.includes(w)) };
-  let ts = TASKS.filter(t => (!pri || t.pri === pri) && (!st || t.status === st) && (!proj || t.project === proj) && has(t));
+  let ts = TASKS.filter(t => (!pri || t.pri === pri) && (!st || (VIEWS.find(([v]) => v === st)?.[1](t) ?? t.status === st)) && (!proj || t.project === proj) && has(t));
   if (sortK) ts = [...ts].sort((a, b) => (sortK === "age" ? a.age - b.age : String(a[sortK] ?? "").localeCompare(String(b[sortK] ?? ""))) * dir || a.i - b.i);
-  const head = (g, n, more) => `<tr class="row area" data-g="${g}" tabindex="0" aria-expanded="${!shut[g] || !!q}"><td colspan="7">${shut[g] && !q ? "▸" : "▾"} <b>${g}</b> · ${n}${more}</td></tr>`;
-  const cs = pri || st || proj ? [] : CLOSED.filter(has);
-  rows.innerHTML = GROUPS.map(([g], n) => [g, ts.filter(t => t.g === n)]).filter(([, l]) => l.length)
-    .map(([g, l]) => head(g, l.length, ` · oldest ${Math.max(0, ...l.map(t => t.age))}d`) + (shut[g] && !q ? "" : l.map(row).join(""))).join("")
-    + (cs.length ? head("Closed", cs.length, "") + (shut.Closed && !q ? "" : cs.map(c => `<tr><td class="small">${esc(c.closed.slice(5))}</td><td><span class="title">${esc(c.title)}</span><span class="slug">${esc(c.id)}</span></td><td colspan="5" class="small">${md(c.why)}</td></tr>`).join("")) : "")
+  const group = (g, name, words, l) => `<tr class="row area" data-g="${esc(g)}" tabindex="0" aria-expanded="${isOpen(g)}"><td colspan="7">${isOpen(g) ? "▾" : "▸"} <b>${esc(name)}</b> · ${words}</td></tr>` + (isOpen(g) ? l() : "");
+  const cs = pri || st ? [] : CLOSED.filter(c => (!proj || c.id.split("/")[0] === proj) && has(c));
+  rows.innerHTML = Object.entries(PROJECTS).map(([p, name]) => [p, name, ts.filter(t => t.project === p)]).filter(([, , l]) => l.length)
+    .map(([p, name, l]) => group(p, name, `${l.length} tasks · top ${l.map(t => t.pri).sort()[0]} · ${l.filter(t => t.status === "ready-for-review").length} ready · oldest ${Math.max(0, ...l.map(t => t.age))}d`, () => l.map(row).join(""))).join("")
+    + (cs.length ? group("Archived", "Archived", `${cs.length} closed tasks`, () => cs.map(c => `<tr><td class="small day">${esc(c.closed)}</td><td><span class="title">${esc(c.title)}</span><span class="slug">${esc(c.id)}</span></td><td colspan="5" class="small">${md(c.why)}</td></tr>`).join("")) : "")
     || '<tr><td colspan="7" class="empty">No tasks match.</td></tr>';
   $("count").textContent = `${ts.length} of ${TASKS.length} tasks`;
   document.querySelectorAll(".bar button[data-p]").forEach(b => b.setAttribute("aria-pressed", b.dataset.p === pri));
@@ -132,18 +134,20 @@ function draft(line) {
   if (line) { dt.focus(); dt.setSelectionRange(dt.value.length, dt.value.length) }
 }
 const SAY = { open: id => `Open ${id} in claude.ai`, hide: id => `Hide ${id}`, close: id => `Close ${id}`, about: id => `About ${id}: ` };
-const flip = g => { shut[g] = !shut[g]; W("shut", JSON.stringify(shut)); render() };
+const set = g => { groups = g; W("groups", JSON.stringify(g)); render() };
+const flip = g => set({ ...groups, [g]: !isOpen(g) });
 const press = tr => { if (!tr) return; if (tr.dataset.g) return flip(tr.dataset.g); open.delete(tr.dataset.id) || open.add(tr.dataset.id); render() };
 rows.onclick = e => { const b = e.target.closest("button[data-a]");
   if (b) draft(SAY[b.dataset.a](b.closest("tr").dataset.for)); else if (!e.target.closest("a, select")) press(e.target.closest("tr.row")) };
 rows.onchange = e => draft(`Set ${e.target.closest("tr").dataset.for} to ${e.target.value}`);
 rows.onkeydown = e => { if (e.target.matches("tr.row") && ["Enter", " "].includes(e.key)) { e.preventDefault(); press(e.target) } };
-document.querySelectorAll(".bar button[data-p]").forEach(b => b.onclick = () => { W("pri", pri = b.dataset.p); render() });
-$("f-status").onchange = e => { W("st", st = e.target.value); render() };
-$("f-project").onchange = e => { W("proj", proj = e.target.value); render() };
-$("q").oninput = e => { q = e.target.value; render() };
-$("ex").onclick = () => { shut = {}; W("shut", "{}"); render() };
-$("co").onclick = () => { [...GROUPS.map(([g]) => g), "Closed"].forEach(g => shut[g] = true); W("shut", JSON.stringify(shut)); render() };
+document.querySelectorAll(".bar button[data-p]").forEach(b => b.onclick = () => { W("pri", pri = b.dataset.p); set({}) });
+$("f-status").onchange = e => { W("st", st = e.target.value); set({}) };
+$("f-project").onchange = e => { W("proj", proj = e.target.value); set({}) };
+$("q").oninput = e => { q = e.target.value; set({}) };
+const all = on => set(Object.fromEntries([...Object.keys(PROJECTS), "Archived"].map(g => [g, on])));
+$("ex").onclick = () => all(true);
+$("co").onclick = () => all(false);
 document.querySelectorAll("th").forEach(h => h.onclick = () => { dir = sortK === h.dataset.k ? -dir : h.dataset.k === "age" ? -1 : 1; W("sortK", sortK = h.dataset.k); W("dir", dir); render() });
 dt.oninput = () => draft();
 $("ds").onclick = () => setTimeout(() => { dt.value = ""; draft() }, 1000);
@@ -153,12 +157,13 @@ $("dc").onclick = () => navigator.clipboard.writeText(dt.value).catch(() => { dt
 const get = f => fetch(f).then(r => r.ok ? r.json() : Promise.reject(new Error(r.status)));
 Promise.all([get("tasks.json"), get("closed.json"), get("at.json")]).then(([d, closed, at]) => {
   const now = new Date(), today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-  BOT = /^\w+$/.test(d.bot) ? d.bot : ""; CLOSED = closed; $("when").textContent = "Last change " + at;
-  TASKS = d.tasks.map((t, i) => ({ ...t, i, project: t.id.split("/")[0], age: t.since ? Math.round((today - Date.parse(t.since)) / 864e5) : -1, last: (t.updates.at(-1) || "").slice(0, 11), g: GROUPS.findIndex(([, is]) => is(t)) }));
-  for (const [id, k, v] of [["f-status", "status", st], ["f-project", "project", proj]]) {
-    [...new Set(TASKS.map(t => t[k]))].sort().forEach(x => $(id).add(new Option(x, x)));
+  BOT = /^\w+$/.test(d.bot) ? d.bot : ""; CLOSED = closed; PROJECTS = { ...d.projects, main: "Other" }; $("when").textContent = "Last change " + at;
+  TASKS = d.tasks.map((t, i) => ({ ...t, i, project: t.id.split("/")[0], age: t.since ? Math.round((today - Date.parse(t.since)) / 864e5) : -1, last: (t.updates.at(-1) || "").slice(0, 11) }));
+  const statuses = [...VIEWS.map(([v]) => v), ...[...new Set(TASKS.map(t => t.status))].sort()].map(x => [x, x]);
+  for (const [id, v, options] of [["f-status", st, statuses], ["f-project", proj, Object.entries(PROJECTS)]]) {
+    options.forEach(([x, name]) => $(id).add(new Option(name, x)));
     $(id).value = v;
-    if ($(id).selectedIndex < 0) { $(id).value = ""; k === "status" ? st = "" : proj = "" }
+    if ($(id).selectedIndex < 0) { $(id).value = ""; id === "f-status" ? st = "" : proj = "" }
   }
   render(); dt.value = S("draft", ""); draft();
 }).catch(e => { rows.innerHTML = '<tr><td colspan="7" class="empty">The tasks could not be loaded. Reload the page.</td></tr>'; console.error(e) });

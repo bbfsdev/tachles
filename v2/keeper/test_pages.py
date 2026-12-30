@@ -30,13 +30,13 @@ M = Pages(path); BOTH, M.PAGES = M.PAGES, {"board": M.PAGES["board"]}  # the hou
 told, said = [], []
 M.on_page, M.on_event, M.bot_name = lambda *a: told.append(a), lambda text, words, loud: said.append(text), lambda: "a_bot"
 LINK = "https://claude.ai/artifact/Ab1"
-M.open("main", "task", "a", "Reply <b>to Dana</b>", "job", pri="P1", done_when="she has an answer")
+M.open("main", "project", "web", "The <i>site</i>", "job"); M.open("main", "task", "a", "Reply <b>to Dana</b>", "job", pri="P1", done_when="she has an answer")
 check("a bot that doesn't know the publisher gets none", not starts()); M.can_publish = True
 check("something to publish: it starts, once at a time", starts() and not starts(running=("main", PUBLISHER)))
 check("its key opens no mailbox", M.caller(M.publisher) is None)
 p = M.give_page(); t = json.loads(p["files"]["tasks.json"])
 check("the first time: all files, a new page", set(p["files"]) == {"index.html", "tasks.json", "closed.json", "at.json"} and p["slug"] is None and p["title"] == "Task board" and "sent" not in p)
-check("a task as the board shows it", t["bot"] == "a_bot" and json.loads(p["files"]["at.json"]) == time.strftime("%m-%d %H:%M", time.localtime(now[0])) and t["tasks"][0]["title"] == "Reply <b>to Dana</b>" and t["tasks"][0]["done"] == "she has an answer" and "key" not in t["tasks"][0])
+check("a task as the board shows it", t["bot"] == "a_bot" and json.loads(p["files"]["at.json"]) == time.strftime("%m-%d %H:%M", time.localtime(now[0])) and t["tasks"][0]["title"] == "Reply <b>to Dana</b>" and t["tasks"][0]["done"] == "she has an answer" and "key" not in t["tasks"][0] and t["projects"] == {"web": "The <i>site</i>"})
 check("what isn't a page's address is refused", not M.published("s1", "v1", "https://evil.example/artifact/Ab1") and not M.published("s 1", "v1", LINK) and not M.published(None, None, None) and not M.published(None, "v1", LINK) and not told)
 check("published: the owner gets its link", M.published("s1", "v1", LINK) and told == [("Task board", LINK)] and not M.published("s1", "v1", LINK))
 now[0] += GAP
