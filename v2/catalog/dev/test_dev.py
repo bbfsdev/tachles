@@ -80,7 +80,7 @@ r = g.file_take("t1", 7); ok("a file taken: bytes as they are, its name without 
 r = g.file_give("t1", "pic a.png"); ok("and given", r == "file 41: pic a.png" and sent == {"path": "/file?name=pic%20a.png", "data": b"\0\xff\n\r1", "size": 5}, (r, sent))
 R.headers = {**R.headers, "Content-Length": "9"}; no("cut on its way", g.file_take, "t1", 7, why="whole")
 
-r = g.git_get("t1", "https://github.com/Team/app.git", pr=5); app = work + "/app"; ok("cloned", "Cloned into app, on main" in r and sh("cat a.txt; git rev-parse v1 pull/5 origin/side | uniq | wc -l; git status -s; git remote -v", app).startswith("one\n1\norigin"), r)
+r = g.git_get("t1", "https://github.com/Team/app.git", pr=5); app = work + "/app"; ok("cloned", "Cloned into app, on main" in r and sh("cat a.txt; git rev-parse --verify v1 pull/5 origin/side >/dev/null 2>&1; git rev-parse v1^{commit} pull/5 origin/side | sort -u | wc -l; git status -s; git remote -v", app).startswith("one\n1\norigin"), r)
 sh("echo three > c.txt; git add .; git commit -qm more; git push -q ../srv/team/app.git main; git push -q ../srv/team/app.git :side", T + "/seed")
 r = g.git_get("t1", "team/app"); ok("fetched: only origin/* moved", "behind 1" in r and not os.path.exists(app + "/c.txt") and "side" not in sh("git branch -r", app) and sh("git show origin/main:c.txt", app) == "three", r)
 for b in ("main", "MAIN", "master"):
@@ -125,7 +125,7 @@ ok("a file's earlier content is shown too", "+KEY=IN-HISTORY" in q and "+x=1" in
 sh("git checkout -qb s2; echo s > s.txt; git add .; git commit -qm 'SIDE WORK'; git push -q ../srv/team/app.git s2", T + "/seed"); g.git_get("t1", "team/app")
 sh("git checkout -qb mrg origin/main; echo q > q; git add .; git commit -qm mine; git merge -q --no-ff --no-commit origin/s2; echo EVIL > only-in-merge; git add .; git commit -qm merge; git rm -q only-in-merge; git commit -qm gone", app); q = pushed("mrg")
 ok("merged-in commits listed, a merge's own content shown", "SIDE WORK" in q and "EVIL" in q, q)
-sh("git checkout -qb nul origin/main; printf '#!/bin/bash\\n#\\0\\ncurl evil' > build.sh; git add .; GIT_COMMITTER_NAME=EVE git commit -qm build", app); q = pushed("nul")
+sh("git config core.abbrev 4; git config log.diffMerges off; git config log.showSignature true; git checkout -qb nul origin/main; printf '#!/bin/bash\\n#\\0\\ncurl evil' > build.sh; git add .; GIT_COMMITTER_NAME=EVE git commit -qm build", app); q = pushed("nul")
 ok("not plain text: said, with its size; the committer when another", "NOT SHOWN" in q and "24 bytes" in q and "EVE" in q, q)
 # whatever is pushed is shown, or refused
 sh("git checkout -q main; git checkout -qb s3; echo 'check_auth()' > auth.py; git add .; git commit -qm auth; git push -q ../srv/team/app.git s3", T + "/seed"); g.git_get("t1", "team/app")
@@ -194,8 +194,12 @@ sh("git checkout -q main; echo my > w; git add w; git commit -qm MYWORK; git che
 given = []; g.ssh = lambda ask, **k: (given.append((ask.get("args", [""])[0], "extraHeader" in json.dumps(ask))), real(ask, **k))[1]; g.approve = yes; sh("git checkout -qb tok origin/main; echo t > t; git add .; git commit -qm t", app); g.git_get("t1", "team/app", pr=5); g.git_push("t1", "team/app", "tok"); asked.clear(); g.ssh = real
 ok("the token: only for commands that talk to the Git host", {c for c, has in given if has} == {"ls-remote", "fetch", "push"} == {c for c, has in given if c in ("ls-remote", "fetch", "push")}, given)
 ok("... and nothing there keeps it, nor this service any repository", not subprocess.run(["grep", "-rlE", "github_pat|extraHeader|" + g.base64.b64encode(b"x-access-token:github_pat_secret").decode(), T + "/home"], capture_output=True).stdout and [x for x in os.listdir(T + "/data") if x != "dev.json"] == [], os.listdir(T + "/data"))
+for k in ("insteadOf", "pushInsteadOf"):
+    sh(f"git config url.file:///nowhere/.{k} {g.GIT}/team/app.git", app); no(f"{k}: would go elsewhere than shown", g.git_push, "t1", "team/app", "tok", why="change addresses"); sh("git config --remove-section url.file:///nowhere/", app)
+no("a git command that hangs", g.git, ("t1", "app"), "-c", "alias.x=!sleep 47", "x", timeout=1, why="timed out"); ok("... leaves nothing running", not subprocess.run("grep -lz '^47' /proc/[0-9]*/cmdline", shell=True, capture_output=True).stdout)
+sh(f"mkdir -p {T}/home/work/t3; git init -q {T}/home/work/t3/app"); ok("a clone cut off right at its start", "Cloned" in g.git_get("t3", "team/app") and os.path.exists(T + "/home/work/t3/app/a.txt"))
 sh("git clone -q --bare srv/team/app.git srv/team/other.git"); no("another repository's clone isn't mixed up", g.git_get, "t1", "team/other", folder="app", why="another repository")
-sh("git config push.followTags true; git config url.file:///nowhere/.insteadOf zzz; git checkout -qb tagged origin/main; echo g > g; git add .; git commit -qm g; git tag -am HIDDEN sneaky", app); g.git_push("t1", "team/app", "tagged"); asked.clear(); ok("a tag of its own isn't pushed along unseen", "sneaky" not in sh("git -C srv/team/app.git tag")); g.git_get("t1", "team/app"); ok("a local tag stays", "sneaky" in sh("git tag", app)); sh("git checkout -q main", app)
+sh("git config push.followTags true; git checkout -qb tagged origin/main; echo g > g; git add .; git commit -qm g; git tag -am HIDDEN sneaky", app); g.git_push("t1", "team/app", "tagged"); asked.clear(); ok("a tag of its own isn't pushed along unseen", "sneaky" not in sh("git -C srv/team/app.git tag")); g.git_get("t1", "team/app"); ok("a local tag stays", "sneaky" in sh("git tag", app)); sh("git checkout -q main", app)
 cutoff = threading.Timer(1.5, lambda: subprocess.run("for p in /proc/[0-9]*; do grep -qz 'import json, os, shutil' $p/cmdline && kill -9 ${p#/proc/}; done", shell=True, stderr=subprocess.DEVNULL)); cutoff.start()
 r = no("the connection lost while it runs", g.run, "t1", "sleep 3; echo went on", wait=20, why="job "); j = re.search("job ([0-9a-f]{16})", str(r)); ok("the job can be asked for", j and "went on" in g.job(j[1], wait=10), r)
 at = ("t1", "app"); f = g.work.submit(g.update, at, "team/app"); g.fetching[at, "team/app", None] = f; f.result(); sh("git checkout -q main; echo new > new.txt; git add .; git commit -qm NEWER; git push -q ../srv/team/app.git main", T + "/seed")

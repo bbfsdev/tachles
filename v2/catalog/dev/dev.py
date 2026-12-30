@@ -66,6 +66,11 @@ THERE = r'''
 import json, os, shutil, signal, subprocess, sys, tempfile, time
 i, o, q = open(0, "rb", buffering=0), sys.stdout.buffer, None
 def out(**a): o.write(json.dumps(a).encode() + b"\n"); o.flush()
+def end(pid):
+    for s in (signal.SIGTERM, signal.SIGKILL):
+        try: os.killpg(pid, s)
+        except ProcessLookupError: break
+        time.sleep(1)
 def look(job, start, secs):
     d, end = os.path.join(jobs, job), time.time() + secs
     if not os.path.isdir(d): raise OSError("no such job")
@@ -89,7 +94,7 @@ def main():
         root = os.getuid() == 0 or bool({"docker", "wheel", "sudo", "root", "disk", "lxd"} & set(groups)) or shutil.which("sudo") and not subprocess.run(["sudo", "-n", "true"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
         try: boot = open("/proc/sys/kernel/random/boot_id").read()
         except OSError: boot = ""
-        out(root=bool(root), boot=boot, free=shutil.disk_usage(home).free, tools={x: bool(shutil.which(x)) for x in ("git", "docker", "node", "go", "npx")})
+        out(root=bool(root), boot=boot, free=shutil.disk_usage(home).free, tools={**{x: bool(shutil.which(x)) for x in ("docker", "node", "go", "npx")}, "git 2.41 or newer": bool(shutil.which("git")) and not subprocess.run(["git", "--attr-source=x", "version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode})
     elif do == "run":
         d = os.path.join(jobs, q["job"]); os.mkdir(d)
         open(d + "/cmd", "w").write(q["command"])
@@ -100,11 +105,7 @@ def main():
     elif do == "job":
         d = os.path.join(jobs, q["job"])
         if q["stop"] and os.path.isdir(d) and not os.path.exists(d + "/code"):
-            pid = int(open(d + "/pid").read())
-            for s in (signal.SIGTERM, signal.SIGKILL):
-                try: os.killpg(pid, s)
-                except ProcessLookupError: break
-                time.sleep(1)
+            end(int(open(d + "/pid").read()))
             open(d + "/code", "w").write("stopped")
         look(q["job"], q["start"], q["secs"])
     elif do == "put":
@@ -123,9 +124,11 @@ def main():
             shutil.copyfileobj(f, o, 1 << 20)
     elif do == "git":
         with tempfile.TemporaryFile() as f:  # a change can be huge
-            p = subprocess.run(["git", "-C", path, *q["args"]], input=q["input"].encode(), stdout=f, stderr=subprocess.PIPE, cwd=work, env={**os.environ, "GIT_CEILING_DIRECTORIES": work, **q["env"]}, timeout=q["secs"])
+            p = subprocess.Popen(["git", "-C", path, *q["args"]], stdin=subprocess.PIPE, stdout=f, stderr=subprocess.PIPE, cwd=work, env={**os.environ, "GIT_CEILING_DIRECTORIES": work, **q["env"]}, start_new_session=True)
+            try: why = p.communicate(q["input"].encode(), q["secs"])[1]
+            except subprocess.TimeoutExpired: end(p.pid); raise  # its helpers too: they have the token. Asked first, it takes its locks away
             size = f.seek(0, 2); f.seek(0)
-            out(code=p.returncode, why=p.stderr.decode(errors="replace")[-1500:], big=size > q["max"], size=min(size, q["max"]))
+            out(code=p.returncode, why=why.decode(errors="replace")[-1500:], big=size > q["max"], size=min(size, q["max"]))
             o.write(f.read(q["max"]))
 try: main()
 except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e: out(error=str(e)[:3000])
@@ -380,7 +383,7 @@ def branch_of(b):
 
 def git(at, *args, token=None, stdin="", timeout=60, most=5_000_000, ok=False, raw=False):
     """Git in a clone on the machine, with nobody's settings or hooks -> what it says. at: the task and its folder"""
-    conf = {"core.hooksPath": "/dev/null", "core.attributesFile": "/dev/null", "http.followRedirects": "false", "credential.helper": "", "gc.auto": "0", "core.quotePath": "true", "log.showRoot": "true", "i18n.logOutputEncoding": "UTF-8",
+    conf = {"core.hooksPath": "/dev/null", "core.attributesFile": "/dev/null", "http.followRedirects": "false", "credential.helper": "", "gc.auto": "0", "core.quotePath": "true", "log.showRoot": "true", "log.showSignature": "false", "core.abbrev": "auto", "i18n.logOutputEncoding": "UTF-8",
             "push.followTags": "false", "push.recurseSubmodules": "no", "push.gpgSign": "false",
             **({f"http.{GIT}/.extraHeader": "Authorization: Basic " + base64.b64encode(f"x-access-token:{token}".encode()).decode()} if token else {})}
     env = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": GIT.partition(":")[0], "GIT_ATTR_NOSYSTEM": "1", "GIT_NO_REPLACE_OBJECTS": "1", "LC_ALL": "C.UTF-8",
@@ -423,10 +426,13 @@ def update(at, repo, pr=None):
         head = branch_of(head[1]) if head else "main"
         if not git(at, "rev-parse", "--git-dir", ok=True):
             git(above, "init", "-q", "-b", head, at[1])
-            git(at, "remote", "add", "origin", url)
         of = git(at, "config", "--default", "", "--get", "remote.origin.url").strip()
-        if of and not re.search(rf"(^|[/:]){re.escape(repo)}(\.git)?/?$", of, re.I):  # else its origin/* would become another repository's
+        if not of:
+            git(at, "remote", "add", "origin", url)
+        elif not re.search(rf"(^|[/:]){re.escape(repo)}(\.git)?/?$", of, re.I):  # else its origin/* would become another repository's
             raise Refused(f"{at[1]} is a clone of another repository: give another folder")
+        if git(at, "config", "--get-regexp", r"^url\.", ok=True):  # a push would go elsewhere than the owner is shown
+            raise Refused(f"{at[1]}'s own git settings change addresses (url.*.insteadOf or pushInsteadOf): take them out first")
         host(at, repo, "fetch", "-q", "--prune", "--force", "--tags", "--no-recurse-submodules", url, "+refs/heads/*:refs/remotes/origin/*", timeout=1800)
         if pr:  # not under origin/: the next fetch would take it away
             host(at, repo, "fetch", "-q", "--no-tags", "--no-recurse-submodules", url, f"+refs/pull/{pr}/head:refs/remotes/pull/{pr}", timeout=600)
@@ -513,7 +519,7 @@ def git_push(task, repo, branch, folder=None, file=None):
     for x, stored in zip(ours, commits(at, ours)):
         if not PLAIN.fullmatch(stored):
             raise Refused(f"Commit {x[:10]} can't be shown as it is (a merge of more than two, another encoding than UTF-8, or unusual headers): make it anew")
-    if f" {EMPTY} " in git(at, "log", "-m", "--raw", "-t", "--no-abbrev", "--no-renames", "--format=", *new, timeout=120, most=20_000_000):
+    if f" {EMPTY} " in git(at, "log", "--diff-merges=separate", "--raw", "-t", "--no-abbrev", "--no-renames", "--format=", *new, timeout=120, most=20_000_000):
         raise Refused("A commit has an empty folder, which can't be shown: make it anew")
     log = re.sub(r"^(\w+ )([^\x01\n]*)\x01([^\x01\n]*)$", lambda m: m[1] + m[2] + (f", committed by {m[3]}" if m[2] != m[3] else ""),
                  git(at, "log", "--reverse", "--no-color", "--no-mailmap", "--format=%h %an <%ae>%x01%cn <%ce>%n%w(0,4,4)%B%w(0,0,0)", *new), flags=re.M)
@@ -543,7 +549,7 @@ def git_push(task, repo, branch, folder=None, file=None):
                 raise Refused("That file isn't this push as it is now: call git_push without a file")
         text = "\n".join(top)[:20000] + f"\n\nAll of it is in the file. THE CHANGE: {len(diff)} characters\n" + git(at, "diff", "--stat=100", *plain, base, sha)[:20000]
     approve(f"Push {branch} to {repo}", text, "Push", file)
-    host(at, repo, "push", "-q", "--no-verify", f"{GIT}/{repo}.git", f"{sha}:refs/heads/{branch}", timeout=60)  # these commits, whatever the branch there is by now; the host refuses one that isn't ahead
+    host(at, repo, "push", "-q", f"{GIT}/{repo}.git", f"{sha}:refs/heads/{branch}", timeout=60)  # these commits, whatever the branch there is by now; the host refuses one that isn't ahead
     return f"Pushed {sha[:10]} to {repo}, branch {branch}"
 
 
@@ -565,7 +571,7 @@ TOOLS = {n: (f, spec) for n, f, spec in [
     tool("file_write", "Write a text file there: all of it (text), or change one place (old -> new; old must be there exactly once).", file_write, ["path"], path=PATH, text=S, old=S, new=S),
     tool("file_take", "Put one of your files (its number) there.", file_take, ["file"], file=N, path=PATH),
     tool("file_give", "Get a file from there (a screenshot, a report): it becomes one of yours, with a number.", file_give, ["path"], path=PATH),
-    tool("git_get", "Clone a repository into your folder, or fetch its news into origin/* (never touches your branches or files). For what needs a sign-in: git there has none of its own.", git_get, ["repo"], repo=REPO, folder=FOLDER, pr={**N, "description": "Also this pull request, as pull/<number>"}),
+    tool("git_get", "Clone a repository into your folder, or fetch its news into origin/* (never touches your branches or files; a tag of yours with the name of one there becomes theirs). For what needs a sign-in: git there has none of its own.", git_get, ["repo"], repo=REPO, folder=FOLDER, pr={**N, "description": "Also this pull request, as pull/<number>"}),
     tool("git_push", "Push a branch you committed there, under the same name. Never the default branch, no force. The owner is shown the commits and the change and taps; don't ask them yourself first.", git_push, ["repo", "branch"], repo=REPO, branch=S, folder=FOLDER, file={**N, "description": "Only when an earlier answer said so"})]}
 
 
@@ -699,7 +705,7 @@ def owners(does, *args):
 
 def hello():
     r = ssh({"do": "hello"}, timeout=30)
-    lacks = [x for x in ("git", "docker", "node", "go", "npx") if not r["tools"].get(x)]
+    lacks = [x for x in ("git 2.41 or newer", "docker", "node", "go", "npx") if not r["tools"].get(x)]
     with open("/proc/sys/kernel/random/boot_id") as f:
         here = f.read() == r["boot"]
     return f"Connected as {cfg['user']} at {cfg['at']}, {'WITH' if r['root'] else 'without'} root. {int(r['free']) // 10 ** 9} GB free." + (f" Not installed there: {', '.join(lacks)}." if lacks else "") + (
