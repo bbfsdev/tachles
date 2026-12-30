@@ -73,6 +73,11 @@ g.began.at, g.began.call, g.began.session = time.time(), 'call-1', 'main'
 tool = lambda name, **a: g.mcp({'method': 'tools/call', 'params': {'name': name, 'arguments': a}})
 text = lambda r: ''.join(c.get('text', '') for c in r['content'])
 
+# before any sign-in: all of Zoom's tools are listed anyway, each says to connect
+r = g.mcp({'method': 'tools/list'}); names = [t['name'] for t in r['tools']]
+ok('0 not connected: Zoom\'s 8 tools and ours', len(names) == 9 and 'meeting_create' in names and names[-1] == 'zoom_download' and 'Connect' in r['tools'][0]['description'], names)
+r = tool('search_meetings'); ok('0 ... and a call says to connect', r.get('isError') and 'Connect' in text(r), r)
+
 # the sign-in
 def refused(f, *a, **k):
     try: f(*a, **k); return ''
@@ -96,6 +101,7 @@ ok('2 401: a new key once', g.access['token'] == f"a{Z['n']}" and g.cfg['refresh
 # Zoom's tools
 r = g.mcp({'method': 'tools/list'}); names = [t['name'] for t in r['tools']]
 ok('3 their tools and ours, ours once', names == ['search_meetings', 'delete_meeting', 'recordings_list', 'get_meeting_assets', 'zoom_download'] and r['tools'][-1] is g.DOWNLOAD, names)
+ok('3 the list is kept for later', [t['name'] for t in g.remembered()] == names[:-1])
 r = tool('search_meetings', q='sync')
 ok('4 known reading tools: free unless Zoom marks them a change', g.reads(g.zoom_tools()['recordings_list']) and not g.reads(g.zoom_tools()['get_meeting_assets']) and not g.reads(g.zoom_tools()['delete_meeting']))
 ok('4 reading: no question, the note first', not Z['asks'] and Z['calls'][-1] == {'name': 'search_meetings', 'arguments': {'q': 'sync'}} and r['content'][0]['text'] == g.NOTE and 'done search_meetings' in text(r), r)

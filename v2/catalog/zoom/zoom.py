@@ -473,6 +473,31 @@ DOWNLOAD = {"name": "zoom_download", "description": "Save one file of a Zoom clo
                             "kind": {"enum": list(KINDS), "description": "Default: audio, else video"}, "date": {**S, "description": "YYYY-MM-DD, for a recurring meeting"}, "job": {**S, "description": "A download that was still running"}}}}
 
 
+LISTED = os.environ.get("DATA", "/data") + "/tools.json"  # Zoom's last tool list (no secret): a chat that starts while Zoom can't be reached still sees all of them
+WAIT_TEXT = " Zoom isn't connected yet: the owner taps Connect in /extensions, Zoom."
+STUBS = [{"name": n, "description": d + WAIT_TEXT, "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": r}} for n, d, r in (
+    ("search_meetings", "Find meetings.", True), ("recordings_list", "List cloud recordings.", True), ("get_meeting_assets", "A meeting's assets: summary, transcript, recordings.", True),
+    ("get_recording_resource", "A recording's files.", True), ("meeting_create", "Schedule a meeting.", False), ("meeting_update", "Change a meeting.", False),
+    ("meeting_delete", "Delete a meeting.", False), ("in_meeting_control", "Control a running meeting.", False))]
+
+
+def remember(tools):
+    try:
+        with open(LISTED + ".new", "w") as f:
+            json.dump(tools, f)
+        os.replace(LISTED + ".new", LISTED)
+    except OSError:
+        pass
+
+
+def remembered():
+    try:
+        with open(LISTED) as f:
+            return [t for t in json.load(f) if isinstance(t, dict) and t.get("name") and t["name"] not in OWN]
+    except (OSError, ValueError):
+        return []
+
+
 def mcp(msg):
     method, params = msg.get("method"), msg.get("params") or {}
     if method == "initialize":
@@ -486,7 +511,9 @@ def mcp(msg):
         except (Refused, Locked) as e:
             print(f"tools/list: {e}")
             theirs = list(upstream["tools"].values())
-        return {"tools": theirs + [DOWNLOAD]}
+        if theirs:
+            remember(theirs)
+        return {"tools": (theirs or remembered() or STUBS) + [DOWNLOAD]}
     if method != "tools/call":
         return None
     began.at = time.time()
