@@ -7,10 +7,6 @@ services:
     build: { context: /v2/e2e/fakemachine }
     init: true
     ports: ["${BRIDGE:?}::22"]   # on Docker's own bridge: the keeper gets there as to any machine, the network around here doesn't
-  fakebastion:   # SSH too: the way to fakemachine for the bastion's step
-    build: { context: /v2/e2e/fakemachine }
-    init: true
-    ports: ["${BRIDGE:?}::22"]
   fakegit:
     build: { context: /v2/e2e/fakegit }
     init: true

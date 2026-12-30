@@ -1014,46 +1014,6 @@ def dev_forgets():
     assert DEV_TOKEN not in docker("logs", f"{P}-dev-dev-1") + docker("logs", f"{P}-dev-fakemachine-1")
 
 
-def dev_bastion():
-    """The machine only through a bastion: a key for its admin, both machines' keys compared, each one's refusal named."""
-    machine, jump = f"{P}-dev-fakemachine-1", f"{P}-dev-fakebastion-1"
-    def pick(b):
-        send("/extensions")
-        tap(said("Tap to turn on"), "^✓ Development$")
-        tap(said("^Development$"), b)  # not the watch's word that nothing is connected
-    real = lambda m: docker("exec", m, "ssh-keygen", "-lf", "/etc/ssh/ssh_host_ed25519_key.pub").split()[1]
-    lets_in = lambda m, line: docker("exec", "-u", "bob", m, "sh", "-c", 'mkdir -pm 700 ~/.ssh && printf "%s\\n" "$1" > ~/.ssh/authorized_keys', "x", line)
-    pick("^Bastion$")
-    said("^Bastion: The address of the machine")
-    send("fakemachine")
-    text = said("Send this to the bastion's admin")["params"]["text"]
-    line, own = re.search(r"^restrict,port-forwarding.*$", text, re.M)[0], re.search(r"^restrict ssh-ed25519.*$", text, re.M)[0]
-    pick("^Connect bastion$")
-    said("^Connect bastion: The bastion's address")
-    send(docker("port", jump, "22").split()[0])
-    said("^Connect bastion: Your user on the bastion")
-    send("bob")
-    assert real(jump) in said("The key of .* is SHA256:")["params"]["text"]
-    tap(said("Is it the same key"), "^Yes, the same$")
-    said("The bastion doesn't let this service in as bob")
-    lets_in(jump, line.replace("fakemachine:22", "elsewhere:22"))
-    pick("^Status$")
-    said("doesn't pass it on to fakemachine:22")
-    lets_in(jump, line)
-    lets_in(machine, own)
-    pick("^Status$")
-    said("The bastion works, and fakemachine:22 answers behind it")
-    said("The user on the machine itself")
-    send("bob")
-    assert real(machine) in said("The key of fakemachine:22 is SHA256:")["params"]["text"]
-    tap(said("Is it the same key"), "^Yes, the same$")
-    said("Connected as bob at fakemachine:22, without root, through ")
-    assert "bob" in dev("run", command="id -un")
-    assert "written" in dev("file_write", path="b.txt", text="x" * 60000) and docker("exec", machine, "sh", "-c", "cat /home/bob/work/main/b.txt | wc -c").strip() == "60000"
-    assert docker("exec", jump, "sh", "-c", "ls -A /home/bob").split() == [".bash_logout", ".bashrc", ".profile", ".ssh"]  # nothing of it lies there
-    dev_forgets()
-
-
 def dev_files():
     """The owner's file to the machine, and one from there back to the chat's session."""
     ctl("file", token=AT, name="list.txt", content="milk and eggs", more={"caption": "keep this"})
@@ -2000,7 +1960,6 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("Development, the passphrase: what it keeps is encrypted, locked after a restart, nothing lost", dev_locked),
         ("Development, commands: output, a long job, stopping it, files; another machine in its place is refused", dev_runs),
         ("Development, Forget all: keys and tokens are gone", dev_forgets),
-        ("Development through a bastion: a key for its admin, both keys compared, what is refused by which; Forget all", dev_bastion),
     ],
     "files-dev": [
         ("Development turned on, connected to the address the owner types, only with the machine's key confirmed and ours let in; not to another", dev_connected),

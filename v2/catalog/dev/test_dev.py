@@ -22,7 +22,7 @@ T = tempfile.mkdtemp()
 for d in ("data", "home", "bin", "srv/team"):
     os.makedirs(f"{T}/{d}")
 with open(f"{T}/bin/ssh", "w") as f:  # the last argument is what would run there
-    f.write(f'#!/bin/bash\nprintf "%s\\n" "$@" > {T}/args\nif grep -qx -- -W {T}/args; then cp {T}/args {T}/args-W; cat {T}/W; cat {T}/W-err >&2; exit; fi\ncase "$*" in *Authentications=none*) a=$(sed -n "s/^HostKeyAlias=//p" {T}/args); echo "$a $(cat {T}/$a-is)" > "$(sed -n "s/^UserKnownHostsFile=//p" {T}/args)"; exit;; esac\nexport HOME={T}/home GIT_CONFIG_GLOBAL={T}/gitconfig\nexec bash -c "${{@: -1}}"\n')
+    f.write(f'#!/bin/bash\nprintf "%s\\n" "$@" > {T}/args\nexport HOME={T}/home GIT_CONFIG_GLOBAL={T}/gitconfig\nexec bash -c "${{@: -1}}"\n')
 os.chmod(f"{T}/bin/ssh", 0o755)
 os.environ.update(KEEPER=f"http://127.0.0.1:{srv.server_port}", DATA=T + "/data", GIT_BASE=f"file://{T}/srv", ADMIN_TOKEN="admin-token", PATH=f"{T}/bin:" + os.environ["PATH"])
 sh = lambda c, d=T: subprocess.run(c, shell=True, check=True, cwd=d, capture_output=True, text=True, env={**os.environ, "GIT_CONFIG_GLOBAL": T + "/gitconfig"}).stdout.strip()
@@ -244,38 +244,20 @@ call = lambda session, name="run", **a: g.mcp({"method": "tools/call", "params":
 ok("locked: the assistant is told", call("main", command="true").startswith("Locked: type your passphrase")); says["key"] = K1; g.cfg.save(host="ssh-ed25519 AAAA", at="box:22", user="bob"); pub = g.key(); ok("the key: only encrypted on the disk, in memory for ssh", "PRIVATE" in g.cfg["key"] and pub == g.key() and b"PRIVATE" not in raw() and not subprocess.run(["grep", "-rl", "PRIVATE", T + "/data"], capture_output=True).stdout)
 os.remove(T + "/bin/sudo")
 ok("each session has its folder", all(call(s, command="pwd").split("\n")[1] == f"{T}/home/work/{d}" for s, d in (("main", "main"), ("website", "website"), ("website/fix-login", "website_fix-login"))), call("website/fix-login", command="pwd"))
-full = lambda self: (_ for _ in ()).throw(OSError(28, "full")); w, g.Kept.write = g.Kept.write, full; h = g.cfg["host"]; g.now_key.update(seen="bob box:22 BBBB", new=dict(host="ssh-ed25519 BBBB", at="box:22", user="bob")); g.trust("Yes, the same", "bob other:22 BBBB"); ok("an older question's Yes confirms nothing", g.cfg["host"] == h and g.now_key); g.owners(g.trust, "Yes, the same", "bob box:22 BBBB"); ok("a machine that couldn't be saved isn't connected", not g.cfg["host"]); g.Kept.write = w; g.save(host=h)
-ok("ssh's files", stat.S_IMODE(os.stat(g.RAM + "/machine").st_mode) == 0o600 and g.RAM.startswith("/dev/shm/"))
+full = lambda self: (_ for _ in ()).throw(OSError(28, "full")); w, g.Kept.write = g.Kept.write, full; h = g.cfg["host"]; g.now_key.update(host="ssh-ed25519 BBBB", at="box:22", user="bob"); g.trust("Yes, the same", "bob other:22 BBBB"); ok("an older question's Yes confirms nothing", g.cfg["host"] == h and g.now_key); g.owners(g.trust, "Yes, the same", "bob box:22 BBBB"); ok("a machine that couldn't be saved isn't connected", not g.cfg["host"]); g.Kept.write = w; g.save(host=h)
+ok("ssh's files", stat.S_IMODE(os.stat(g.RAM + "/key").st_mode) == 0o600 and g.RAM.startswith("/dev/shm/"))
 for s in (None, "", "../x", "a/b/c", "a_b", "/a", "A", "a\n"):
     ok(f"no session: {s!r}", "Only the assistant's sessions" in call(s, command="true"))
 ok("nor by its own word", "Wrong arguments" in call("main", command="true", task="website")); r = call("main", command="echo hi; sleep 1; echo ho", wait=0); ok("a job", "ho" in call("main", "job", job=re.search("job ([0-9a-f]{16})", r)[1], wait=9), r)
 
-# behind a bastion
-g.forget(); K, B = "ssh-ed25519 " + "A" * 44, "ssh-rsa " + "B" * 44
-def W(out="", err=""):
-    for n, t in (("W", out), ("W-err", err), ("machine-is", K), ("bastion-is", B)):
-        with open(f"{T}/{n}", "w") as f: f.write(t + "\n")
-act = lambda f, *a: g.owners(f, *a)["next"]
-W("SSH-2.0-x"); ok("a bastion needs its key first", "Tap Bastion first" in act(g.bastion_connect, "jump.example.com", "ann")["text"])
-g.compare(K, "old:22", "bob", {"host": K, "at": "old:22", "user": "bob"}); r = act(g.bastion, "192.0.2.5")["text"]; ok("an older question's Yes doesn't go past the bastion", act(g.trust, "Yes, the same", f"bob old:22 {K.split()[1]}")["text"] == "Not connected." and not g.cfg.get("host")); ok("for its admin: a key of its own, only to that machine", f'restrict,port-forwarding,permitopen="192.0.2.5:22",permitlisten="localhost:1",command="/bin/false" {g.cfg["bastion_pub"]}' in r and "restrict " + g.cfg["pub"] in r and g.cfg["pub"] != g.cfg["bastion_pub"] and "PRIVATE" not in r and g.bastion("192.0.2.5")["next"]["text"] == r, r)
-ok("Status shows it again", act(g.status)["text"] == r); ok("not past the bastion", all("through a bastion" in act(g.connect, a, "bob")["text"] for a in ("192.0.2.5", "other")) and "isn't connected yet" in act(g.machine_behind, "bob")["text"])
-r = act(g.bastion_connect, "jump.example.com:2222", "ann"); ok("the bastion's key is compared", "ssh_host_rsa_key" in r["text"] and "bastion" not in g.cfg); r = act(g.trust, "Yes, the same", r["action"]["args"]["seen"]); ok("the bastion works: on to the machine", "answers behind it" in r["text"] and r["action"] is g.BEHIND, r)
-a = open(T + "/args-W").read().split("\n"); ok("ssh to the bastion: its key, its port, only passing on", a[a.index("-i") + 1] == g.RAM + "/bastion" and "Port=2222" in a and a[a.index("-W") + 1:][:3] == ["192.0.2.5:22", "--", "ann@jump.example.com"] and "StrictHostKeyChecking=yes" in a and "HostKeyAlgorithms=rsa-sha2-512,rsa-sha2-256" in a and open(g.RAM + "/bastion").read() == g.cfg["bastion_key"], a)
-for err, says_ in (("Permission denied (publickey)", "doesn't let this service in as ann"), ("channel 0: open failed: administratively prohibited: open failed", "doesn't pass it on"), ("channel 0: open failed: connect failed: No route", "can't reach 192.0.2.5:22"), ("Unauthorized access is prohibited\n" * 200 + "channel 0: open failed: connect failed: No route", "can't reach"), ("Host key verification failed", "BASTION'S KEY IS ANOTHER"), ("", "doesn't answer")):
-    W(err=err); r = act(g.status); ok(f"the bastion: {err[-60:]!r}", says_ in r["text"] and r["action"] is g.STATUS and says_ in act(g.machine_behind, "bob")["text"], r)
-W("SSH-2.0-x"); r = act(g.machine_behind, "bob"); ok("the machine's key is compared too", "The key of 192.0.2.5:22" in r["text"] and r["action"]["args"]["seen"].startswith("bob ")); r = act(g.trust, "Yes, the same", r["action"]["args"]["seen"]); ok("connected through it", "Connected as bob at 192.0.2.5:22" in r["text"] and "through jump.example.com:2222" in r["text"], r)
-a = open(T + "/args").read(); ok("each call goes through it", " -W 192.0.2.5:22 -- ann@jump.example.com" in a and "CONNECT" in a and "hi" in call("main", command="echo hi"), a)
-r = act(g.bastion_connect, "new.example.com", "ann"); ok("No to another bastion: how to get back", "type its address again" in act(g.trust, "No", r["action"]["args"]["seen"])["text"] and g.cfg["bastion"]["at"] == "jump.example.com:2222"); W("SSH-2.0-x"); B = "ssh-rsa " + "C" * 44; W("SSH-2.0-x"); ok("another key in the bastion's place", "ANOTHER ONE NOW" in act(g.bastion_connect, "jump.example.com:2222", "ann")["text"] and "Another machine is a copy" in act(g.bastion, "192.0.2.6")["text"])
-g.forget(); ok("Forget all: the bastion's too", g.cfg == {} and not os.listdir(g.RAM))
-
 # the owner's own key, from the server's command line
 web = g.ThreadingHTTPServer(("127.0.0.1", 8000), g.H); threading.Thread(target=web.serve_forever, daemon=True).start()
-sh("ssh-keygen -q -t rsa -b 2048 -N '' -C mine -f own; ssh-keygen -q -t ed25519 -N secret -f shut"); own = open(T + "/own").read(); g.bastion("192.0.2.5"); made = g.cfg["pub"]
-def push(to, text):
-    p = subprocess.run([sys.executable, "-B", g.__file__, "key", *to], input=text, capture_output=True, text=True); return p.returncode, p.stdout + p.stderr
-code, r = push(["bastion"], own.replace("\n", "\r\n")); ok("own key for the bastion: only its public half is shown", code == 0 and "ssh-rsa " in r and "PRIVATE" not in r and g.cfg["bastion_key"] == own and g.cfg["bastion_pub"].split()[:2] == open(T + "/own.pub").read().split()[:2] and g.cfg["bastion_pub"] in g.setup() and g.cfg["pub"] == made, r)
-g.files(); ok("... ssh uses it, on the disk only encrypted", open(g.RAM + "/bastion").read() == own and b"PRIVATE" not in raw()); ok("... and for the machine", push(["machine"], own)[0] == 0 and g.cfg["key"] == own)
-for to, text, why in ((["machine"], open(T + "/shut").read(), "has a passphrase"), (["machine"], open(T + "/own.pub").read(), "isn't an SSH private key"), (["machine"], "", "isn't an SSH private key"), (["other"], own, "machine or bastion"), ([], own, "machine or bastion")):
-    code, r = push(to, text); ok(f"not taken: {why}", code == 1 and why in r and g.cfg["key"] == own, r)
+sh("ssh-keygen -q -t rsa -b 2048 -N '' -C mine -f own; ssh-keygen -q -t ed25519 -N secret -f shut"); own = open(T + "/own").read(); made = g.key()
+def push(text):
+    p = subprocess.run([sys.executable, "-B", g.__file__, "key"], input=text, capture_output=True, text=True); return p.returncode, p.stdout + p.stderr
+code, r = push(own.replace("\n", "\r\n")); ok("own key: only its public half is shown", code == 0 and "ssh-rsa " in r and "PRIVATE" not in r and g.cfg["key"] == own and g.cfg["pub"].split()[:2] == open(T + "/own.pub").read().split()[:2] and g.cfg["pub"] in g.setup() and g.cfg["pub"] != made, r)
+call("main", command="true"); ok("... ssh uses it, on the disk only encrypted", open(g.RAM + "/key").read() == own and b"PRIVATE" not in raw())
+for text, why in ((open(T + "/shut").read(), "has a passphrase"), (open(T + "/own.pub").read(), "isn't an SSH private key"), ("", "isn't an SSH private key")):
+    code, r = push(text); ok(f"not taken: {why}", code == 1 and why in r and g.cfg["key"] == own, r)
 ok("not in the menu", "own-key" not in json.dumps(g.FEATURES)); g.forget(); ok("Forget all: own keys too", g.cfg == {} and g.key() != made and "PRIVATE" in g.cfg["key"] != own)
 sys.exit(bool(bad))

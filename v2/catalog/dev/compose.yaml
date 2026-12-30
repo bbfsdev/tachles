@@ -1,5 +1,5 @@
 # Code and demos: over SSH, on a machine the owner names, as a user they choose there; another machine is a copy. The key is made here and stays on this
-# service's volume, encrypted, as do Git's tokens (your own key instead, only from the server: docker exec -i <container> python3 /dev.py key machine|bastion < file); each push waits for the owner's tap. Status shows what goes to the machine.
+# service's volume, encrypted, as do Git's tokens (your own key instead, only from the server: docker exec -i <container> python3 /dev.py key < file); each push waits for the owner's tap. Status shows what goes to the machine.
 name: ${PROJECT:-tachles-v2}-dev
 services:
   dev:
