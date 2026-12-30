@@ -66,6 +66,7 @@ TEXT_MAX = 50_000  # characters, what a question shows in full
 asks = {}  # open Allow/Deny questions: id -> Queue(1); a tap or the timeout pops it, the first one wins
 svc_slots, svc_quiet = {}, {}  # open questions: one per service, three per session of the assistant; (path, service) -> until when it is refused: no answer 10 minutes, an offer 1
 svc_asked = {}  # service -> when it asked the question that got no answer
+svc_denied = {}  # (service, what about) -> when the owner tapped its Deny: for an hour, or until they write, not asked again
 spoke = {}  # session -> when the owner last wrote to it
 WROTE = "wrote"  # instead of a tap: the owner wrote to the session that waits for it
 INSTALLER = "http://installer:8081"
@@ -1571,11 +1572,19 @@ class Svc(Base):
         body = self.rfile.read(min(n, 20000 if self.path == "/offer" else 1_000_000)).decode(errors="replace")  # first: a slow one can't pass the pause below
         me, _ = self.of_call()
         callers = [me] if me else [a for service, a, _ in list(calls.values()) if service == name]
-        if self.path == "/ask" and any(spoke.get(w, 0) > svc_asked.get(name, 0) for a in callers for w in (a, a if MAIL.at(a)["topic"] else "main")):
-            svc_quiet.pop(("/ask", name), None)  # the owner wrote since, in the chat where it asks: "send it again"
+        wrote = max((spoke.get(w, 0) for a in callers for w in (a, a if MAIL.at(a)["topic"] else "main")), default=0)  # in the chat where it asks
+        hour = lambda t: time.strftime("%H:%M", time.localtime(t))  # the owner's
+        deny = about = None
+        if self.path == "/ask":
+            with contextlib.suppress(ValueError, TypeError, KeyError):  # what isn't right: ask says so
+                req = json.loads(body)
+                deny, about = req["deny"], (name, str(req["about"])[:300])
+            if (no := svc_denied.get(about, 0)) > max(wrote, time.time() - 3600):
+                return self.reply(429, json.dumps({"refused": "denied", "asked": hour(no)}).encode())
+        if self.path == "/ask" and wrote > svc_asked.get(name, 0):
+            svc_quiet.pop(("/ask", name), None)  # the owner wrote since: "send it again"
         if svc_quiet.get((self.path, name), 0) > time.time():  # the owner didn't answer its last question, or just got an offer: not again for a while
-            hour = lambda t: time.strftime("%H:%M", time.localtime(t))  # the owner's; until: rounded up
-            return self.reply(429, json.dumps({"refused": "unanswered", "until": hour(svc_quiet["/ask", name] + 59), "asked": hour(svc_asked[name])}).encode() if self.path == "/ask" else b"")
+            return self.reply(429, json.dumps({"refused": "unanswered", "until": hour(svc_quiet["/ask", name] + 59), "asked": hour(svc_asked[name])}).encode() if self.path == "/ask" else b"")  # until: rounded up
         if self.path == "/offer":
             svc_quiet["/offer", name] = time.time() + 60  # now, not once sent: offers sent at the same time count too
         try:
@@ -1584,8 +1593,11 @@ class Svc(Base):
             title = name
         if self.path == "/offer":
             return self.offer(name, title, body)
-        if self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began, most=300, asker=(name, me), **(thread(me) if me else {})) is None:
+        choice = self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began, most=300, asker=(name, me), **(thread(me) if me else {}))
+        if choice is None:
             svc_asked[name], svc_quiet["/ask", name] = began, time.time() + 600
+        elif about and type(choice) is int and choice == deny:
+            svc_denied[about] = time.time()
 
     def offer(self, name, title, body):
         """{title, action: {name, title, args}}, an action as in an answer's buttons -> a button for it in the assistant's

@@ -333,6 +333,7 @@ def new_site_asks():
     ask_for_new_site("www.iana.org", "^Deny$", False)  # Just once was for once
     start_over()
     assert "didn't allow" in mcp("browse", {"url": "https://www.iana.org/"}).get("error", "")
+    assert not asked_about("iana.org"), "asked again after Deny"
     ask_for_new_site("example.org", "^Allow this site$", True)
     assert listed("example.org"), "Allow wasn't saved"
     start_over()

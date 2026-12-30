@@ -77,6 +77,9 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   still open, 429 `{"refused": "unanswered", "asked": "10:56", "until": "11:09"}` (the owner's local time) for 10 minutes after one got no answer,
   unless the owner has written since to the session that calls ("send it again"): so tell the assistant to try again when they write, not before.
   If they write to the session that called instead of tapping, the question closes at once: `{"choice": null, "wrote": true}` (= not done; the next call may ask again).
+  Don't keep a "not again" of your own: the keeper is the one place that decides when not to ask. For a question that may come again (a site), add `"about": "<what>"` and
+  `"deny": <index>`: after a tap on that option the same `about` gets 429 `{"refused": "denied", "asked": "03:29"}` for an hour, or until the owner writes to the session that calls.
+  Say what happened: not answered isn't a no.
   Pass on the call's `X-Call` header: then the question shows in that session's own topic, if it has one, and only words to that session close it. For approvals such as "may the assistant read this new
   site?"; every question comes to the owner in one place, under the service's title.
   - `"text"`: before a change, all of what will be done (up to 50,000 characters, more is a 400): shown exactly, each line marked `│`, hidden characters

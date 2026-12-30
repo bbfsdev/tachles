@@ -236,6 +236,16 @@ for n in ("quiet", "other"): K["MAIL"].run("INSERT INTO addresses (address, type
 check("no answer, then the owner writes: asks again, but only once more by itself", again("main", "main") == (429, 200, 429))
 check("... they wrote to another session, or not at all: still refused", again("main", "main/other") == again("main", None) == (429, 429, 429))
 check("... a task without a topic asks in the main chat: words there count", again("main/quiet", "main") == (429, 200, 429))
+# the owner's Deny: the same thing isn't asked again until they write; another thing is; without about nothing is kept
+def denied(about, choice=1):
+    K["choose"] = lambda *a, **k: choice; K["calls"]["c"] = "fake", "main", ()
+    r = ask("ADM", {"title": "Read it?", "options": ["Yes", "Deny"], "deny": 1, **({"about": about} if about else {})})[0]; K["calls"].clear(); return r
+real_choose = K["choose"]; K["spoke"].clear(); r = denied("a.example"), denied("a.example")
+check("Deny: not asked again, and why", r == (200, 429) and re.fullmatch(r'{"refused": "denied", "asked": "\d\d:\d\d"}', refused[0].decode()))
+check("... another site is asked", denied("b.example", 0) == 200); K["wrote"]("main/other"); check("... words to another session don't count", denied("a.example") == 429)
+K["wrote"]("main"); check("... the owner writes: asked again, then not by itself", (denied("a.example"), denied("a.example")) == (200, 429))
+K["svc_denied"]["fake", "a.example"] -= 3601; check("... or an hour later; Yes keeps nothing", (denied("a.example", 0), denied("a.example", 0)) == (200, 200)); check("... without about: always asked", (denied(None), denied(None)) == (200, 200))
+K["choose"] = real_choose; K["svc_denied"].clear(); K["spoke"].clear()
 waits = []; real_choose = K["choose"]; K["choose"] = lambda t, o, wait, **k: waits.append(round(wait)) or 0
 for w in (300, 999, None): ask("ADM", {"title": "Long?", "wait": w, "options": ["Send"]})
 K["choose"] = real_choose; check("a service may give the owner 5 minutes, not more; 2 if it doesn't say", waits == [300, 300, 120])
