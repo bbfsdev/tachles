@@ -630,8 +630,118 @@ def file_read(file, range=None, start=0):
     elif re.match(r"text/|application/(json|xml|yaml|x-yaml|javascript|x-sh|sql|x-subrip)", kind) and int(f.get("size", 0)) < 10_000_000:
         text = call("GET", f"{DRIVE}/files/{f['id']}?alt=media&supportsAllDrives=true", raw=True).decode("utf-8-sig", "replace")
     else:
-        raise Refused(f"{file_line(f)}\nIt isn't text, so it can't be read here")
+        raise Refused(f"{file_line(f)}\nIt isn't text, so it can't be read here: file_download saves it as a file number (audio to to_text, and so on)")
     return NOTE + head + cut(text, start)
+
+
+# --- downloads: a Drive file as it is, to a file number (to transcribe, cut, show or send)
+
+BIG, TMP, WAIT = 1_000_000_000, os.environ.get("DATA", "/data") + "/tmp", 150  # BIG: the keeper's limit for one file; WAIT: seconds of a call spent waiting for it
+jobs = {}  # downloads that outlast a call: id -> their state
+AS_PDF = {APP + k for k in ("document", "presentation", "spreadsheet", "drawing")}
+
+
+def fetch(url, job, again=True):
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key()}"})
+    try:
+        r = web.open(req, timeout=60)
+    except urllib.error.HTTPError as e:
+        if e.code == 401 and again:
+            key(new=True)
+            return fetch(url, job, False)
+        raise Refused(f"Google answered {e.code}" + {403: ": the owner's account may not download it (its owner can turn downloads off)", 404: ": no such file, or not shared with the owner"}.get(e.code, "")) from None
+    with r, open(os.open(job["path"], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:
+        while chunk := r.read(1 << 20):
+            job["got"] += len(chunk)
+            if job["got"] > BIG:
+                raise Refused(f"The file is over the {BIG // 10**6} MB limit")
+            out.write(chunk)
+    if job["size"] and job["got"] != job["size"]:
+        raise Refused(f"The download was cut short ({job['got']} of {job['size']} bytes): try again")
+
+
+def run(job, url):
+    try:
+        fetch(url, job)
+    except Refused as e:
+        job["error"] = str(e)
+    except Exception as e:  # noqa: BLE001 - said, not lost
+        job["error"] = f"The download failed ({type(e).__name__})"
+    job["done"] = time.time()
+
+
+def keep(job):
+    """The file to the keeper, for the session that called -> its number"""
+    if not getattr(began, "call", None):
+        raise Refused("Files go only with a call from the assistant")
+    with open(job["path"], "rb") as f:
+        req = urllib.request.Request(f"{KEEPER}/file?name={urllib.parse.quote(job['name'], safe='')}", f, {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}", "X-Call": began.call, "Content-Length": str(job["got"])})
+        try:
+            with web.open(req, timeout=200) as r:
+                return int(r.read(100))
+        except urllib.error.HTTPError as e:
+            raise Refused({413: "The file is too big, or the keeper has no room"}.get(e.code, f"The keeper answered {e.code} for the file")) from None
+        except (OSError, ValueError, http.client.HTTPException):
+            raise Refused("The file didn't get through to the keeper") from None
+
+
+def handed(job, jid):
+    jobs.pop(jid, None)
+    try:
+        if job.get("error"):
+            raise Refused(job["error"])
+        number = keep(job)
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(job["path"])
+    return json.dumps({"file": number, "name": job["name"], "bytes": job["got"]}, ensure_ascii=False)
+
+
+def sweep():
+    """What was left for over a day goes"""
+    for jid, job in list(jobs.items()):
+        if job.get("done") and job["done"] < time.time() - 86400:
+            jobs.pop(jid, None)
+    os.makedirs(TMP, exist_ok=True)
+    busy_paths = {j["path"] for j in jobs.values()}
+    for n in os.listdir(TMP):
+        with contextlib.suppress(OSError):
+            if f"{TMP}/{n}" not in busy_paths and os.path.getmtime(f"{TMP}/{n}") < time.time() - 86400:
+                os.remove(f"{TMP}/{n}")
+
+
+def file_download(file=None, job=None):
+    sweep()
+    if job is not None:
+        j = jobs.get(str(job))
+        if not j or j["session"] != getattr(began, "session", None):
+            raise Refused("No such download for this session")
+        if not j.get("done"):
+            return f"Still downloading: {j['got'] // 10**6} MB so far. Call file_download with job={said(str(job))} again in a minute or two."
+        return handed(j, str(job))
+    f = file_about(file)
+    if to := (f.get("shortcutDetails") or {}).get("targetId"):
+        f = file_about(to)
+    kind, name = kind_of(f), re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", f.get("name") or "file").strip(" .")[:150] or "file"
+    if f["mimeType"] in AS_PDF:  # Google's own files have no bytes of their own: as a PDF (Google exports up to 10 MB)
+        url, size, name = f"{DRIVE}/files/{f['id']}/export?mimeType=application/pdf", 0, name + ".pdf"
+    elif f["mimeType"].startswith(APP):
+        raise Refused(f"{file_line(f)}\nA {kind} can't be downloaded; file_read reads it")
+    else:
+        url, size = f"{DRIVE}/files/{f['id']}?alt=media&supportsAllDrives=true&acknowledgeAbuse=false", int(f.get("size") or 0)
+        if size > BIG:
+            raise Refused(f"The file is {size // 10**6} MB, over the {BIG // 10**6} MB limit")
+    jid = secrets.token_hex(4)
+    j = {"path": f"{TMP}/{jid}.part", "name": name, "size": size, "got": 0, "session": getattr(began, "session", None)}
+    t = threading.Thread(target=run, args=(j, url), daemon=True)
+    t.start()
+    t.join(max(0.5, began.at + WAIT - time.time()))
+    if j.get("done"):
+        return handed(j, jid)
+    if not j["session"]:
+        raise Refused("The download takes longer than this call, and no session called to take it later. Not done.")
+    jobs[jid] = j
+    return f"Still downloading ({j['got'] // 10**6} of {size // 10**6 or '?'} MB): call file_download with job={said(jid)} in a minute or two. Only this session can take it."
 
 
 def paragraphs(x):
@@ -1021,6 +1131,7 @@ TOOLS = {n: (f, spec) for n, f, spec in [
          repeats={**L, "description": "E.g. RRULE:FREQ=WEEKLY;COUNT=5"}, video=B, other={"type": "object", "description": "The API's reminders, colorId, transparency, visibility, guestsCan..."}, answer={"enum": ["accepted", "declined", "tentative"]}, tell={**B, "description": "Google mails the guests (default: yes)"}),
     tool("files_search", "Search the owner's Drive in Drive's own search words, e.g. fullText contains 'budget' and mimeType = 'application/vnd.google-apps.document' and trashed = false. The newest first.", files_search, [], query=S, limit=N, page=S),
     tool("file_read", "Read a file of Drive: a doc as markdown, a sheet's rows, the text of slides, a text file, a folder's list.", file_read, ["file"], file=FILE_ID, range={**S, "description": "Of a sheet, e.g. Tab!A1:D50; else its whole first tab"}, start=N),
+    tool("file_download", "Save a Drive file as it is (audio, video, a PDF, a picture...; Google's own docs, sheets and slides as a PDF) and get its file number, to transcribe, cut, show or send. A big one: it answers with a job; call again with job.", file_download, [], file=FILE_ID, job={**S, "description": "To take a download that took longer than its call"}),
     tool("file_create", "Make a new file in Drive." + ASKS, file_create, ["kind", "name"], kind={"enum": ["doc", "sheet", "slides", "folder", "text"]}, name=S, content={**S, "description": "doc: markdown; sheet: CSV; text: as it is; slides: made empty, filled with api"}, folder={**FILE_ID, "description": "The folder's id or link (default: My Drive)"}),
     tool("doc_change", "Replace texts in a Google Doc, everywhere they are in it, or add plain text at its end. For styles, tables and pictures: api, /docs/<id>:batchUpdate." + ASKS, doc_change, ["file"], file=FILE_ID,
          replace={"type": "array", "items": {"type": "object", "required": ["find", "with"], "properties": {"find": {**S, "description": "Exactly as in the doc, within one paragraph, without markdown's signs"}, "with": S}}}, append=S),
@@ -1478,7 +1589,7 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(401)
             if "id" not in body:
                 return self.reply(202)
-            began.call = self.headers.get("X-Call")
+            began.call, began.session = self.headers.get("X-Call"), self.headers.get("X-Session")
             r = mcp(body)
             return self.reply(200, {"jsonrpc": "2.0", "id": body["id"], **({"error": {"code": -32601, "message": "no such method"}} if r is None else {"result": r})})
         if not self.may("ADMIN_TOKEN"):

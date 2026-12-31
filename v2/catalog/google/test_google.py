@@ -166,7 +166,7 @@ r=g.chats(); ok('chats','spaces/B | "Bo <bo@x.io>" | direct message' in r,r); r=
 g.labels=lambda:{}; g.calendars=lambda:[]; ok('chat options',[x['name'] for x in g.options()][-4:]==['Chat: all direct messages and groups','Chat: Dev','Chat: Off','Chat: Old'],g.options())
 # parts
 names=lambda:{t['name'] for t in g.mcp({'method':'tools/list'})['tools']}; all_=names(); g.cfg.update(refresh=None,without=[]); g.turn(['calendar','files']); n=names()
-ok('parts: tools',n=={'events','free','event_change','files_search','file_read','file_create','doc_change','sheet_change','file_change','api'} and len(all_)==len(g.TOOLS),n)
+ok('parts: tools',n=={'events','free','event_change','files_search','file_read','file_download','file_create','doc_change','sheet_change','file_change','api'} and len(all_)==len(g.TOOLS),n)
 use=lambda n,**a:g.mcp({'method':'tools/call','params':{'name':n,'arguments':a}}); ok('parts: refused',all('turned' in str(x) and x['isError'] for x in (use('mail_search',query='x'),use('chats'),use('api',method='GET',path='/gmail/labels'),use('api',method='GET',path='/people/people/me'))) and 'turned' not in str(use('api',method='GET',path='/docs/x')))
 g.cfg.update(client='c'); q=g.link()['next']['text']; ok('parts: sign-in asks for them only','auth%2Fdrive' in q and 'userinfo.email' in q and 'gmail' not in q and 'chat' not in q,q); g.cfg['scopes']=[x for x,(w,p) in g.SCOPES.items() if p in (None,'calendar','files')]; ok('parts: nothing missing','every' in g.lacks())
 g.cfg['places']={'SENT':5.0,'spaces/A':6.0,'c':7.0}; ok('parts: list',[x['id'] for x in g.options()]==[],g.options()); g.pick(['c2']); ok('parts: ticks of what is off are kept',set(g.cfg['places'])=={'SENT','spaces/A','c2'} and g.cfg['places']['SENT']==5.0,g.cfg['places'])
@@ -196,4 +196,21 @@ ok('asking: whose call',set(calls)=={'c1'},calls); g.web.open=real
 g.cfg['me']='me@example.com'; g.approve=lambda *a:asked.append(a); asked.clear(); real=g.get; g.call=lambda *a:(sent.append(a),{'id':'1'})[1]
 g.get=lambda u,**q:{'sendAs':[{'sendAsEmail':'me@example.com','isPrimary':True},{'sendAsEmail':'Work@example.org','verificationStatus':'accepted'},{'sendAsEmail':'new@example.net','verificationStatus':'pending'}]}
 g.mail_send('t',to='q@example.com',subject='s',send_as='work@example.org'); by=base64.urlsafe_b64decode(sent[-1][2]['raw']); ok('send as',b'From: Work@example.org' in by and 'from Work@example.org to' in asked.pop()[0],by); no('send as: not verified',g.mail_send,'t',to='q@example.com',send_as='new@example.net'); g.get=real
+# file_download: a Drive file as it is, to the keeper's /file -> its number
+import io,tempfile,urllib.request; g.TMP=tempfile.mkdtemp(); got=[]
+class R(io.BytesIO):
+    def __enter__(s): return s
+    def __exit__(s,*a): s.close()
+def opened(req,timeout=None):
+    u=req.full_url
+    if '/file?name=' in u: got.append((u,req.headers.get('X-call'),req.data.read())); return R(b'77')
+    got.append(u); return R(b'ID3'+b'x'*3000)
+g.web.open=opened; g.key=lambda new=False:'T'; g.began.call,g.began.session,g.began.at='c1','main/t',time.time()
+g.file_about=lambda s:{'id':s,'name':'Shiur: Boker.mp3','mimeType':'audio/mpeg','size':'3003'} if s!='doc1' else {'id':s,'name':'Notes','mimeType':g.APP+'document'} if s=='doc1' else {}
+r=json.loads(g.file_download('a1')); ok('download: audio as it is, its number',r=={'file':77,'name':'Shiur_ Boker.mp3','bytes':3003} and 'alt=media' in got[0] and got[1][1]=='c1' and len(got[1][2])==3003 and not os.listdir(g.TMP),(r,got))
+got.clear(); r=json.loads(g.file_download('doc1')); ok('download: a Google doc as a PDF',r['name']=='Notes.pdf' and 'export?mimeType=application/pdf' in got[0],got)
+g.file_about=lambda s:{'id':s,'name':'f','mimeType':g.APP+'form'}; no('download: a form',g.file_download,'f1')
+g.file_about=lambda s:{'id':s,'name':'big','mimeType':'video/mp4','size':str(2*10**9)}; no('download: over the limit',g.file_download,'v1')
+g.file_about=lambda s:{'id':s,'name':'short','mimeType':'audio/mpeg','size':'9999'}; no('download: cut short',g.file_download,'s1')
+no('download: no such job',g.file_download,job='zz')
 sys.exit(bool(bad))
