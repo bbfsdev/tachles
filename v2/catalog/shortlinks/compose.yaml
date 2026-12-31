@@ -1,0 +1,20 @@
+# Short links on the owner's own shortener (a small service of theirs that takes POST /api/shorten with a key): the key
+# stays here; the assistant only asks for a link. It reaches nothing but the address the owner typed in Connect.
+name: ${PROJECT:-tachles-v2}-shortlinks
+services:
+  shortlinks:
+    build: .
+    restart: unless-stopped
+    init: true
+    logging: { options: { max-size: 1m, max-file: "3" } }
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    environment: { ADMIN_TOKEN: "${ADMIN_TOKEN}", ASSISTANT: "${ASSISTANT}", HTTPS_PROXY: "http://${NAME:?}:${ADMIN_TOKEN}@tachles_keeper:3128" }   # the internet: only the address typed in Connect
+    volumes: [data:/data]
+    networks: { svc: { aliases: ["${NAME:?}"] } }
+networks:
+  svc: { external: true, name: "${PROJECT:-tachles-v2}_svc" }
+volumes:
+  data: { name: "${PROJECT:-tachles-v2}_${NAME:?}-data" }
