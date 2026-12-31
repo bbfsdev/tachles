@@ -539,12 +539,12 @@ class Mailbox:
             return out
 
     def may_leave(self, me, address):
-        """Who may hide or close it: the owner and main, always (main is only told to wait for the owner's word); its project,
-        but with a topic open only while it answers the owner's words; the session itself, only then."""
+        """Who may hide or close it: the owner and main, always (main is only told to wait for the owner's word); any session
+        while it answers the owner's words; its project also without them, while it has no topic."""
         a = self.at(address)
         asked = self.owner_asks(me)
-        if address == "main" or not (me in ("owner", "main") or me == address and asked or me == a["parent"] and (asked or not a["topic"])):
-            raise Refused("only main or its project does that; you yourself, or with a topic open, only when the owner asks you to")
+        if address == "main" or not (me in ("owner", "main") or asked or me == a["parent"] and not a["topic"]):
+            raise Refused("only main or its project does that; any session, when the owner asks it to")
         return a
 
     def leave(self, me, a, text, quiet=False):
@@ -633,9 +633,11 @@ class Mailbox:
         return "shown"
 
     def topic(self, me, address):
-        """The owner asked main for it: their own topic with a project or a task."""
-        if me != "main" or address == "main" or self.at(address)["closed"]:
-            raise Refused("only main opens a topic, for an open project or task")
+        """The owner asked for it, in any session: their own topic with a project or a task."""
+        if address == "main" or self.at(address)["closed"]:
+            raise Refused("a topic is for an open project or task")
+        if me != "main" and not self.owner_asks(me):
+            raise Refused("only when the owner asks you to")
         self.shown(me, f"topic {address}")
         had = (a := self.at(address))["topic"]
         try:
@@ -647,10 +649,12 @@ class Mailbox:
         return f'Its topic is "{address}", in the list of topics of this chat (the panel icon).' + " It stays open in claude.ai too: both show what is written." * bool(a["app"])
 
     def app(self, me, address, off=False):
-        """The owner asked main for it: main itself, a project or a task open in claude.ai too (bot/app.js), until they hide or close it, or off."""
+        """The owner asked for it, in any session: main, a project or a task open in claude.ai too (bot/app.js), until they hide or close it, or off."""
         with self.together():
-            if me != "main" or (a := self.at(address))["closed"]:
-                raise Refused("only main opens one there, itself or an open project or task")
+            if (a := self.at(address))["closed"]:
+                raise Refused("only an open project or task, or main")
+            if me != "main" and not self.owner_asks(me):
+                raise Refused("only when the owner asks you to")
             if off:
                 self.leave_app(address)
                 return "It is no longer open in claude.ai" + (f"; there it stays in the list until the owner archives it: {a['app']}" if a["app"] else "")
@@ -735,8 +739,8 @@ TOOLS = [
     tool("close", "Close a project or a task because the owner said so (else use done). You yourself, when they say so in your topic: then this is the last you do. Its files and mail stay and it can be opened again; its topic is deleted, with what is written there.", ("address",), address=TEXT,
          how={"type": "string", "enum": ["done", "canceled", "merged-into"]}, why={**TEXT, "description": "done: what shows it; canceled: the reason; merged-into: the other's address"}),
     tool("hide", "Put a project or a task away for later, when the owner asks: its topic is deleted as with close, but it stays open, waiting.", ("address",), address=TEXT),
-    tool("topic", "Main only, when the owner asks to open a task or a project, or to talk to it: gives it its own topic in their chat, or a word in the one it has.", ("address",), address=TEXT),
-    tool("app", "Main only, when the owner asks to open a task, a project or this chat (main) in claude.ai (to work there, on the computer or in the Claude app): it goes on there and in Telegram, both show what is written, until they hide or close it, or want it only in Telegram (off). who shows the link of each (in_app).", ("address",), address=TEXT, off={"type": "boolean"}),
+    tool("topic", "When the owner asks (in any session) to open a task or a project, or to talk to it: gives it its own topic in their chat, or a word in the one it has.", ("address",), address=TEXT),
+    tool("app", "When the owner asks (in any session) to open a task, a project or main in claude.ai (to work there, on the computer or in the Claude app): it goes on there and in Telegram, both show what is written, until they hide or close it, or want it only in Telegram (off). who shows the link of each (in_app).", ("address",), address=TEXT, off={"type": "boolean"}),
     tool("show", "Show the owner a file or a line of progress now, in your topic (the main chat: there). Your answer to what they wrote reaches them by itself: don't show it. After a [mailbox] line only a short line does: show a result they wait for.",
          text=TEXT, file={**NUMBER, "description": "a file's number from: mailfile put <path>"}),
 ]
