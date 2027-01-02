@@ -1,0 +1,1 @@
+{"title": "Audio & Video", "kind": "service", "keys": ["ADMIN_TOKEN", "ASSISTANT"], "url": "http://{name}:8000", "mcp": true}

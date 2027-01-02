@@ -144,6 +144,7 @@ session. The keeper never stores them and never forwards them.
 - `galshan/`: Galshan, web browsing. Tools `browse` (with `account`) and `accounts`; it keeps the owner's websites and accounts
   on its volume and asks through `/ask` before a new site. Owner actions at `/features`: websites, sign in with a
   password (secret) or cookies (file), add cookies, rename and remove (the current accounts as choices), status, stop.
+- `media/`: Audio & Video: one tool, `cut`: a file number in, its length or pieces cut by timecodes out as file numbers (mp3, m4a, wav, mp4); ffmpeg with fixed arguments, no internet, asks nothing.
 - `shortlinks/`: Short links on the owner's own shortener (a small service of theirs that takes `POST /api/shorten` with a key). Connect: its address (`x-host`) and the key; one tool, `shorten`; an address that is itself a key asks first (`/ask` with `text`).
 - `whatsapp/`: read-only WhatsApp, with copies for more accounts. Owner actions at `/admin/features`: Status (not
   linked: on to linking), Link with phone (a code to type in WhatsApp), Choose chats (a tick list; the gateway keeps the

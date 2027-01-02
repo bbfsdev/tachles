@@ -1,0 +1,21 @@
+# Audio & Video: cuts pieces out of the owner's recordings with ffmpeg (fixed arguments, no shell), file numbers in and
+# out. It reaches nothing outside: only the keeper, for the files the call names.
+name: ${PROJECT:-tachles-v2}-media
+services:
+  media:
+    build: .
+    restart: unless-stopped
+    init: true
+    logging: { options: { max-size: 1m, max-file: "3" } }
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m  # files go through the disk; ffmpeg streams them
+    environment: { ADMIN_TOKEN: "${ADMIN_TOKEN}", ASSISTANT: "${ASSISTANT}" }   # no proxy: no internet at all
+    volumes: [data:/data]
+    tmpfs: [/tmp]
+    networks: { svc: { aliases: ["${NAME:?}"] } }
+networks:
+  svc: { external: true, name: "${PROJECT:-tachles-v2}_svc" }
+volumes:
+  data: { name: "${PROJECT:-tachles-v2}_${NAME:?}-data" }
