@@ -748,6 +748,112 @@ def file_download(file=None, job=None):
     return f"Still downloading ({j['got'] // 10**6} of {size // 10**6 or '?'} MB): call file_download with job={said(jid)} in a minute or two. Only this session can take it."
 
 
+ups = {}  # job -> an upload that took longer than its call
+
+
+def take(number, path):
+    """The file the call names (its number), to the disk here -> (its name, its size)"""
+    if not getattr(began, "call", None):
+        raise Refused("Files go only with a call from the assistant")
+    req = urllib.request.Request(f"{KEEPER}/file/{int(number)}", headers={"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}", "X-Call": began.call})
+    try:
+        with web.open(req, timeout=200) as r, open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:
+            size, got = int(r.headers.get("Content-Length") or 0), 0
+            if size > BIG:
+                raise Refused(f"The file is over the {BIG // 10**6} MB limit")
+            while chunk := r.read(1 << 20):
+                got += len(chunk)
+                if got > BIG:
+                    raise Refused(f"The file is over the {BIG // 10**6} MB limit")
+                out.write(chunk)
+            if size and got != size:
+                raise Refused("The file came cut short: try again")
+            m = re.search(r'name="?([^";]+)', r.headers.get("Content-Type") or "")
+            kind = (r.headers.get("Content-Type") or "").split(";")[0].strip()
+            return (urllib.parse.unquote(m[1]) if m else f"file-{int(number)}"), got, kind if re.fullmatch(r"[\w.+-]+/[\w.+-]+", kind) else ""
+    except urllib.error.HTTPError as e:
+        raise Refused({404: "No such file for this call: give its number as file"}.get(e.code, f"The keeper answered {e.code} for the file")) from None
+    except (OSError, http.client.HTTPException) as e:
+        raise Refused(f"The file didn't come ({type(e).__name__})") from None
+
+
+def send_up(job):
+    """A resumable upload to Drive, 16 MB at a time"""
+    try:
+        start = urllib.request.Request(UPLOAD + "?" + urllib.parse.urlencode({**ALL, "uploadType": "resumable", "fields": "id,webViewLink"}), json.dumps(job["meta"]).encode(), method="POST",
+                                       headers={"Authorization": f"Bearer {key()}", "Content-Type": "application/json; charset=UTF-8", "X-Upload-Content-Type": job["mime"], "X-Upload-Content-Length": str(job["size"])})
+        with web.open(start, timeout=60) as r:
+            where = r.headers["Location"]
+        if not where.startswith(UPLOAD):
+            raise Refused("Google gave an odd place to upload to")
+        with open(job["path"], "rb") as f:
+            at = 0
+            while True:
+                part = f.read(16 << 20)
+                end = at + len(part) - 1
+                req = urllib.request.Request(where, part, method="PUT", headers={"Authorization": f"Bearer {key()}", "Content-Length": str(len(part)),
+                                             **({"Content-Range": f"bytes {at}-{end}/{job['size']}"} if job["size"] else {})})
+                try:
+                    with web.open(req, timeout=300) as r:
+                        done = json.loads(r.read(100_000) or b"{}")
+                        job["result"] = f"Done: {done['id']} {done.get('webViewLink', '')}"
+                        break
+                except urllib.error.HTTPError as e:
+                    if e.code != 308:
+                        raise Refused(f"Google answered {e.code} to the upload") from None
+                at = end + 1
+                job["sent"] = at
+    except Refused as e:
+        job["error"] = str(e)
+    except Exception as e:  # noqa: BLE001 - said, not lost
+        job["error"] = f"The upload failed ({type(e).__name__}): look in Drive before trying again"
+    finally:
+        job["done"] = time.time()
+        with contextlib.suppress(OSError):
+            os.remove(job["path"])
+
+
+def file_upload(file=None, folder=None, name=None, job=None):
+    sweep()
+    if job is not None:
+        j = ups.get(str(job))
+        if not j or j["session"] != getattr(began, "session", None):
+            raise Refused("No such upload for this session")
+        if not j.get("done"):
+            return f"Still uploading: {j.get('sent', 0) // 10**6} of {j['size'] // 10**6} MB. Call file_upload with job={said(str(job))} again in a minute or two."
+        ups.pop(str(job), None)
+        if j.get("error"):
+            raise Refused(j["error"])
+        return j["result"]
+    if type(file) is not int:
+        raise Refused("file: the file's number (e.g. from zoom_download or file_download)")
+    to = folder_of(folder or "root")
+    os.makedirs(TMP, exist_ok=True)
+    jid = secrets.token_hex(4)
+    path = f"{TMP}/up-{jid}"
+    try:
+        given, size, kind = take(file, path)
+        name = re.sub(r"[\x00-\x1f]+", " ", str(name or given)).strip()[:200] or given
+        mime = mimetypes.guess_type(name)[0] or mimetypes.guess_type(given)[0] or (kind if kind != "application/octet-stream" else "") or {"m4a": "audio/mp4", "mp3": "audio/mpeg", "vtt": "text/vtt"}.get(given.rpartition(".")[2].lower(), "application/octet-stream")
+        approve(f"Upload: {said(name)}"[:480], f"File: {said(name)} ({mime}, {size / 10**6:.1f} MB)\n{file_line(to, 'In')}", "Upload", bulk=True)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+        raise
+    j = {"path": path, "size": size, "mime": mime, "meta": {"name": name, "parents": [to["id"]]}, "session": getattr(began, "session", None)}
+    t = threading.Thread(target=send_up, args=(j,), daemon=True)
+    t.start()
+    t.join(max(0.5, began.at + WAIT + 120 - time.time()))
+    if j.get("done"):
+        if j.get("error"):
+            raise Refused(j["error"])
+        return j["result"]
+    if not j["session"]:
+        return "Still uploading, and no session called to hear the end: look in Drive in a few minutes."
+    ups[jid] = j
+    return f"Approved and uploading ({j.get('sent', 0) // 10**6} of {size // 10**6} MB): call file_upload with job={said(jid)} in a minute or two to hear the end."
+
+
 def paragraphs(x):
     """The text of each paragraph of a doc, in every tab, table, header and footnote"""
     if isinstance(x, dict) and "paragraph" in x:
@@ -1135,6 +1241,7 @@ TOOLS = {n: (f, spec) for n, f, spec in [
          repeats={**L, "description": "E.g. RRULE:FREQ=WEEKLY;COUNT=5"}, video=B, other={"type": "object", "description": "The API's reminders, colorId, transparency, visibility, guestsCan..."}, answer={"enum": ["accepted", "declined", "tentative"]}, tell={**B, "description": "Google mails the guests (default: yes)"}),
     tool("files_search", "Search the owner's Drive in Drive's own search words, e.g. fullText contains 'budget' and mimeType = 'application/vnd.google-apps.document' and trashed = false. The newest first.", files_search, [], query=S, limit=N, page=S),
     tool("file_read", "Read a file of Drive: a doc as markdown, a sheet's rows, the text of slides, a text file, a folder's list.", file_read, ["file"], file=FILE_ID, range={**S, "description": "Of a sheet, e.g. Tab!A1:D50; else its whole first tab"}, start=N),
+    tool("file_upload", "Put a file you have a number of (from zoom_download, file_download, a cut, the owner) into Drive as it is: audio, video, a PDF, anything up to 1 GB, also one only services can take. A big one: it answers with a job; call again with job to hear the end." + ASKS, file_upload, [], file={"type": "integer", "description": "The file's number"}, folder={**FILE_ID, "description": "The folder's id or link (default: My Drive)"}, name={**S, "description": "Its name in Drive (default: its own)"}, job={**S, "description": "To hear the end of a big upload"}),
     tool("file_download", "Save a Drive file as it is (audio, video, a PDF, a picture...; Google's own docs, sheets and slides as a PDF) and get its file number, to transcribe, cut, show or send. A big one: it answers with a job; call again with job.", file_download, [], file=FILE_ID, job={**S, "description": "To take a download that took longer than its call"}),
     tool("file_create", "Make a new file in Drive." + ASKS, file_create, ["kind", "name"], kind={"enum": ["doc", "sheet", "slides", "folder", "text"]}, name=S, content={**S, "description": "doc: markdown; sheet: CSV; text: as it is; slides: made empty, filled with api"}, folder={**FILE_ID, "description": "The folder's id or link (default: My Drive)"}),
     tool("doc_change", "Replace texts in a Google Doc, everywhere they are in it, or add plain text at its end. For styles, tables and pictures: api, /docs/<id>:batchUpdate." + ASKS, doc_change, ["file"], file=FILE_ID,
