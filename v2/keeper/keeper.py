@@ -251,12 +251,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 plain = urllib.request.build_opener(NoRedirect).open  # for every call to a service
 
 
+def zone():
+    """The owner's time zone (/timezone), for services that show times: X-Zone"""
+    return getattr(MAIL, "zone", None) or os.environ.get("TZ") or "UTC"
+
+
 def gw(name, path, body=None, method=None, timeout=120, read=json.load):
     """A service's admin API, with the key only the keeper has. Retries while it starts."""
     if not path.startswith("/"):  # the path may come from the service: it must not name another host
         raise ValueError(f"bad path {path[:50]!r}")
     req = urllib.request.Request(bot_catalog()[name]["url"] + path, None if body is None else json.dumps(body).encode(), method=method, headers={
-        "Authorization": f"Bearer {services()[name]['keys']['ADMIN_TOKEN']}", "Content-Type": "application/json"})
+        "Authorization": f"Bearer {services()[name]['keys']['ADMIN_TOKEN']}", "Content-Type": "application/json", "X-Zone": zone()})
     def go():
         with plain(req, timeout=timeout) as r:
             return read(r)
@@ -1558,7 +1563,7 @@ class Api(Base):
                 calls[call] = name, me, files.numbers(json.loads(body))
             headers = {k: v for k in ("Content-Type", "Accept", "Mcp-Protocol-Version") if (v := self.headers.get(k))}
             req = urllib.request.Request(e["url"] + "/mcp", body, {
-                **headers, "X-Call": call, **({"X-Session": me} if me else {}), "Authorization": f"Bearer {services().get(name, {}).get('keys', {}).get('ASSISTANT', '')}"})  # no token yet: refused
+                **headers, "X-Call": call, "X-Zone": zone(), **({"X-Session": me} if me else {}), "Authorization": f"Bearer {services().get(name, {}).get('keys', {}).get('ASSISTANT', '')}"})  # no token yet: refused
             def go():
                 with plain(req, timeout=400) as r:  # the owner may take 5 minutes to answer
                     return r.status, r.headers.get("Content-Type"), r.read()

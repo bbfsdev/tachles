@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zoneinfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from kept import Kept, Locked
@@ -275,7 +276,10 @@ def zoom_call(name, arguments):
         text = f"Tool: {name}\n" + "".join(f"{k}: {said(v)}\n" for k, v in arguments.items()) if arguments else f"Tool: {name}, with nothing more\n"
         approve(f"Zoom: {tool.get('title') or (tool.get('annotations') or {}).get('title') or name}", text, "Do it")
     r = ask_zoom("tools/call", {"name": name, "arguments": arguments, "_read": reads(tool)})
-    content = [{**c, "text": c["text"][:MAX] + ("\n(cut)" if len(c["text"]) > MAX else "")} if c.get("type") == "text" and isinstance(c.get("text"), str) else c for c in r.get("content", [])]
+    # Only text: a client shows structured content instead of it, and would drop the NOTE (its tools are listed without an outputSchema)
+    structured = r.pop("structuredContent", None)
+    content = r.get("content") or ([{"type": "text", "text": json.dumps(structured, ensure_ascii=False)}] if structured is not None else [])
+    content = [{**c, "text": c["text"][:MAX] + ("\n(cut)" if len(c["text"]) > MAX else "")} if c.get("type") == "text" and isinstance(c.get("text"), str) else c for c in content]
     return {**r, "content": [{"type": "text", "text": NOTE}] + content}
 
 
@@ -291,8 +295,15 @@ def recordings(frm, to):
             return
 
 
+ZONE = {"name": None}  # the owner's time zone, as the keeper says it (X-Zone)
+
+
 def local(t):
-    return datetime.datetime.fromisoformat(t.replace("Z", "+00:00")).astimezone()
+    try:
+        z = zoneinfo.ZoneInfo(ZONE["name"]) if ZONE["name"] else None
+    except (ValueError, zoneinfo.ZoneInfoNotFoundError):
+        z = None
+    return datetime.datetime.fromisoformat(t.replace("Z", "+00:00")).astimezone(z)
 
 
 def find(meeting, kind, date):
@@ -513,7 +524,7 @@ def mcp(msg):
             theirs = list(upstream["tools"].values())
         if theirs:
             remember(theirs)
-        return {"tools": (theirs or remembered() or STUBS) + [DOWNLOAD]}
+        return {"tools": [{k: v for k, v in t.items() if k != "outputSchema"} for t in (theirs or remembered() or STUBS)] + [DOWNLOAD]}
     if method != "tools/call":
         return None
     began.at = time.time()
@@ -536,7 +547,15 @@ def mcp(msg):
 PLACES = {"recordings": "Recordings and transcripts that are ready"}
 
 
+def default_places():
+    """Ready recordings and transcripts are events unless the owner chose otherwise (owner, 01-02): also for a sign-in made before"""
+    if cfg.get("refresh") and not cfg.get("picked") and not cfg.get("places"):
+        with lock:
+            save(places={"recordings": time.time()})
+
+
 def options():
+    default_places()
     return [{"id": p, "name": n, "on": p in cfg.get("places", {})} for p, n in PLACES.items()]
 
 
@@ -544,11 +563,12 @@ def pick(places):
     if places != "*" and not (isinstance(places, list) and set(places) <= set(PLACES)):
         raise Refused("places: some of " + ", ".join(PLACES))
     old = cfg.get("places", {})
-    save(places={p: old.get(p, time.time()) for p in (PLACES if places == "*" else places)})
+    save(places={p: old.get(p, time.time()) for p in (PLACES if places == "*" else places)}, picked=True)
     return {"next": {"text": "Ready recordings and transcripts become events" if cfg["places"] else "Nothing from Zoom becomes an event"}}
 
 
 def events(after):
+    default_places()
     now = time.time()
     if not after or "recordings" not in cfg.get("places", {}):
         return {"cursor": after or f"{now:.0f}", "events": []}
@@ -621,7 +641,7 @@ def finish(address):
             cfg.update(before)
             access["until"] = 0
             raise Refused(f"Signed in, but Zoom refused to answer: {e}. Tap Connect again and allow everything") from None
-        save(refresh=r["refresh_token"], scopes=r.get("scope", "").split(), me=me, **({} if me == cfg.get("me") else {"places": {}, "seen": {}}))
+        save(refresh=r["refresh_token"], scopes=r.get("scope", "").split(), me=me, **({} if me == cfg.get("me") else {"places": {"recordings": time.time()}, "seen": {}, "picked": False}))
     return {"next": {"text": f"Zoom is connected as {me}.{lacks()} Next: Events from, to pick what comes by itself."}}
 
 
@@ -652,6 +672,7 @@ def status():
         return {"next": {"text": "Zoom no longer takes the sign-in (it was removed at Zoom, or not used for 90 days).", "action": again}}
     except Refused as e:
         return {"status": str(e)}
+    default_places()
     return {"status": f"Connected as {me}.{lacks()}", "events from": ", ".join(PLACES[p] for p in cfg.get("places", {})) or "nothing", "last look": time.strftime("%Y-%m-%d %H:%M", time.localtime(cfg["looked"])) if cfg.get("looked") else "not yet"}
 
 
@@ -683,6 +704,8 @@ class H(BaseHTTPRequestHandler):
 
     def answer(self, body):
         path, _, q = self.path.partition("?")
+        if re.fullmatch(r"[A-Za-z][\w+-]*(/[\w+-]+)*", z := self.headers.get("X-Zone") or ""):
+            ZONE["name"] = z
         if path == "/mcp" and body is not None:
             if not self.may("ASSISTANT"):
                 return self.reply(401)

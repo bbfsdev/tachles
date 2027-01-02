@@ -86,6 +86,7 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
     written out (⟨U+200B⟩), spaces that could go unnoticed as ␣, a long one as a file. Don't mark or cut it yourself.
   - An option over 40 characters is listed in full in the question, by number; short ones read better. `title` says in a line what it is (500 characters, spaces and line ends are not kept).
   - `"wait"`: seconds until the question closes (120 if not given, at most 300), counted from the call. The keeper ends the assistant's call after 400 seconds, doing it included. Let the call itself wait 15 seconds more, so an answer in the last second still arrives.
+- **The owner's time zone:** `X-Zone` (like `Asia/Jerusalem`, as set with /timezone) on each `POST /mcp` and on the keeper's own calls: show times in it.
 - **Which session calls:** `X-Session` on each `POST /mcp`, set by the keeper: `main`, `website` (a project), `website/fix-login` or `main/fix-login` (a task). It stays the same as long as the task lives; a closed task
   opened again, or a new one given the same name, has the same one. No header: no open session (e.g. a task just closed); don't guess one.
   It tells sessions apart, but is no lock between them: they share one box.
