@@ -177,7 +177,9 @@ def said(v):
 def not_now(e):
     """Why the keeper doesn't ask the owner now, and until when"""
     try:
-        why = json.loads(e.read(1000))
+        why = json.loads(e.read(3000))
+        if why["refused"] == "session":  # the owner is in claude.ai: the keeper says how to ask them there
+            return str(why["say"])[:2500]
         if why["refused"] == "open":
             return "Another question of this service is open in the owner's chat. Not done: tell them to answer it first."
         return f"Not done: the owner didn't answer the {why.get('asked') or 'last'} question; none is open now. Tell them. If they then ask for it, call this again at once; by yourself not before {why.get('until') or '10 minutes after it'}."

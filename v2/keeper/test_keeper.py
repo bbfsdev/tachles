@@ -267,6 +267,21 @@ K["wrote"]("main", "stop please"); check("bulk: 'stop' to the session ends it, w
 rec = [json.loads(l) for l in open(K["APPROVALS"])]
 check("record: each answer, titles only, the unasked one marked", [r["answer"] for r in rec[-6:]] == ["yes", "yes", "yes", "yes", "yes", "no"] and rec[-2]["bulk"] and rec[-1]["tool"] == "file_change" and rec[-1]["session"] == "main")
 sent.clear(); K["approvals"]("/approvals 7"); check("/approvals: counts by answer, source, session", says("Answers: yes") and says("fake file_change"))
+# in claude.ai: an internal question is asked by the session there; approve, then the same call again goes through; another call or Telegram: as always
+K["call_args"]["cb"] = "h1"; there_ = K["there"]; K["there"] = lambda me: True
+def bask_err(**kw):
+    try: return bask(**kw)
+    except urllib.error.HTTPError as e: return e.code, json.loads(e.read())
+sent.clear(); code, w = bask_err(title="Move c.txt")
+tok = re.search(r"token '([0-9a-f]+)'", w.get("say", "")).group(1) if code == 429 and w.get("refused") == "session" else ""
+check("claude.ai: the session is told to ask there, nothing in Telegram", tok and "AskUserQuestion" in w["say"] and "Move c.txt" in w["say"] and not [x for x in sent if x[0] == "say"])
+check("claude.ai: approve by another session is refused", "no such question" in K["approve_there"]("other", tok))
+check("claude.ai: approve, then the same call goes through", "noted" in K["approve_there"]("main", tok) and bask(title="Move c.txt") == {"choice": 0})
+K["call_args"]["cb"] = "h2"; code2, w2 = bask_err(title="Move d.txt"); tok2 = re.search(r"token '([0-9a-f]+)'", w2["say"]).group(1); K["approve_there"]("main", tok2)
+K["call_args"]["cb"] = "h3"; check("claude.ai: a yes is for that call only: other arguments ask again", bask_err(title="Move e.txt")[0] == 429)
+K["there"] = lambda me: False; K["in_session"].clear(); sent.clear(); out = {}; t = threading.Thread(target=lambda: out.update(r=bask(bulk=False, title="Share b.txt"))); t.start()
+check("claude.ai: not bulk (leaves the owner's hands): Telegram as always", says("Share b.txt")); tap_choice(1); t.join(10)
+K["there"] = there_; K["call_args"].pop("cb", None)
 K["calls"].pop("cb", None); K["call_tool"].pop("cb", None); K["bulk_yes"].clear()
 # the owner writes instead of tapping: only the question that session waits for closes
 def written(me, wait=20, service="fake"):

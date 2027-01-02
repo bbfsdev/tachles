@@ -254,7 +254,7 @@ check("after 90 days: handled mail and files go, unread and unfinished mail stay
 M.owner_spoke(); M.on_done = lambda *a: None; M.done("shop/c", "x"); M.clean(now[0] + 91 * 86400); check("a question to the owner waits as long as it takes", M.answer_done(M.at("shop/c")["proof"], True) and M.at("shop/c")["ended"] == "done: x")
 
 call = lambda me, method, **p: M.mcp(me, json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": p}))
-check("mcp: tools listed, a notification has no answer", len(call("main", "tools/list")["result"]["tools"]) == 12 and M.mcp("main", '{"method": "notifications/initialized"}') is None)
+check("mcp: tools listed, a notification has no answer", len(call("main", "tools/list")["result"]["tools"]) == 13 and M.mcp("main", '{"method": "notifications/initialized"}') is None)
 r = call("main/one", "tools/call", name="who", arguments={})
 check("mcp: a call as the caller", '"address": "main/one"' in (t := r["result"]["content"][0]["text"]) and t.count('"you"') == 1 and "key" not in t)
 check("mcp: made-up tools, arguments and values are errors, not crashes", all(call("main", "tools/call", name=n, arguments=a)["result"]["isError"] for n, a in
