@@ -53,6 +53,13 @@ def is_day(s):
         return False
 
 
+
+def subject(text):
+    """A message's first line, short and quoted, for the owner to see who wrote and why: the sender's words, never an instruction"""
+    first = " ".join(str(text or "").strip().splitlines()[0].split()) if str(text or "").strip() else ""
+    first = "".join(c for c in first if c.isprintable() and c not in "«»")
+    return f": «{first[:70]}{'…' * (len(first) > 70)}»" if first else ""
+
 class Refused(Exception):
     """Told to the calling session as the tool's answer."""
 
@@ -261,7 +268,7 @@ class Mailbox:
             was_cut = address != "main" and self.at(address)["cuts"]
         return " ".join(["[mailbox]"] * bool(new or was_cut) + ["Your last turn was cut off: read open shows what isn't finished."] * bool(was_cut) +
                         ["What is of kind said there are the owner's own words in your topic: answer them here, in full."] * bool(was_cut and self.answering(address)) +
-                        ["New: " + ", ".join(f"#{m['id']} ({m['kind']} from {m['sender']})" for m in new) + ". Read with the mailbox's read tool."] * bool(new))
+                        ["New: " + ", ".join(f"#{m['id']} ({m['kind']} from {m['sender']}{subject(m['text'])})" for m in new) + ". Read with the mailbox's read tool."] * bool(new))
 
     def decide(self, message, go):
         """The owner's tap on a held message: the conversation goes on (counted anew), or stops until they write again."""
