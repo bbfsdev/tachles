@@ -23,6 +23,7 @@ NAME = re.compile(r"[A-Za-z0-9_-]{3,40}")  # the shortener's own rule for a chos
 SECRET_PARAMS = re.compile(r"^(x-amz-.*|x-goog-.*|.*token.*|.*secret.*|.*passw.*|.*api_?key.*|key|sig|signature|auth.*|"
                            r"code|otp|pwd|pass|session.*|sid|resourcekey|rlkey|invite.*)$", re.I)
 SHARE_HOSTS = ("photos.app.goo.gl", "dropbox.com", "1drv.ms", "onedrive.live.com", "sharepoint.com", "icloud.com", "wetransfer.com", "we.tl", "box.com", "zoom.us")
+FAKE = os.environ.get("SHORTLINKS_API")  # end-to-end runs only: where calls go in place of the address
 GOOGLE_FILES = ("drive.google.com", "docs.google.com")  # Google itself checks who may open the file
 
 
@@ -56,7 +57,7 @@ def sensitive(url):
 
 def call(base, key, body):
     """POST <base>/api/shorten -> (HTTP status, its JSON)"""
-    req = urllib.request.Request(base + "/api/shorten", json.dumps(body).encode(), {"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "tachles"})
+    req = urllib.request.Request((FAKE or base) + "/api/shorten", json.dumps(body).encode(), {"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "tachles"})
     host = urllib.parse.urlsplit(base).hostname
     try:
         with urllib.request.urlopen(req, timeout=20) as r:

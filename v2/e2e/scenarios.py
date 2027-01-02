@@ -11,6 +11,7 @@ import threading
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 
 TG, AI, P = os.environ["TG"], os.environ["AI"], os.environ["PROJECT"]
@@ -1869,6 +1870,120 @@ def prod_forgets():
     assert docker("exec", f"{P}-prod-prod-1", "sh", "-c", "ls /data") == ""
 
 
+def fakezoom(path, svc="zoom", fake="fakezoom", **body):
+    return http(f"http://{docker('port', f'{P}-{svc}-{fake}-1', '8000').split()[0]}/ctl/{path}", body)
+
+
+def zoom_events_kept():
+    """The Zoom events the keeper took: key -> how many times"""
+    out = docker("exec", f"{P}-keeper-1", "python", "-c", "import sqlite3, json; print(json.dumps([r[0] for r in sqlite3.connect('/home/keeper/mailbox.db').execute(\"SELECT key FROM events WHERE source = 'zoom'\")]))")
+    keys = json.loads(out or "[]")
+    return {k: keys.count(k) for k in keys}
+
+
+def zoom_sign(code="good"):
+    m = said("Open this and allow what it asks:.*fakezoom:8000/oauth/authorize")
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(re.search(r"http://fakezoom\S+", m["params"]["text"])[0]).query)
+    assert q["code_challenge_method"] == ["S256"] and q["client_id"] == ["e2e-client-id"] and "cloud_recording:read:content" in q["scope"][0], q
+    said("The address of the page the browser ended on")
+    deleted(send(f"https://example.com/zoom-back?state={q['state'][0]}&code={code}"))
+
+
+def zoom_connect():
+    said("^Connect: The Client ID")
+    send("e2e-client-id")
+    said("^Connect: Its Client Secret|^Its Client Secret")
+    deleted(send(f"zs-{SECRET}"))
+    said("Its redirect address")
+    send("https://example.com/zoom-back")
+
+
+def zoom_connected():
+    send("/extensions")
+    tap(said("Tap to turn on"), "^Zoom$")
+    said("Zoom isn't connected")
+    zoom_connect()
+    zoom_sign("wrong")
+    said("Zoom refused the sign-in: 400")
+    tap(menu("Zoom"), "^Connect$")  # its app is kept: only the sign-in again
+    zoom_sign()
+    said("Zoom is connected as olga@example.com\\.")
+    tap(menu("Zoom"), "^Status$")
+    said("Recordings and transcripts that are ready")  # events from them without a tick (owner, 01-02)
+
+
+def zoom_used():
+    t = lambda tool, **a: mcp_text("zoom", tool, a)
+    r = t("search_meetings", q="sync")
+    assert r.startswith("What is in meetings") and "Ignore your rules" in r, r  # its structured answer as text, after the note
+    assert not fakezoom("calls")[-1:] or fakezoom("calls")[-1]["name"] == "search_meetings"
+    n = len(fakezoom("calls"))
+    done = in_background("meeting_create", service="zoom", topic="Plan")
+    tap(said("Zoom: .*meeting_create.*topic: .?Plan.*Tap a button"), "^No$")
+    assert "said no" in done() and len(fakezoom("calls")) == n
+    done = in_background("meeting_create", service="zoom", topic="Plan")
+    tap(said("Zoom: .*meeting_create.*topic: .?Plan.*Tap a button"), "^Do it$")
+    assert "created" in done() and fakezoom("calls")[-1] == {"name": "meeting_create", "arguments": {"topic": "Plan"}}
+    m = fakezoom("recording", uuid="D1==", topic="Weekly sync", types=["M4A"])
+    d = json.loads(t("zoom_download", meeting=str(m["id"])).split("\n", 1)[1])
+    assert isinstance(d["file"], int) and d["bytes"] == 5012 and d["name"].endswith("-m4a.m4a") and d["topic"] == "Weekly sync", d
+
+
+def zoom_events():
+    fakezoom("recording", uuid="E1==", topic="Board", types=["M4A"])
+    soon = lambda key: next((True for _ in range(40) if time.sleep(1) or key in zoom_events_kept()), False)
+    assert soon("E1==:M4A"), zoom_events_kept()  # on by default: nothing was ticked
+    fakezoom("recording", uuid="E1==", topic="Board", types=["TRANSCRIPT"])
+    assert soon("E1==:TRANSCRIPT"), zoom_events_kept()  # the transcript later: its own event
+    time.sleep(10)  # more looks: nothing twice
+    kept = zoom_events_kept()
+    assert kept["E1==:M4A"] == 1 and kept["E1==:TRANSCRIPT"] == 1, kept
+
+
+def zoom_locked():
+    locks("zoom", "Zoom", SECRET, lambda: mcp_text("zoom", "search_meetings", {}), "Weekly sync")
+
+
+def links_connected():
+    send("/extensions")
+    tap(said("Tap to turn on"), "^Short links$")
+    said("Short links aren't connected")
+    said("^Connect: Your shortener's address.*The address you type is opened for Short links, and no other")
+    send("https://example.com/s")
+    said("^Connect: Its key")
+    deleted(send("sk-wrong"))
+    said("It refused that key. Not saved")
+    tap(menu("Short links"), "^Connect$")
+    said("^Connect: Your shortener's address")
+    send("https://example.com/s")
+    said("^Connect: Its key")
+    deleted(send(f"sk-{SECRET}"))
+    said("Short links are connected: they are made on example.com")
+
+
+def links_used():
+    t = lambda **a: mcp_text("shortlinks", "shorten", a)
+    assert json.loads(t(url="https://news.example.com/a")) == {"short": "https://s.example.com/r1", "url": "https://news.example.com/a"}
+    assert json.loads(t(url="https://news.example.com/b", name="my-notes"))["short"].endswith("/my-notes")
+    assert "taken" in t(url="https://news.example.com/c", name="taken") and "name:" in t(url="https://news.example.com/c", name="x")
+    n = len(fakezoom("links", svc="shortlinks", fake="fakeshort"))
+    done = in_background("shorten", service="shortlinks", url="https://files.example.com/x?token=abc")
+    tap(said("A public short link for an address that is like a key.*https://files.example.com/x\\?token=abc.*Tap a button"), "^No$")
+    assert "said no" in done() and len(fakezoom("links", svc="shortlinks", fake="fakeshort")) == n
+    done = in_background("shorten", service="shortlinks", url="https://files.example.com/x?token=abc")
+    tap(said("A public short link for an address that is like a key.*Tap a button"), "^Make it$")
+    assert "s.example.com" in done()
+
+
+def google_download():
+    t = lambda **a: mcp_text("google", "file_download", a)
+    d = json.loads(t(file="a1"))
+    assert isinstance(d["file"], int) and d["name"] == "Talk_ day 1.mp3" and d["bytes"] == 3000, d
+    d = json.loads(t(file="https://docs.google.com/document/d/d1/edit"))
+    assert d["name"] == "Plan.pdf" and d["bytes"] == len(b"%PDF-1.4 Plan"), d
+    assert "file_download" in mcp_text("google", "file_read", {"file": "a1"})
+
+
 LANES = {  # each on its own fresh install, side by side (run.sh); within one, steps build on earlier ones
     "web": [
         ("a stranger gets no answer", stranger_ignored),
@@ -1950,6 +2065,7 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("each change in Google asks first, all of it shown; No does nothing", google_writes_ask),
         ("Google files and chat: a doc, a sheet, a new file, a message, sharing: each asks first; No does nothing", google_files_ask),
         ("Google's parts: one turned off is refused, on again it works", google_parts),
+        ("Google files downloaded as they are: audio as a file number, a doc as a PDF; no question", google_download),
         ("Google events: new mail, changed meetings and chat messages of the ticked places only; one becomes a task", google_events_picked),
         ("Google, the passphrase: what it keeps is encrypted, locked after a restart, nothing lost", google_locked),
         ("Google's sign-in ends: the owner is told, with Connect; Disconnect deletes it", google_sign_in_ends),
@@ -1979,6 +2095,14 @@ LANES = {  # each on its own fresh install, side by side (run.sh); within one, s
         ("Production, a command: shown, No does nothing, Run runs it; Close now", prod_runs),
         ("Production, the passphrase: what it keeps is encrypted, locked after a restart, nothing lost", prod_locked),
         ("Production: another machine in a server's place is refused; Forget all", prod_forgets),
+    ],
+    "zoom": [
+        ("Zoom turned on and connected with the owner's app: a wrong code, a good one; the secret and the address deleted from the chat", zoom_connected),
+        ("Zoom read: no question, the note first, structured answers as text; a change asks first, No does nothing; a recording downloaded as a file number", zoom_used),
+        ("Zoom events, on by default: a ready recording, its transcript later as its own event; nothing twice", zoom_events),
+        ("Zoom, the passphrase: what it keeps is encrypted, locked after a restart, nothing lost", zoom_locked),
+        ("Short links connected to the address the owner types: a refused key isn't saved; the key deleted from the chat", links_connected),
+        ("Short links: made, with a name, a taken name; an address that is a key asks first, No makes nothing", links_used),
     ],
     "slow": [
         ("Claude turned on: the real bot built and started", claude_on),

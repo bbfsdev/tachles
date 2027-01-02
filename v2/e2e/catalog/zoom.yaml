@@ -1,0 +1,9 @@
+# End-to-end runs only: a fake Zoom in place of its sign-in, its MCP server and its API. The service itself is the real one.
+services:
+  zoom:
+    environment: { ZOOM_OAUTH: "http://fakezoom:8000", ZOOM_API: "http://fakezoom:8000", ZOOM_MCP: "http://fakezoom:8000/mcp" }
+    networks: { default: {} }
+  fakezoom:
+    build: { context: /v2/e2e/fakezoom }
+    init: true
+    ports: ["127.0.0.1::8000"]
