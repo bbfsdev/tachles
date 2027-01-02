@@ -636,7 +636,7 @@ class Mailbox:
 
     def approve(self, me, token, minutes=False, always=False):
         """A service's question the session asked in claude.ai (its answer said to): the owner chose Yes"""
-        return self.on_approve(me, str(token)[:40], bool(minutes), bool(always))
+        return self.on_approve(me, str(token)[:40], bool(minutes), int(always or 0) if str(always or 0).isdigit() else 0)
 
     def topic(self, me, address):
         """The owner asked for it, in any session: their own topic with a project or a task."""
@@ -746,7 +746,7 @@ TOOLS = [
          how={"type": "string", "enum": ["done", "canceled", "merged-into"]}, why={**TEXT, "description": "done: what shows it; canceled: the reason; merged-into: the other's address"}),
     tool("hide", "Put a project or a task away for later, when the owner asks: its topic is deleted as with close, but it stays open, waiting.", ("address",), address=TEXT),
     tool("approve", "Only when a service's or recipe's answer told you to: the owner chose Yes (Save) in AskUserQuestion to that question, in claude.ai. A service's: then call the same tool again, the same.", ("token",), token=TEXT,
-         minutes={"type": "boolean", "description": "they chose the Yes for 10 minutes"}, always={"type": "boolean", "description": "they chose the 'Always: ...' one"}),
+         minutes={"type": "boolean", "description": "they chose the Yes for 10 minutes"}, always={"type": "integer", "description": "they chose an 'Always: ...' one: its number, as the question said"}),
     tool("topic", "When the owner asks (in any session) to open a task or a project, or to talk to it: gives it its own topic in their chat, or a word in the one it has.", ("address",), address=TEXT),
     tool("app", "When the owner asks (in any session) to open a task, a project or main in claude.ai (to work there, on the computer or in the Claude app): it goes on there and in Telegram, both show what is written, until they hide or close it, or want it only in Telegram (off). who shows the link of each (in_app).", ("address",), address=TEXT, off={"type": "boolean"}),
     tool("show", "Show the owner a file or a line of progress now, in your topic (the main chat: there). Your answer to what they wrote reaches them by itself: don't show it. After a [mailbox] line only a short line does: show a result they wait for.",

@@ -717,7 +717,7 @@ def there(me):
     return False
 
 
-def ask_there(key, args, title, body, more, offer=None):
+def ask_there(key, args, title, body, more, offers=()):
     """A service's question while the owner is in claude.ai: the session asks them with its own buttons, tells the keeper the
     answer with approve, and calls again, the same; the keeper then says yes to the service. Trusts the assistant to pass the
     owner's answer on: the owner chose it for all questions (01-02), also what leaves their hands."""
@@ -727,12 +727,12 @@ def ask_there(key, args, title, body, more, offer=None):
         for t, v in list(in_session.items()):
             if v["until"] < time.time():
                 in_session.pop(t, None)
-        in_session[token] = {"key": key, "args": args, "until": time.time() + 600, "yes": False, "more": more, "offer": offer, "title": flat(str(q.get("title", "")), None)[:120], "t": time.time()}
+        in_session[token] = {"key": key, "args": args, "until": time.time() + 600, "yes": False, "more": more, "offers": list(offers), "title": flat(str(q.get("title", "")), None)[:120], "t": time.time()}
     what = f"{q.get('title', '')}\n{q.get('text', '')}"[:5000]
     first, rest = (lambda o: (flat(str(o[0]), 30) if o else "Yes", [flat(str(x), 30) for x in o[1:]] or ["No"]))(q.get("options") or [])
-    options = [first, *[f"{first}, and the same for {BULK_MIN} min"] * bool(more), *([offer[0]] if offer else []), *rest]
+    options = [first, *[f"{first}, and the same for {BULK_MIN} min"] * bool(more), *[o[0] for o in offers], *rest]
     return {"refused": "session", "say": f"Not done yet: the owner is in claude.ai, so ask them there with AskUserQuestion (header \"{flat(title, 12)}\"), showing all of this as it is: {what!r}; options: {', '.join(options)}. "
-            f"If they choose {first!r}, call the mailbox tool approve with token {token!r}" + (" (the one for 10 minutes: with minutes true)" if more else "") + (f" (the one {offer[0]!r}: with always true)" if offer else "") + f", then call {key[2]} again with exactly the same arguments. Anything else or nothing: not done, don't ask again. Within 10 minutes."}
+            f"If they choose {first!r}, call the mailbox tool approve with token {token!r}" + (" (the one for 10 minutes: with minutes true)" if more else "") + "".join(f" (the one {o[0]!r}: with always {i + 1})" for i, o in enumerate(offers)) + f", then call {key[2]} again with exactly the same arguments. Anything else or nothing: not done, don't ask again. Within 10 minutes."}
 
 
 def approve_there(me, token, minutes=False, always=False):
@@ -753,8 +753,8 @@ def approve_there(me, token, minutes=False, always=False):
         if not there(me):
             return "the owner isn't in claude.ai now: call the tool again, they are asked in Telegram"
         v["yes"], v["minutes"] = True, bool(minutes and v["more"])
-        if always and v.get("offer"):
-            rule_add(v["key"][0], v["offer"][1])
+        if always and 0 < int(always) <= len(v.get("offers") or []):
+            rule_add(v["key"][0], v["offers"][int(always) - 1][1])
     return f"noted: now call {v['key'][2]} again with the same arguments"
 
 
@@ -790,17 +790,14 @@ def rule_for(service, where):
     return next((r for r in rules() if r["service"] == service and r["kind"] == where["kind"] and (r["folder"] is None and where["kind"] == "draft" or r["folder"] in ids)), None)
 
 
-def rule_offer(where):
-    """-> (the button's words, the rule it would save), or None: the outermost folder below My Drive, all of it"""
+def rule_offers(where):
+    """-> [(the button's words, the rule it would save)]: the nearest folder and the one above it (never My Drive itself), the owner picks"""
     if not isinstance(where, dict) or where.get("kind") not in KIND_WORDS:
-        return None
+        return []
     if where["kind"] == "draft":
-        return "Always for drafts", {"kind": "draft", "folder": None, "name": ""}
-    within = [x for x in where.get("within") or [] if isinstance(x, dict) and x.get("id")]
-    top = within[-2] if len(within) >= 2 else None  # the last is My Drive (or a shared drive): never all of it
-    if not top:
-        return None
-    return f"Always: {KIND_WORDS[where['kind']]} in «{flat(str(top.get('name')), 18)}»", {"kind": where["kind"], "folder": str(top["id"]), "name": flat(str(top.get("name")), None)[:80]}
+        return [("Always for drafts", {"kind": "draft", "folder": None, "name": ""})]
+    within = [x for x in where.get("within") or [] if isinstance(x, dict) and x.get("id")][:-1]  # the last is My Drive (or a shared drive): never all of it
+    return [(f"Always: {KIND_WORDS[where['kind']]} in «{flat(str(x.get('name')), 18)}»", {"kind": where["kind"], "folder": str(x["id"]), "name": flat(str(x.get("name")), None)[:80]}) for x in within[:2]]
 
 
 def rule_add(service, r):
@@ -2040,14 +2037,15 @@ class Svc(Base):
             relays = (q := json.loads(body)).get("session") is True and not q.get("file")  # the service passes the keeper's words on; a file (a long diff) shows only in Telegram
         if me and args and key[2] and relays and there(me) and len(body) <= 6000:  # in claude.ai: the session asks there, with its own buttons (owner, 01-02: all of them); a long one stays in Telegram, where all of it shows
             with contextlib.suppress(ValueError, TypeError, KeyError):
-                return self.reply(429, json.dumps(ask_there(key, args, title, body, may_bulk and len(recent) >= BULK_AFTER, rule_offer(here))).encode())
+                return self.reply(429, json.dumps(ask_there(key, args, title, body, may_bulk and len(recent) >= BULK_AFTER, rule_offers(here))).encode())
         self.longer, self.picked = False, None
-        offer = rule_offer(here)
-        extras = [f"Yes, and for {BULK_MIN} min"] * bool(may_bulk and len(recent) >= BULK_AFTER) + ([offer[0]] if offer else [])
+        offers = rule_offers(here)
+        extras = [f"Yes, and for {BULK_MIN} min"] * bool(may_bulk and len(recent) >= BULK_AFTER) + [o[0] for o in offers]
         choice = self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began, most=300, asker=(name, me), who=(name, me, key[2]),
                           extra=extras, **(thread(me) if me else {}))
-        if offer and getattr(self, "picked", None) == offer[0]:
-            rule_add(name, offer[1])
+        for o in offers:
+            if getattr(self, "picked", None) == o[0]:
+                rule_add(name, o[1])
         if may_bulk and choice == 0:
             with bulk_lock:
                 bulk_yes[key] = recent + [time.time()]
