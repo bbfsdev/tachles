@@ -78,7 +78,7 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   unless the owner has written since to the session that calls ("send it again"): so tell the assistant to try again when they write, not before.
   If they write to the session that called instead of tapping, the question closes at once: `{"choice": null, "wrote": true}` (= not done; the next call may ask again).
   Don't keep a "not again" of your own: the keeper is the one place that decides when not to ask. For a question that may come again (a site), add `"about": "<what>"` and
-  With `"bulk": true` and the owner in claude.ai: 429 `{"refused": "session", "say": "..."}`: pass `say` to the assistant as the tool's answer
+  While the owner is in claude.ai (any question, up to 6,000 characters): 429 `{"refused": "session", "say": "..."}`: pass `say` to the assistant as the tool's answer
   (it asks the owner there and calls again, the same; the keeper then answers `{"choice": 0}`).
   `"deny": <index>`: after a tap on that option the same `about` gets 429 `{"refused": "denied", "asked": "03:29"}` for an hour, or until the owner writes to the session that calls.
   Say what happened: not answered isn't a no.

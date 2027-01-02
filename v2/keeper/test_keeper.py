@@ -253,7 +253,7 @@ check("... the closed question says how to get it again", any(x[0] == "editMessa
 # "allow this for a while": after 3 yeses of the same tool, a window; only for what the service marks bulk; stop ends it; each answer recorded
 K["svc_quiet"].clear(); K["TOKEN"] = ""; K["calls"]["cb"] = ("fake", "main", ()); K["call_tool"]["cb"] = "file_change"
 def bask(bulk=True, title="Move a.txt"):
-    req = urllib.request.Request(f"http://127.0.0.1:{A.server_port}/ask", json.dumps({"title": title, "options": ["Move", "No"], "bulk": bulk}).encode(), {"Authorization": "Bearer ADM", "X-Call": "cb"})
+    req = urllib.request.Request(f"http://127.0.0.1:{A.server_port}/ask", json.dumps({"title": title, "options": ["Move", "No"], "bulk": bulk, "session": True}).encode(), {"Authorization": "Bearer ADM", "X-Call": "cb"})
     with urllib.request.urlopen(req, timeout=20) as r: return json.load(r)
 def asked_bulk(i, **kw):
     sent.clear(); out = {}; t = threading.Thread(target=lambda: out.update(r=bask(**kw))); t.start(); tap_choice(i); t.join(10); return out.get("r"), [e for e in sent if e[0] == "say" and e[2] and "Move a" in (e[1] or "")][-1]
@@ -279,8 +279,10 @@ check("claude.ai: approve by another session is refused", "no such question" in 
 check("claude.ai: approve, then the same call goes through", "noted" in K["approve_there"]("main", tok) and bask(title="Move c.txt") == {"choice": 0})
 K["call_args"]["cb"] = "h2"; code2, w2 = bask_err(title="Move d.txt"); tok2 = re.search(r"token '([0-9a-f]+)'", w2["say"]).group(1); K["approve_there"]("main", tok2)
 K["call_args"]["cb"] = "h3"; check("claude.ai: a yes is for that call only: other arguments ask again", bask_err(title="Move e.txt")[0] == 429)
+K["call_args"]["cb"] = "h4"; code4, w4 = bask_err(bulk=False, title="Share c.txt")
+check("claude.ai: what leaves the owner's hands is asked there too (owner, 01-02), never 'for 10 min'", code4 == 429 and "Share c.txt" in w4["say"] and "and the same for" not in w4["say"] and "'Move'" in w4["say"])
 K["there"] = lambda me: False; K["in_session"].clear(); sent.clear(); out = {}; t = threading.Thread(target=lambda: out.update(r=bask(bulk=False, title="Share b.txt"))); t.start()
-check("claude.ai: not bulk (leaves the owner's hands): Telegram as always", says("Share b.txt")); tap_choice(1); t.join(10)
+check("claude.ai: not there: Telegram as always", says("Share b.txt")); tap_choice(1); t.join(10)
 K["there"] = there_; K["call_args"].pop("cb", None)
 K["calls"].pop("cb", None); K["call_tool"].pop("cb", None); K["bulk_yes"].clear()
 # the owner writes instead of tapping: only the question that session waits for closes

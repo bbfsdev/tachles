@@ -141,7 +141,9 @@ def said(v):
 def not_now(e):
     """Why the keeper doesn't ask the owner now, and until when"""
     try:
-        why = json.loads(e.read(1000))
+        why = json.loads(e.read(8000))
+        if why["refused"] == "session":  # the owner is in claude.ai: the keeper says how to ask them there
+            return str(why["say"])[:6000]
         if why["refused"] == "open":
             return "Another question of this service is open in the owner's chat. Not done: tell them to answer it first."
         return f"Not done: the owner didn't answer the {why.get('asked') or 'last'} question; none is open now. Tell them. If they then ask for it, call this again at once; by yourself not before {why.get('until') or '10 minutes after it'}."
@@ -155,7 +157,7 @@ def approve(title, text, yes):
         raise Refused("The owner is still busy with another GitHub question: try again later")
     try:
         wait = int(min(300, began.at + 330 - time.time()))  # the keeper gives up on the assistant's call at 400 s: the rest is for doing it
-        body = {"title": title, "text": text, "options": [yes, "No"], "wait": wait}
+        body = {"title": title, "text": text, "options": [yes, "No"], "wait": wait, "session": True}
         req = urllib.request.Request(f"{KEEPER}/ask", json.dumps(body).encode(), {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}", **({"X-Call": began.call} if getattr(began, "call", None) else {})})
         with web.open(req, timeout=wait + 15) as r:
             answer = json.load(r)

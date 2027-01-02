@@ -713,9 +713,9 @@ def there(me):
 
 
 def ask_there(key, args, title, body, more):
-    """An internal question (the service said bulk) while the owner is in claude.ai: the session asks them with its own buttons,
-    tells the keeper the answer with approve, and calls again, the same; the keeper then says yes to the service. Trusts the
-    assistant as far as the owner chose for what doesn't leave their hands."""
+    """A service's question while the owner is in claude.ai: the session asks them with its own buttons, tells the keeper the
+    answer with approve, and calls again, the same; the keeper then says yes to the service. Trusts the assistant to pass the
+    owner's answer on: the owner chose it for all questions (01-02), also what leaves their hands."""
     q = json.loads(body)
     token = secrets.token_hex(6)
     with bulk_lock:
@@ -723,10 +723,11 @@ def ask_there(key, args, title, body, more):
             if v["until"] < time.time():
                 in_session.pop(t, None)
         in_session[token] = {"key": key, "args": args, "until": time.time() + 600, "yes": False, "more": more, "title": flat(str(q.get("title", "")), None)[:120], "t": time.time()}
-    what = flat(f"{q.get('title', '')}\n{q.get('text', '')}", None)[:1500]
-    options = ["Yes", f"Yes, and the same for {BULK_MIN} min", "No"] if more else ["Yes", "No"]
+    what = f"{q.get('title', '')}\n{q.get('text', '')}"[:5000]
+    first, rest = (lambda o: (flat(str(o[0]), 30) if o else "Yes", [flat(str(x), 30) for x in o[1:]] or ["No"]))(q.get("options") or [])
+    options = [first, f"{first}, and the same for {BULK_MIN} min", *rest] if more else [first, *rest]
     return {"refused": "session", "say": f"Not done yet: the owner is in claude.ai, so ask them there with AskUserQuestion (header \"{flat(title, 12)}\"), showing all of this as it is: {what!r}; options: {', '.join(options)}. "
-            f"If they choose a Yes, call the mailbox tool approve with token {token!r}" + (" (for 10 minutes: with minutes true)" if more else "") + f", then call {key[2]} again with exactly the same arguments. If No or nothing: not done, don't ask again. Within 10 minutes."}
+            f"If they choose {first!r}, call the mailbox tool approve with token {token!r}" + (" (the one for 10 minutes: with minutes true)" if more else "") + f", then call {key[2]} again with exactly the same arguments. Anything else or nothing: not done, don't ask again. Within 10 minutes."}
 
 
 def approve_there(me, token, minutes=False):
@@ -1964,12 +1965,14 @@ class Svc(Base):
             return self.reply(200, b'{"choice": 0}')
         with bulk_lock:
             recent = [t for t in bulk_yes.get(key, []) if t > time.time() - 1800]
-        args = call_args.get(self.headers.get("X-Call"))
-        if may_bulk and args and yes_there(key, args):  # the owner said yes in claude.ai, to this very call
+        args, relays = call_args.get(self.headers.get("X-Call")), False
+        if me and args and key[2] and yes_there(key, args):  # the owner said yes in claude.ai, to this very call
             return self.reply(200, b'{"choice": 0}')
-        if may_bulk and args and there(me):  # in claude.ai: the session asks there, with its own buttons
+        with contextlib.suppress(ValueError, TypeError, AttributeError):
+            relays = (q := json.loads(body)).get("session") is True and not q.get("file")  # the service passes the keeper's words on; a file (a long diff) shows only in Telegram
+        if me and args and key[2] and relays and there(me) and len(body) <= 6000:  # in claude.ai: the session asks there, with its own buttons (owner, 01-02: all of them); a long one stays in Telegram, where all of it shows
             with contextlib.suppress(ValueError, TypeError, KeyError):
-                return self.reply(429, json.dumps(ask_there(key, args, title, body, len(recent) >= BULK_AFTER)).encode())
+                return self.reply(429, json.dumps(ask_there(key, args, title, body, may_bulk and len(recent) >= BULK_AFTER)).encode())
         self.longer = False
         choice = self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began, most=300, asker=(name, me), who=(name, me, key[2]),
                           extra=f"Yes, and for {BULK_MIN} min" if may_bulk and len(recent) >= BULK_AFTER else None, **(thread(me) if me else {}))
