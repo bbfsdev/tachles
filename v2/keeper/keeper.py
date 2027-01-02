@@ -902,6 +902,8 @@ def updates_menu():
 
 
 def update_loop():
+    if UPDATE_EVERY <= 0:  # UPDATE_HOURS=0: only /update (tests)
+        return
     time.sleep(300)
     while True:
         if OWNER:
