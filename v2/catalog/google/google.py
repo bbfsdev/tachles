@@ -17,6 +17,7 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import threading
 import time
 import urllib.error
@@ -1559,6 +1560,8 @@ def disconnect():
     with lock:
         known, without = cfg.loaded, cfg.get("without", [])
         cfg.forget()
+        jobs.clear()
+        shutil.rmtree(TMP, ignore_errors=True)  # downloads not taken yet
         signing.clear()
         access.update(token="", until=0)
         if without:

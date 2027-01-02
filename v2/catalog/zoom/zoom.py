@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import threading
 import time
 import urllib.error
@@ -645,7 +646,7 @@ def finish(address):
             access["until"] = 0
             raise Refused(f"Signed in, but Zoom refused to answer: {e}. Tap Connect again and allow everything") from None
         save(refresh=r["refresh_token"], scopes=r.get("scope", "").split(), me=me, **({} if me == cfg.get("me") else {"places": {"recordings": time.time()}, "seen": {}, "picked": False}))
-    return {"next": {"text": f"Zoom is connected as {me}.{lacks()} Next: Events from, to pick what comes by itself."}}
+    return {"next": {"text": f"Zoom is connected as {me}.{lacks()} Ready recordings and transcripts come by themselves as events (Events from changes that)."}}
 
 
 def whoami():
@@ -682,6 +683,8 @@ def status():
 def disconnect():
     with lock:
         cfg.forget()
+        jobs.clear()
+        shutil.rmtree(TMP, ignore_errors=True)  # downloads not taken yet
         signing.clear()
         access.update(token="", until=0)
         upstream.update(session=None, tools={})

@@ -12,7 +12,7 @@ for k in catalog/*/kept.py; do cmp catalog/dev/kept.py "$k"; done  # one file, c
 [ -s e2e/.tls/cert.pem ] || { mkdir -p e2e/.tls && openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=fakeclaude \
   -addext subjectAltName=DNS:fakeclaude -keyout e2e/.tls/key.pem -out e2e/.tls/cert.pem 2>/dev/null && chmod 644 e2e/.tls/key.pem; }  # the fake Claude's test certificate
 if [ -z "${LANE:-}" ]; then
-  lanes="web bot tasks slow events slack github google grafana dev files-dev prod"  # no name the start of another: each cleans up all that starts with its own
+  lanes="web bot tasks slow events slack github google grafana zoom dev files-dev prod"  # no name the start of another: each cleans up all that starts with its own
   logs=$(mktemp -d) pids="" bad=0
   trap 'kill $pids 2>/dev/null; wait; exit 130' INT TERM
   for l in $lanes; do LANE=$l PROJECT="$PROJECT-$l" e2e/run.sh > "$logs/$l" 2>&1 & pids="$pids $!"; done

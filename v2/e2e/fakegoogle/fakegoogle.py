@@ -80,7 +80,8 @@ def calendar(method, path, q, body):
 
 
 APP = "application/vnd.google-apps."
-FILES = {"root": ("My Drive", "folder"), "f1": ("Team", "folder"), "d1": ("Plan", "document"), "s1": ("Costs", "spreadsheet")}
+FILES = {"root": ("My Drive", "folder"), "f1": ("Team", "folder"), "d1": ("Plan", "document"), "s1": ("Costs", "spreadsheet"), "a1": ("Talk: day 1.mp3", "audio/mpeg")}
+AUDIO = b"ID3" + b"x" * 2997  # a1's bytes
 
 
 CHAT = []  # its messages
@@ -103,14 +104,14 @@ def chat(method, path, q, body):
 
 
 def drive(method, path, q, body):
-    about = lambda i: {"id": i, "name": FILES[i][0], "mimeType": APP + FILES[i][1], "modifiedTime": now(), "webViewLink": f"https://docs.google.com/{i}", "owners": [{"emailAddress": ME}], "parents": ["root"],
+    about = lambda i: {"id": i, "name": FILES[i][0], "mimeType": FILES[i][1] if "/" in FILES[i][1] else APP + FILES[i][1], **({"size": str(len(AUDIO))} if i == "a1" else {}), "modifiedTime": now(), "webViewLink": f"https://docs.google.com/{i}", "owners": [{"emailAddress": ME}], "parents": ["root"],
                        "permissions": [{"id": "p0", "type": "user", "role": "owner", "emailAddress": ME}] + [{"id": "p1", "type": "user", "role": "writer", "emailAddress": "bob@example.com"}] * (i in ("d1", "f1"))}
     if method != "GET":
         return {"id": "new", "webViewLink": "https://docs.google.com/new", "updatedRange": "x"}
     if path == "/drive/v3/files":
         return {"files": [about("d1")]}
     if m := re.fullmatch(r"/drive/v3/files/(\w+)(/export)?", path):
-        return None if m[1] not in FILES else b"# Plan\nMeet on Monday" if m[2] else about(m[1])
+        return None if m[1] not in FILES else (b"%PDF-1.4 Plan" if q.get("mimeType") == "application/pdf" else b"# Plan\nMeet on Monday") if m[2] else AUDIO if q.get("alt") == "media" and m[1] == "a1" else about(m[1])
     if path == "/v1/documents/d1":
         return {"revisionId": "r7", "tabs": [{"documentTab": {"body": {"content": [{"paragraph": {"elements": [{"textRun": {"content": "Meet on Monday\n"}}]}}]}}}]}
     if path == "/v4/spreadsheets/s1":
