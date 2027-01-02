@@ -24,7 +24,7 @@ services:
     <<: *hardened
     build: ./installer
     environment: { PROJECT: "${PROJECT:-tachles-v2}", DOCKER_CONFIG: /tmp/docker, PYTHONUNBUFFERED: "1", DOCKER_BUILDKIT: "0" }   # classic builds: the host downloads images, so no internet here
-    volumes: ["/var/run/docker.sock:/var/run/docker.sock", "./catalog:/v2/catalog:ro", "./bot:/v2/bot:ro", "src:/v2/src:ro", "ram:/ram:ro"]   # ram: only held, so it outlives an update of the keeper
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock", "./catalog:/v2/catalog:ro", "./bot:/v2/bot:ro", "src:/v2/src:ro", "deploy:/v2/deploy", "ram:/ram:ro"]   # ram: only held, so it outlives an update of the keeper
     networks: [ctl]
 networks:
   # internal: no internet; inhibit_ipv4: the host gets no address on it, so its services are unreachable
@@ -33,6 +33,7 @@ networks:
   svc: { internal: true, driver_opts: { com.docker.network.bridge.inhibit_ipv4: "true" } }   # keeper <-> services (catalog), not the AI bot
 volumes:
   src: { name: "${PROJECT:-tachles-v2}_src" }   # the fetcher's downloads (installer.py fetch)
+  deploy: { name: "${PROJECT:-tachles-v2}_deploy" }   # which fetched tachles the services and the bot are built from (updates; installer.py live)
   keeper-data:
   ram: { name: "${PROJECT:-tachles-v2}_ram", driver_opts: { type: tmpfs, device: tmpfs, o: "size=1m,mode=0700,uid=1000,gid=1000" } }   # in memory: the main key (keeper/lock.py); gone when no container holds it
   recipes: { name: "${PROJECT:-tachles-v2}_recipes" }   # the owner's skills: the keeper writes them, the AI bots only read them

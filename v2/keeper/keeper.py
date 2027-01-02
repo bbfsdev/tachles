@@ -736,6 +736,127 @@ def bulk_stop(session=None, wid=None):
     return bool(keys)
 
 
+# --- updates (owner, 01-02): the services and the bot, from the newest tachles, after the owner's tap; the keeper and the installer by hand
+
+UPDATE_EVERY = int(os.environ.get("UPDATE_HOURS", "6")) * 3600
+update_told = {"sha": None}
+
+
+def short(subject):
+    """A commit's first line, as one short plain line"""
+    first = re.split(r"(?<=[a-z)])[.;] | \(", subject.strip(), maxsplit=1)[0]
+    return first if len(first) <= 140 else first[:139] + "…"
+
+
+def inst_slow(path):
+    with urllib.request.urlopen(urllib.request.Request(INSTALLER + path), timeout=700) as r:  # fetching can take minutes
+        return r.read().decode()
+
+
+def rebuilt(u, cat):
+    """-> the titles of what an update rebuilds now: the services that are on, and the assistant"""
+    titles = [cat[n]["title"] for n in u["changed"] if cat.get(n, {}).get("on") and cat[n]["kind"] == "service"]
+    if u["bot"] and any(e["on"] and e["kind"] == "assistant" for e in cat.values()):
+        titles.append("the assistant (chats wait up to 3 minutes for a turn to end, then resume)")
+    return titles
+
+
+def look_for_update(asked=False):
+    """Is there a newer tachles? The owner is told once per new one (asked: always, with the answer)"""
+    try:
+        u = json.loads(inst_slow("/update"))
+        cat = catalog()
+    except Exception as e:
+        print(f"update: {e}")
+        return asked and say("I couldn't look for an update now: try /update again later.")
+    if u["new"] == u["live"] or not (u["changed"] or u["bot"]):
+        return asked and say("No update: this is the newest.")
+    if u["new"] == update_told["sha"] and not asked:
+        return
+    update_told["sha"] = u["new"]
+    log = [short(x) for x in u["log"]] or ["(what changed wasn't told)"]
+    parts = rebuilt(u, cat)
+    say(f"Update available, {len(u['log']) or 'some'} change{'s' * (len(u['log']) != 1)}:\n" + "\n".join(f"- {x}" for x in log[:12]) + ("\n- …" if len(log) > 12 else "")
+        + f"\nIt rebuilds: {', '.join(parts) if parts else 'nothing that is on now (the rest, when you turn it on)'}.",
+        [[button("Update", f"u:go:{u['new']}"), button("Later", "u:later")]])
+
+
+def restart(name):
+    """A service or the bot built again from what is live now, with its keys -> it answers"""
+    try:
+        e = catalog(name)[name]
+        keys = services()[name]["keys"]
+        lent = {k: services()[n]["keys"]["USER_TOKEN"] for k, n in e.get("uses", {}).items()}
+        if inst(f"/start/{name}", json.dumps({**{k: keys[k] for k in e.get("keys", [])}, **lent}).encode()):  # a sign-in link: it isn't what it was
+            return False
+    except Exception as e_:
+        print(f"update {name}: {e_}")
+        return False
+    for _ in range(30):  # up to 90 s to answer again
+        cached[0] = 0
+        with contextlib.suppress(Exception):
+            if catalog().get(name, {}).get("on") and (not e.get("features") or gw(name, e["features"], timeout=10)):
+                return True
+        time.sleep(3)
+    return False
+
+
+def wait_for_turns(most=180):
+    """Before the bot goes down: no chat in the middle of an answer, or at most 3 minutes"""
+    end = time.time() + most
+    while time.time() < end and MAIL.rows("SELECT address FROM addresses WHERE busy = 1"):
+        time.sleep(5)
+
+
+def apply_update(sha, word="Updated"):
+    """Live -> sha (a commit, or "here"), then what it changed is built again, one by one; one that doesn't answer: all back as it was"""
+    try:
+        was = json.loads(inst("/live"))["live"] or "here"
+        u = json.loads(inst(f"/update/{sha}", b""))
+        cat = catalog()
+    except Exception as e:
+        return say(f"The update didn't start: {e}")
+    say(f"Updating: {', '.join(rebuilt(u, cat)) or 'nothing is on that it changes'}…")
+    done = []
+    for n in [n for n in u["changed"] if cat.get(n, {}).get("on") and cat[n]["kind"] == "service"]:
+        if restart(n):
+            done.append(cat[n]["title"])
+            continue
+        with contextlib.suppress(Exception):
+            inst(f"/update/{was}", b"")
+        back = [cat[x]["title"] for x in [*[m for m in u["changed"] if cat.get(m, {}).get("on") and cat[m]["title"] in done], n] if restart(x)]
+        return say(f"{cat[n]['title']} didn't answer after the update, so everything is back as it was" + (f" (built again: {', '.join(back)})" if back else "") + ". Nothing else changed.")
+    bot = [n for n, e in cat.items() if e["on"] and e["kind"] == "assistant"]
+    if u["bot"] and bot:
+        wait_for_turns()
+        if not restart(bot[0]):
+            with contextlib.suppress(Exception):
+                inst(f"/update/{was}", b"")
+            restart(bot[0])
+            return say(f"The assistant didn't start after the update, so it is back as it was{' (' + ', '.join(done) + ' kept the update)' if done else ''}. /update to try again.")
+        done.append("the assistant")
+    say(f"{word}: {', '.join(done) if done else 'nothing that is on needed it'}. /update shows what is live and rolls back.")
+
+
+def updates_menu():
+    """/update: what is live, look now, or go back to one of the last ones"""
+    try:
+        now = json.loads(inst("/live"))
+    except Exception as e:
+        return say(f"The installer doesn't answer: {e}")
+    line = lambda sha: "; ".join(short(x) for x in now["logs"].get(sha or "", [])[:2]) or ("this machine's own copy" if not sha else "?")
+    rows = [[button("Look for an update now", "u:check")]] + [[button(f"Roll back: {flat(line(b), 30)}", f"u:back:{b or 'here'}")] for b in now["before"][:3]]
+    say(f"Live: {line(now['live'])}", rows)
+
+
+def update_loop():
+    time.sleep(300)
+    while True:
+        if OWNER:
+            look_for_update()
+        time.sleep(UPDATE_EVERY)
+
+
 def wrote(address, text=""):
     """The owner writes to a session instead of tapping: the question its call to a service waits for is closed, so the session can read them.
     Which call asked is known if the service passed its X-Call; else any of the session's calls to that service. "stop": no more without asking."""
@@ -1323,6 +1444,17 @@ def on_keeper(u, _=None):
             show_choice(q, ok, KEEPER)
         elif q["data"].startswith("b:"):
             show_choice(q, bulk_stop(wid=q["data"][2:]), KEEPER)
+        elif q["data"].startswith("u:"):  # updates: go, later, check, back; only the first tap counts
+            if ok := q["message"]["message_id"] not in tapped:
+                tapped.add(q["message"]["message_id"])
+                act, _, sha = q["data"][2:].partition(":")
+                if act == "go" and re.fullmatch(r"[0-9a-f]{40}", sha):
+                    bg(apply_update, sha)
+                elif act == "back" and re.fullmatch(r"[0-9a-f]{40}|here", sha):
+                    bg(apply_update, sha, "Rolled back")
+                elif act == "check":
+                    bg(look_for_update, True)
+            show_choice(q, ok, KEEPER)
         elif q["data"].startswith("g:"):
             go_on(q, KEEPER)
         elif q["data"].startswith(("d:", "r:", "k:")):
@@ -1342,6 +1474,8 @@ def on_keeper(u, _=None):
             bg(timezone, m["text"])
         elif m["text"].startswith("/approvals"):
             bg(approvals, m["text"])
+        elif m["text"].startswith("/update"):
+            bg(updates_menu)
         elif m["text"].startswith("/passphrase"):
             want.clear()
             if m["text"].split()[1:] not in ([], ["forget"]):  # typed on the same line
@@ -1394,7 +1528,7 @@ def on_keeper(u, _=None):
         elif name := want.pop("signin", None):
             bg(turn_on, name, m["text"].strip())
         else:
-            bg(say, "Use /extensions to turn things on or off, /timezone for your time zone, /approvals for what was asked, /passphrase to lock your services' keys; talk to your assistant in its own chat.")
+            bg(say, "Use /extensions to turn things on or off, /timezone for your time zone, /approvals for what was asked, /update for updates, /passphrase to lock your services' keys; talk to your assistant in its own chat.")
     elif m and not OWNER and m["text"] == f"/start {PAIR[0]}" and time.time() < PAIR[1]:
         with open(OWNER_FILE, "w") as f:
             f.write(sender)
@@ -1860,6 +1994,7 @@ if TOKEN:
     threading.Thread(target=poll, args=(TOKEN, on_ai), daemon=True).start()
 threading.Thread(target=poll, args=(KEEPER, on_keeper), daemon=True).start()
 bg(trim_record)  # the record of questions keeps 90 days
+bg(update_loop)  # is there a newer tachles? told once per new one
 if not OWNER:
     try:
         name = tg("getMe", KEEPER)["username"]

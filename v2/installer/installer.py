@@ -1,4 +1,6 @@
 """Installer: no AI, the only part with Docker. Reachable by the keeper only; takes catalog names, never commands."""
+import contextlib
+import filecmp
 import hashlib
 import json
 import os
@@ -12,14 +14,36 @@ CATALOG = "/v2/catalog"  # one folder per entry: entry.json + compose.yaml
 P = os.environ.get("PROJECT", "tachles-v2")  # the install's name: its catalog projects, networks and volumes start with it
 OVERRIDES = os.environ.get("OVERRIDES", "")  # end-to-end runs only: <dir>/<entry>.yaml is added to that entry's compose file; it may hold entries of its own
 SRC = "/v2/src"  # sources the fetcher downloaded: the volume <P>_src, read-only here
+DEPLOY = "/v2/deploy"  # updates (owner, 01-02): live.json says which fetched tachles tree the services and the bot are built from
+UPDATES = os.environ.get("UPDATES", "https://github.com/bbfsdev/tachles@v2-core")  # <repo>@<branch>: where updates come from; the keeper and this installer are updated by hand
+UPDATE = ('set -e; t=/tmp/u; rm -rf "$t"; git init -q "$t"; cd "$t"; timeout 300 git fetch -q --depth 80 "$1" "refs/heads/$2"; s=$(git rev-parse FETCH_HEAD); '
+          'if [ ! -d "/src/tachles/$s" ]; then git log --format="%H %s" FETCH_HEAD > "/tmp/log"; git checkout -q FETCH_HEAD; rm -rf .git; mkdir -p /src/tachles; '
+          'rm -rf "/src/tachles/.tmp-$s"; mv "$t" "/src/tachles/.tmp-$s"; mv /tmp/log "/src/tachles/.tmp-$s.log"; mv "/src/tachles/.tmp-$s.log" "/src/tachles/$s.log"; mv "/src/tachles/.tmp-$s" "/src/tachles/$s"; fi; echo "$s"')
 FETCHER = "alpine/git@sha256:9715cfe170c5ace9f686bf65e325bca30296b8ad7ba20a910e4db2df17a224d5"
 FETCH = 't="/src/.tmp-$3"; rm -rf "$t" && git init -q "$t" && cd "$t" && timeout 590 git fetch -q --depth 1 "$1" "$2" && git checkout -q FETCH_HEAD && rm -rf .git && rm -rf "/src/$3" && mkdir "/src/$3" && mv "$t" "/src/$3/$2"'  # one tree per entry
 pending = {}  # name -> the sign-in process waiting for its code (.link: the link it gave)
 busy = threading.Lock()  # one change at a time: a double tap waits instead of racing
 
 
+def live():
+    """{"live": the commit the services and the bot are built from, or None: this machine's own copy; "before": the last ones}"""
+    try:
+        return json.loads(pathlib.Path(f"{DEPLOY}/live.json").read_text())
+    except (OSError, ValueError):
+        return {"live": None, "before": []}
+
+
+def tree(sha):
+    return f"{SRC}/tachles/{sha}/v2" if sha else "/v2"
+
+
+def catalog_dir():
+    d = f"{tree(live()['live'])}/catalog"
+    return d if os.path.isdir(d) else CATALOG
+
+
 def catalog():
-    return {n: json.loads(f.read_text()) for d in filter(None, (CATALOG, OVERRIDES)) for n in sorted(os.listdir(d)) if "-" not in n and (f := pathlib.Path(f"{d}/{n}/entry.json")).is_file()}  # "-" starts a copy's label
+    return {n: json.loads(f.read_text()) for d in filter(None, (catalog_dir(), OVERRIDES)) for n in sorted(os.listdir(d)) if "-" not in n and (f := pathlib.Path(f"{d}/{n}/entry.json")).is_file()}  # "-" starts a copy's label
 
 
 def base(name):
@@ -39,7 +63,7 @@ def entry(name, cat=None):
 
 def compose(name, *args):  # each copy is its own project: containers, networks and volumes (NAME in the compose file)
     o = [f"{OVERRIDES}/{base(name)}.yaml"] if OVERRIDES and os.path.isfile(f"{OVERRIDES}/{base(name)}.yaml") else []
-    d = CATALOG if os.path.isdir(f"{CATALOG}/{base(name)}") else OVERRIDES
+    d = catalog_dir() if os.path.isdir(f"{catalog_dir()}/{base(name)}") else OVERRIDES
     return ["docker", "compose", "-f", f"{d}/{base(name)}/compose.yaml", *(["-f", *o] if o else []), "-p", f"{P}-{name}", *args]
 
 
@@ -71,6 +95,58 @@ def fetch(name, e):
     if p.returncode:
         print(f"{name} fetch: {p.stderr[-2000:]}")
     return p.returncode == 0
+
+
+def same(a, b):
+    """Two folders with the same files, byte for byte"""
+    c = filecmp.dircmp(a, b, ignore=["__pycache__"])
+    if c.left_only or c.right_only or c.funny_files or filecmp.cmpfiles(a, b, c.common_files, shallow=False)[1:] != ([], []):
+        return False
+    return all(same(f"{a}/{d}", f"{b}/{d}") for d in c.common_dirs)
+
+
+def check_update():
+    """The newest commit of UPDATES, fetched -> what it changes against what is live"""
+    repo, _, branch = UPDATES.partition("@")
+    try:
+        p = subprocess.run(["docker", "run", "--rm", "--name", f"{P}-fetch-tachles", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "512m", "--pids-limit", "64",
+                            "-v", f"{P}_src:/src", "--entrypoint", "sh", FETCHER, "-c", UPDATE, "-", repo, branch], capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        subprocess.run(["docker", "rm", "-f", f"{P}-fetch-tachles"], capture_output=True)
+        return None
+    if p.returncode or not re.fullmatch(r"[0-9a-f]{40}", new := p.stdout.strip().splitlines()[-1] if p.stdout.strip() else ""):
+        print(f"update fetch: {p.stderr[-1000:]}")
+        return None
+    return {"new": new, **changes(live()["live"], new)}
+
+
+def changes(old, new):
+    """What new changes against old: the catalog entries, the bot, and the commits between them (their first lines)"""
+    a, b = tree(old), tree(new)
+    ls = lambda d: set(os.listdir(d)) if os.path.isdir(d) else set()  # a tree gone from the disk: all of it counts as changed
+    names = sorted(n for n in ls(f"{b}/catalog") | ls(f"{a}/catalog") if os.path.isdir(f"{b}/catalog/{n}") or os.path.isdir(f"{a}/catalog/{n}"))
+    changed = [n for n in names if not (os.path.isdir(f"{a}/catalog/{n}") and os.path.isdir(f"{b}/catalog/{n}") and same(f"{a}/catalog/{n}", f"{b}/catalog/{n}"))]
+    log = []
+    with contextlib.suppress(OSError):
+        for line in pathlib.Path(f"{SRC}/tachles/{new}.log").read_text().splitlines():
+            sha, _, subject = line.partition(" ")
+            if sha == old:
+                break
+            log.append(subject)
+    return {"live": old, "changed": changed, "bot": not (os.path.isdir(f"{a}/bot") and same(f"{a}/bot", f"{b}/bot")), "log": log[:30]}
+
+
+def go_live(sha):
+    """The services and the bot are built from sha from now on (they are rebuilt by the keeper, one by one); the last 3 are kept"""
+    if sha != "here" and not os.path.isdir(f"{tree(sha)}/catalog"):
+        return False
+    now = live()
+    new = None if sha == "here" else sha
+    before = [x for x in [now["live"], *now["before"]] if x != new][:3]
+    os.makedirs(DEPLOY, exist_ok=True)
+    pathlib.Path(f"{DEPLOY}/live.json.new").write_text(json.dumps({"live": new, "before": before}))
+    os.replace(f"{DEPLOY}/live.json.new", f"{DEPLOY}/live.json")
+    return True
 
 
 def run(name, *args, timeout=1800, keys={}):
@@ -109,6 +185,13 @@ class Api(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path, _, copies = self.path.partition("?")  # /catalog?<copies the keeper made>,...
+        if path == "/update":  # fetch the newest: {"new", "live", "changed", "bot", "log"}
+            with busy:
+                r = check_update()
+            return self.reply(200, json.dumps(r)) if r else self.reply(502)
+        if path == "/live":  # {"live", "before"} and what live changed against the one before it
+            now = live()
+            return self.reply(200, json.dumps({**now, "logs": {x: changes(None, x)["log"][:3] for x in [now["live"], *now["before"]] if x}}))
         if path != "/catalog":
             return self.reply(404)
         up = {}  # project -> its containers' ids: they change on every rebuild, so the bot sees a service's new tools
@@ -122,6 +205,14 @@ class Api(BaseHTTPRequestHandler):
 
     def do_POST(self):
         _, action, name, *_ = self.path.split("/") + [""]
+        if action == "update":  # /update/<commit>, or /update/here: this machine's own copy again
+            if not re.fullmatch(r"[0-9a-f]{40}|here", name):
+                return self.reply(400)
+            with busy:
+                was = live()["live"]
+                if not go_live(name):
+                    return self.reply(404)
+                return self.reply(200, json.dumps(changes(was, None if name == "here" else name)))
         if not (e := entry(name)):
             return self.reply(404)
         with busy:

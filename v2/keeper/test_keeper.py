@@ -690,6 +690,22 @@ L.main = None; os.remove(L.FILE); K["want"].clear(); acts_, K["actions"] = K["ac
 K["handlers"].pop("fake", None); sent.clear(); n0 = len(calls); K["tap_action"]("fake", "0"); K["actions"], K["catalog"] = acts_, cat_
 check("a slow tap doesn't end a choice begun since", typed("another long one", "once more") and typed("another long one", "Passphrase set.") and len(calls) == n0); K["want"].clear()
 open(L.RAM, "wb").write(b"x" * 32); L.main = None; L.load(); check("a key in memory that isn't this passphrase's is not used", L.state() == "locked")
+# updates: told once, with short plain lines and what it rebuilds; Update rebuilds one by one; one that doesn't answer puts all back
+inst_, slow_, cat2_, restart_, gw_ = K["inst"], K["inst_slow"], K["catalog"], K["restart"], K["gw"]
+U = {"new": "b" * 40, "live": "a" * 40, "changed": ["google", "zoom"], "bot": True, "log": ["Google: file_download saves a Drive file as it is (Google's own files as a PDF)", "Zoom: times in the owner's zone"]}
+CAT = {"google": {"title": "Google", "kind": "service", "on": True}, "zoom": {"title": "Zoom", "kind": "service", "on": False}, "claude": {"title": "Claude", "kind": "assistant", "on": True}}
+went, built = [], []
+K["inst_slow"] = lambda path: json.dumps(U); K["catalog"] = lambda *a: CAT
+K["inst"] = lambda path, body=None: (went.append(path), json.dumps({"live": U["live"], "before": [], "logs": {}} if path == "/live" else {**U, "live": U["live"]}))[1]
+K["restart"] = lambda n: built.append(n) or n not in fails
+fails = set(); K["update_told"]["sha"] = None; sent.clear(); wait_ = K["wait_for_turns"]; K["wait_for_turns"] = lambda most=180: None
+K["look_for_update"]()
+check("update: told with short lines and what it rebuilds", says("Update available, 2 changes:\n- Google: file_download saves a Drive file as it is\n- Zoom: times in the owner's zone") and says("It rebuilds: Google, the assistant"))
+sent.clear(); K["look_for_update"](); check("update: the same one isn't told twice", not [e for e in sent if e[0] == "say"])
+sent.clear(); K["apply_update"](U["new"]); check("update: what is on is built again, the bot last; Zoom (off) not", built == ["google", "claude"] and went[-1] == "/update/" + U["new"] and says("Updated: Google, the assistant"))
+fails.add("google"); built.clear(); went.clear(); sent.clear(); K["apply_update"](U["new"])
+check("update: a service that doesn't answer: all back", went[-1] == "/update/" + U["live"] and built == ["google", "google"] and says("Google didn't answer after the update, so everything is back as it was") and "claude" not in built)
+K["inst"], K["inst_slow"], K["catalog"], K["restart"], K["wait_for_turns"] = inst_, slow_, cat2_, restart_, wait_
 owner_, file_ = K["OWNER"], K["OWNER_FILE"]; K["OWNER"], K["OWNER_FILE"] = None, tempfile.mkdtemp() + "/owner"; K["PAIR"][1:] = [time.time() + 600, 0]
 stranger = lambda text: K["on_keeper"]({"message": {"message_id": 990, "text": text, "from": {"id": 7}, "chat": {"type": "private"}}})
 for i in range(K["WRONG_MOST"]): stranger(f"/start guess{i}")
