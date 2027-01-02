@@ -250,6 +250,24 @@ waits = []; real_choose = K["choose"]; K["choose"] = lambda t, o, wait, **k: wai
 for w in (300, 999, None): ask("ADM", {"title": "Long?", "wait": w, "options": ["Send"]})
 K["choose"] = real_choose; check("a service may give the owner 5 minutes, not more; 2 if it doesn't say", waits == [300, 300, 120])
 check("... the closed question says how to get it again", any(x[0] == "editMessageText" and "To be asked again, write to your assistant" in x[1] for x in sent))
+# "allow this for a while": after 3 yeses of the same tool, a window; only for what the service marks bulk; stop ends it; each answer recorded
+K["svc_quiet"].clear(); K["TOKEN"] = ""; K["calls"]["cb"] = ("fake", "main", ()); K["call_tool"]["cb"] = "file_change"
+def bask(bulk=True, title="Move a.txt"):
+    req = urllib.request.Request(f"http://127.0.0.1:{A.server_port}/ask", json.dumps({"title": title, "options": ["Move", "No"], "bulk": bulk}).encode(), {"Authorization": "Bearer ADM", "X-Call": "cb"})
+    with urllib.request.urlopen(req, timeout=20) as r: return json.load(r)
+def asked_bulk(i, **kw):
+    sent.clear(); out = {}; t = threading.Thread(target=lambda: out.update(r=bask(**kw))); t.start(); tap_choice(i); t.join(10); return out.get("r"), [e for e in sent if e[0] == "say" and e[2] and "Move a" in (e[1] or "")][-1]
+rows = [asked_bulk(0) for _ in range(3)]
+check("bulk: the first three ask as always", all(r == {"choice": 0} and len(e[2]["inline_keyboard"]) == 2 for r, e in rows))
+r, e = asked_bulk(2); check("bulk: the fourth offers 'for 10 min'; chosen, it is a yes", r == {"choice": 0} and "for 10 min" in e[2]["inline_keyboard"][2][0]["text"] and says("Allowed for 10 minutes: file_change of fake"))
+sent.clear(); check("bulk: then the same goes through at once, unasked", bask(title="Move b.txt") == {"choice": 0} and not [x for x in sent if x[0] == "say" and "Move b" in (x[1] or "")])
+sent.clear(); out = {}; t = threading.Thread(target=lambda: out.update(r=bask(bulk=False, title="Share a.txt"))); t.start()
+check("bulk: what the service doesn't mark still asks", says("Share a.txt")); tap_choice(1); t.join(10)
+K["wrote"]("main", "stop please"); check("bulk: 'stop' to the session ends it, with what was done", says("stopped: 1 done without asking") and says("- Move b.txt") and not K["bulk_open"])
+rec = [json.loads(l) for l in open(K["APPROVALS"])]
+check("record: each answer, titles only, the unasked one marked", [r["answer"] for r in rec[-6:]] == ["yes", "yes", "yes", "yes", "yes", "no"] and rec[-2]["bulk"] and rec[-1]["tool"] == "file_change" and rec[-1]["session"] == "main")
+sent.clear(); K["approvals"]("/approvals 7"); check("/approvals: counts by answer, source, session", says("Answers: yes") and says("fake file_change"))
+K["calls"].pop("cb", None); K["call_tool"].pop("cb", None); K["bulk_yes"].clear()
 # the owner writes instead of tapping: only the question that session waits for closes
 def written(me, wait=20, service="fake"):
     sent.clear(); out = {}; K["calls"]["c"] = service, me, (); t = threading.Thread(target=lambda: out.update(r=ask("ADM", {"title": "Save?", "wait": wait, "options": ["Save", "No"]}))); t.start(); says("Fake: «Save?»")

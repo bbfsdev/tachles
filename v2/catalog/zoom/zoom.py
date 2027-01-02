@@ -243,13 +243,13 @@ def not_now(e):
         return "The owner can't be asked now. Not done: tell them, and don't try again for 10 minutes."
 
 
-def approve(title, text, yes):
+def approve(title, text, yes, bulk=False):
     """The owner sees all of it, exactly (the keeper's part), and taps, or it isn't done."""
     if not asking.acquire(timeout=100):
         raise Refused("The owner is still busy with another Zoom question: try again later")
     try:
         wait = int(min(300, began.at + 330 - time.time()))  # the keeper gives up on the assistant's call at 400 s: the rest is for doing it
-        body = {"title": title, "text": text, "options": [yes, "No"], "wait": wait}
+        body = {"title": title, "text": text, "options": [yes, "No"], "wait": wait, **({"bulk": True} if bulk else {})}
         req = urllib.request.Request(f"{KEEPER}/ask", json.dumps(body).encode(), {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}", **({"X-Call": began.call} if getattr(began, "call", None) else {})})
         with web.open(req, timeout=wait + 15) as r:
             answer = json.load(r)
@@ -266,6 +266,9 @@ def approve(title, text, yes):
         raise Refused("The owner said no. Not done; don't ask again unless they bring it up." if choice == 1 else "The owner didn't answer. Not done. If they then ask for it, call this again.")
 
 
+BULK = {"meeting_create", "meeting_update"}  # may be allowed for a while: Zoom mails nobody for these; deleting, and acting in a meeting, always ask
+
+
 def zoom_call(name, arguments):
     tool = zoom_tools().get(name) or zoom_tools(fresh=True).get(name)
     if not tool:
@@ -274,7 +277,7 @@ def zoom_call(name, arguments):
         raise Refused("arguments: an object")
     if not reads(tool):
         text = f"Tool: {name}\n" + "".join(f"{k}: {said(v)}\n" for k, v in arguments.items()) if arguments else f"Tool: {name}, with nothing more\n"
-        approve(f"Zoom: {tool.get('title') or (tool.get('annotations') or {}).get('title') or name}", text, "Do it")
+        approve(f"Zoom: {tool.get('title') or (tool.get('annotations') or {}).get('title') or name}", text, "Do it", bulk=name in BULK)
     r = ask_zoom("tools/call", {"name": name, "arguments": arguments, "_read": reads(tool)})
     # Only text: a client shows structured content instead of it, and would drop the NOTE (its tools are listed without an outputSchema)
     structured = r.pop("structuredContent", None)

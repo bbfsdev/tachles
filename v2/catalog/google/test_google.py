@@ -8,7 +8,7 @@ def ok(n,c,x=''):
     bad.append(n) if not c else None
 bad=[]; real=g.call; callR=lambda g_,*a:real(*a)
 ok('1 html end',g.plain('<p>Q&A')=='Q&A' and g.plain('Discuss R&D')=='Discuss R&D',g.plain('Discuss R&D'))
-asked=[];sent=[]; approve=g.approve; g.approve=lambda *a:asked.append(a)
+asked=[];sent=[]; approve=g.approve; g.approve=lambda *a, **k:asked.append(a)
 E1={'id':'e1','kind':'calendar#event','status':'confirmed','summary':'Board meeting','start':{'dateTime':'2030-01-01T10:00:00+02:00'},'end':{'dateTime':'2030-01-01T11:00:00+02:00'},'attendees':[{'email':'b@x.io'}]}
 H=lambda **k:[{'name':n.replace('_','-'),'value':v} for n,v in k.items()]
 long='<'+'A'*90+'@out.look>'; raw=None
@@ -106,10 +106,10 @@ ok('doc change',a[1].count('NOW: ')==2 and 'NEW: Meet on Friday, Friday' in a[1]
 no('not there',g.doc_change,'d1',replace=[{'find':'Tuesday','with':'x'}]); no('over a chip',g.doc_change,'d1',replace=[{'find':'by Bob','with':'x'}]); no('no doc',g.doc_change,'s1',append='x')
 ok('columns',[g.letters(g.column(x)) for x in ('A','Z','AA','AZ','ZZ','AAA')]==['A','Z','AA','AZ','ZZ','AAA'])
 g.sheet_change('s1',[['x',1,None],['=A1']],cell='z5'); a=asked.pop(); q=sent.pop(); ok('sheet write','Write Z5:AB6' in a[0] and 'NOW row 5: ["a", "=B1"]' in a[1] and 'NEW row 6: ["=A1"]' in a[1] and 'NOW row 6: []' in a[1] and 'null:' in a[1] and "%27It%27%27s%27%21Z5%3AAB6?valueInput" in q[1],(a,q))
-g.approve=lambda *a:(asked.append(a),cells.append(['new']))
+g.approve=lambda *a, **k:(asked.append(a),cells.append(['new']))
 try: g.sheet_change('s1',[['x']],cell='A1'); ok('sheet changed meanwhile',False)
 except g.Refused: ok('sheet changed meanwhile',not sent)
-g.approve=lambda *a:asked.append(a); asked.clear()
+g.approve=lambda *a, **k:asked.append(a); asked.clear()
 g.sheet_change('s1',[['x']],tab='Two'); asked.pop(); ok('sheet add','%27Two%27:append' in sent.pop()[1]); no('no tab',g.sheet_change,'s1',[['x']],tab='Three'); no('bad cell',g.sheet_change,'s1',[['x']],cell='A0')
 g.file_create('doc','T','# Hi\n\u05d2',folder='f1'); a=asked.pop(); q=sent.pop(); ok('create','everyone at x.io (reader)' in a[1] and a[1].count('\nSeen by')==1 and '# Hi' in a[1] and b'Content-Type: text/markdown' in q[2] and '\u05d2'.encode() in q[2] and '/upload/' in q[1],(a,q))
 g.file_create('folder','T'); asked.pop(); ok('create folder',sent.pop()[2]['mimeType'].endswith('.folder')); no('into a file',g.file_create,'doc','T','x',folder='d1')
@@ -193,7 +193,7 @@ real=g.web.open; calls=[]; g.began.at=time.time(); g.began.call='c1'; os.environ
 for x,code,want in ((b'{"refused":"open"}',429,'answer it first'),(b'{"refused":"unanswered"}',429,'not before 10 minutes after it'),(b'{"refused":"unanswered","until":"11:09","asked":"10:56"}',429,"didn't answer the 10:56 question; none is open now. Tell them. If they then ask for it, call this again at once; by yourself not before 11:09"),(b'',429,"can't be asked now"),(b'[]',429,"can't be asked now"),
     (b'{"choice":null,"wrote":true}',200,'wrote instead'),(b'{"choice":null}',200,"didn't answer"),(b'{"choice":1}',200,'said no'),(b'{"choice":0}',200,'approved')): r=says(x,code); ok(f'asking: {want}',want in r,r)
 ok('asking: whose call',set(calls)=={'c1'},calls); g.web.open=real
-g.cfg['me']='me@example.com'; g.approve=lambda *a:asked.append(a); asked.clear(); real=g.get; g.call=lambda *a:(sent.append(a),{'id':'1'})[1]
+g.cfg['me']='me@example.com'; g.approve=lambda *a, **k:asked.append(a); asked.clear(); real=g.get; g.call=lambda *a:(sent.append(a),{'id':'1'})[1]
 g.get=lambda u,**q:{'sendAs':[{'sendAsEmail':'me@example.com','isPrimary':True},{'sendAsEmail':'Work@example.org','verificationStatus':'accepted'},{'sendAsEmail':'new@example.net','verificationStatus':'pending'}]}
 g.mail_send('t',to='q@example.com',subject='s',send_as='work@example.org'); by=base64.urlsafe_b64decode(sent[-1][2]['raw']); ok('send as',b'From: Work@example.org' in by and 'from Work@example.org to' in asked.pop()[0],by); no('send as: not verified',g.mail_send,'t',to='q@example.com',send_as='new@example.net'); g.get=real
 # file_download: a Drive file as it is, to the keeper's /file -> its number

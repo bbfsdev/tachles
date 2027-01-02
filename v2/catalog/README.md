@@ -84,6 +84,9 @@ Every call carries `Authorization: Bearer <key>`. The service checks it and answ
   site?"; every question comes to the owner in one place, under the service's title.
   - `"text"`: before a change, all of what will be done (up to 50,000 characters, more is a 400): shown exactly, each line marked `│`, hidden characters
     written out (⟨U+200B⟩), spaces that could go unnoticed as ␣, a long one as a file. Don't mark or cut it yourself.
+  - `"bulk": true`: nothing leaves the owner's hands (no mail, post, message or share to anyone; e.g. moving or creating their own files). After 3 yeses to the same tool
+    for the same session (with `X-Call`), the keeper adds "Yes, and for 10 min"; then that tool's questions with `bulk` get `{"choice": 0}` at once, and the owner gets one summary at the end.
+    Never for what goes out. The first option must be the yes. The keeper records every question and answer (titles only) for /approvals.
   - An option over 40 characters is listed in full in the question, by number; short ones read better. `title` says in a line what it is (500 characters, spaces and line ends are not kept).
   - `"wait"`: seconds until the question closes (120 if not given, at most 300), counted from the call. The keeper ends the assistant's call after 400 seconds, doing it included. Let the call itself wait 15 seconds more, so an answer in the last second still arrives.
 - **The owner's time zone:** `X-Zone` (like `Asia/Jerusalem`, as set with /timezone) on each `POST /mcp` and on the keeper's own calls: show times in it.

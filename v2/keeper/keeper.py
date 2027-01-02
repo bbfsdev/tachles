@@ -1,5 +1,6 @@
 """Keeper: no AI, holds the keys. Runs both Telegram bots (AI chat; keeper: pairing, catalog, Allow/Deny), the bot's inbox and its egress proxy."""
 import base64
+import collections
 import contextlib
 import functools
 import hashlib
@@ -647,9 +648,99 @@ def choose(text, options, wait=230, ai=False, asker=(None, None), **where):
     return choice
 
 
-def wrote(address):
+# --- the owner's answers: each one recorded; "allow this for a while" after a few yeses (owner, 01-02)
+
+APPROVALS = os.path.join(os.path.dirname(os.environ.get("MAILBOX", "/home/keeper/mailbox.db")), "approvals.jsonl")
+BULK_AFTER, BULK_MIN, KEEP_DAYS = int(os.environ.get("BULK_AFTER", "3")), int(os.environ.get("BULK_MINUTES", "10")), 90
+call_tool = {}  # a running call (its X-Call) -> the tool it calls
+bulk_yes, bulk_open, bulk_lock = {}, {}, threading.RLock()  # (service, session, tool) -> times of recent yeses; -> an open window
+
+
+def record(**e):
+    """One question and its answer, for statistics: titles only, never what a mail or file says."""
+    with bulk_lock, contextlib.suppress(OSError):
+        with open(APPROVALS, "a") as f:
+            f.write(json.dumps({"t": int(time.time()), **e}, ensure_ascii=False) + "\n")
+
+
+def trim_record():
+    with bulk_lock, contextlib.suppress(OSError):
+        old = time.time() - KEEP_DAYS * 86400
+        with open(APPROVALS) as f:
+            keep = [l for l in f if l.strip() and json.loads(l).get("t", 0) > old]
+        with open(APPROVALS + ".new", "w") as f:
+            f.writelines(keep)
+        os.replace(APPROVALS + ".new", APPROVALS)
+
+
+def approvals(text=""):
+    """/approvals [days]: what was asked and how it was answered"""
+    days = int(m[1]) if (m := re.search(r"(\d{1,3})", text)) else 7
+    since, rows = time.time() - days * 86400, []
+    with bulk_lock, contextlib.suppress(OSError, ValueError):
+        with open(APPROVALS) as f:
+            rows = [r for l in f if l.strip() and (r := json.loads(l))["t"] > since]
+    if not rows:
+        return say(f"No questions in the last {days} days.")
+    count = lambda key: sorted(collections.Counter(key(r) for r in rows).items(), key=lambda x: -x[1])
+    lines = [f"Questions in the last {days} days: {len(rows)}",
+             "Answers: " + ", ".join(f"{k} {n}" for k, n in count(lambda r: r["answer"])),
+             "From: " + ", ".join(f"{k} {n}" for k, n in count(lambda r: r["source"])[:8]),
+             "Sessions: " + ", ".join(f"{k} {n}" for k, n in count(lambda r: r.get("session") or "?")[:8]),
+             "Most asked: " + "; ".join(f"{k} ({n})" for k, n in count(lambda r: f"{r['source']} {r.get('tool') or ''}".strip())[:8])]
+    if answered := [r["secs"] for r in rows if r["answer"] in ("yes", "no", "other")]:
+        lines.append(f"Answered in {sorted(answered)[len(answered) // 2]} s (median)")
+    say("\n".join(lines))
+
+
+def bulk_key(service, me, call):
+    return service, me, call_tool.get(call)
+
+
+def bulk_window(key):
+    with bulk_lock:
+        w = bulk_open.get(key)
+        return w if w and time.time() < w["until"] else None
+
+
+def bulk_start(key, **where):
+    """The owner chose "for N minutes": the same tool of the same service, for the same session, goes through until then"""
+    wid = secrets.token_hex(4)
+    with bulk_lock:
+        w = bulk_open[key] = {"id": wid, "until": time.time() + BULK_MIN * 60, "done": [], "where": where}
+    threading.Timer(BULK_MIN * 60 + 1, bulk_end, (key, wid)).start()
+    with contextlib.suppress(Exception):
+        post(f"Allowed for {BULK_MIN} minutes: {key[2] or 'this'} of {key[0]}, for {key[1] or 'the assistant'}. What mails, posts or shares still asks.",
+             [[button("Stop now", f"b:{wid}")]], True, **where)
+    return w
+
+
+def bulk_end(key, wid=None, why="ended"):
+    with bulk_lock:
+        w = bulk_open.get(key)
+        if not w or wid and w["id"] != wid:
+            return
+        bulk_open.pop(key, None)
+    done = w["done"]
+    with contextlib.suppress(Exception):
+        post(f"The {BULK_MIN} minutes for {key[2] or 'this'} of {key[0]} {why}: {len(done)} done without asking" + (":\n" + "\n".join(f"- {t}" for t in done[:30]) + (f"\n… and {len(done) - 30} more" if len(done) > 30 else "") if done else "."),
+             [], True, **w["where"])
+
+
+def bulk_stop(session=None, wid=None):
+    """A Stop tap (wid), or the owner telling a session to stop (session): its windows end now"""
+    with bulk_lock:
+        keys = [k for k, w in bulk_open.items() if wid and w["id"] == wid or session and k[1] == session]
+    for k in keys:
+        bulk_end(k, why="stopped")
+    return bool(keys)
+
+
+def wrote(address, text=""):
     """The owner writes to a session instead of tapping: the question its call to a service waits for is closed, so the session can read them.
-    Which call asked is known if the service passed its X-Call; else any of the session's calls to that service."""
+    Which call asked is known if the service passed its X-Call; else any of the session's calls to that service. "stop": no more without asking."""
+    if re.match(r"\s*stop\b", text or "", re.I):
+        bulk_stop(session=address)
     spoke[address] = time.time()
     in_claude.pop(address, None)
     for i, answer in list(asks.items()):
@@ -979,11 +1070,11 @@ def on_words(text, **where):
         if not a["topic"]:
             bg(main_topic)
         inbox.put(text)
-        wrote("main")
+        wrote("main", text)
         MAIL.owner_spoke()
     elif a and not a["closed"]:
         MAIL.hear(a["address"], text)
-        wrote(a["address"])
+        wrote(a["address"], text)
     else:
         bg(keeper_says, "This task is closed: the main chat can open it again." if a else "This topic belongs to no task. /close removes it.", **where)
 
@@ -1178,6 +1269,8 @@ def on_ai(u, token):
     if q := u.get("callback_query"):
         if str(q["from"]["id"]) == OWNER:
             MAIL.point(getattr(asks.get(q["data"].partition(":")[0]), "me", None) or "main")
+        if q["data"].startswith("b:"):
+            return show_choice(q, bulk_stop(wid=q["data"][2:]), token)
         if q["data"].startswith("g:"):
             return go_on(q, token)
         if q["data"].startswith(("d:", "r:", "k:")):
@@ -1228,6 +1321,8 @@ def on_keeper(u, _=None):
                 if f := {"on": turn_on, "off": turn_off, "menu": menu, "add": add}.get(act):
                     bg(f, name)  # an old button of a removed act does nothing
             show_choice(q, ok, KEEPER)
+        elif q["data"].startswith("b:"):
+            show_choice(q, bulk_stop(wid=q["data"][2:]), KEEPER)
         elif q["data"].startswith("g:"):
             go_on(q, KEEPER)
         elif q["data"].startswith(("d:", "r:", "k:")):
@@ -1245,6 +1340,8 @@ def on_keeper(u, _=None):
             bg(extensions if m["text"] == "/extensions" else setup)
         elif m["text"].startswith("/timezone"):
             bg(timezone, m["text"])
+        elif m["text"].startswith("/approvals"):
+            bg(approvals, m["text"])
         elif m["text"].startswith("/passphrase"):
             want.clear()
             if m["text"].split()[1:] not in ([], ["forget"]):  # typed on the same line
@@ -1297,7 +1394,7 @@ def on_keeper(u, _=None):
         elif name := want.pop("signin", None):
             bg(turn_on, name, m["text"].strip())
         else:
-            bg(say, "Use /extensions to turn things on or off, /timezone for your time zone, /passphrase to lock your services' keys; talk to your assistant in its own chat.")
+            bg(say, "Use /extensions to turn things on or off, /timezone for your time zone, /approvals for what was asked, /passphrase to lock your services' keys; talk to your assistant in its own chat.")
     elif m and not OWNER and m["text"] == f"/start {PAIR[0]}" and time.time() < PAIR[1]:
         with open(OWNER_FILE, "w") as f:
             f.write(sender)
@@ -1333,7 +1430,7 @@ class Base(BaseHTTPRequestHandler):
         except OSError:  # the client hung up first
             pass
 
-    def ask(self, text, body, wait=230, *, pool, began=None, most=None, **where):
+    def ask(self, text, body, wait=230, *, pool, began=None, most=None, who=("session", None, None), extra=None, **where):
         """{title, options: [names], text?, file?, wait?} -> buttons in the assistant's chat (else the keeper's) -> {"choice": index, or null if no answer in time; "wrote": true if they wrote instead}."""
         began, file, shown = began or time.time(), None, []
         if not pool.acquire(False):  # a looping bot or service must not hold threads or flood the owner
@@ -1363,9 +1460,14 @@ class Base(BaseHTTPRequestHandler):
             pool.release()
             return self.reply(400) or False  # not None: only no answer quiets a service
         try:
-            choice = choose(text, options, began + wait - time.time(), ai=True, file=file, shown=shown, **where)  # the bot's and the services' questions come from what the assistant does
+            choice = choose(text, options + ([extra] if extra else []), began + wait - time.time(), ai=True, file=file, shown=shown, **where)  # the bot's and the services' questions come from what the assistant does
         finally:
             pool.release()
+        self.longer = extra and choice == len(options)  # "yes, and for N minutes"
+        if self.longer:
+            choice = 0
+        record(source=who[0], session=who[1], tool=who[2], title=flat(str(req.get("title")), None)[:200], secs=int(time.time() - began), bulk=False,
+               answer="no answer" if choice is None else "wrote" if choice == WROTE else "yes" if choice == 0 else "no" if choice == len(options) - 1 else "other")
         self.reply(200, json.dumps({"choice": None, "wrote": True} if choice == WROTE else {"choice": choice}).encode())
         return choice
 
@@ -1509,7 +1611,7 @@ class Api(Base):
         if self.path == "/app":
             return self.reply(200 if self.app(me, json.loads(text)) else 401)
         if self.path == "/ask":
-            return self.ask("The bot asks" if me == "main" else f"Session {me} asks", text, pool=svc_slots.setdefault(("bot", me), threading.BoundedSemaphore(3)), **thread(me))  # stays under the bridge's 300 s fetch limit
+            return self.ask("The bot asks" if me == "main" else f"Session {me} asks", text, who=("session", me, None), pool=svc_slots.setdefault(("bot", me), threading.BoundedSemaphore(3)), **thread(me))  # stays under the bridge's 300 s fetch limit
         where, asked = thread(me), me == "main" or "X-App" in self.headers or MAIL.answering(me)
         code = 200
         try:
@@ -1566,6 +1668,9 @@ class Api(Base):
             body = self.rfile.read(min(n, 80000))
             if me := self.me():  # while this call runs, the service may take the files it names, and give some to this session
                 calls[call] = name, me, files.numbers(json.loads(body))
+                with contextlib.suppress(ValueError, TypeError, AttributeError):
+                    if (m := json.loads(body)).get("method") == "tools/call":
+                        call_tool[call] = str(m["params"]["name"])[:80]
             headers = {k: v for k in ("Content-Type", "Accept", "Mcp-Protocol-Version") if (v := self.headers.get(k))}
             req = urllib.request.Request(e["url"] + "/mcp", body, {
                 **headers, "X-Call": call, "X-Zone": zone(), **({"X-Session": me} if me else {}), "Authorization": f"Bearer {services().get(name, {}).get('keys', {}).get('ASSISTANT', '')}"})  # no token yet: refused
@@ -1579,6 +1684,7 @@ class Api(Base):
             return self.reply(502)
         finally:
             calls.pop(call, None)
+            call_tool.pop(call, None)
         self.reply(code, body, ctype)
 
     def offer(self, name):
@@ -1645,7 +1751,24 @@ class Svc(Base):
             title = name
         if self.path == "/offer":
             return self.offer(name, title, body)
-        choice = self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began, most=300, asker=(name, me), **(thread(me) if me else {}))
+        key, may_bulk = bulk_key(name, me, self.headers.get("X-Call")), False
+        with contextlib.suppress(ValueError, TypeError, AttributeError):
+            may_bulk = json.loads(body).get("bulk") is True and bool(me) and bool(key[2])  # the service says: nothing leaves the owner's hands
+        if may_bulk and (w := bulk_window(key)):
+            with contextlib.suppress(ValueError, TypeError, KeyError):
+                w["done"].append(flat(str(json.loads(body)["title"]), None)[:120])
+            record(source=name, session=me, tool=key[2], title=w["done"][-1] if w["done"] else "", secs=0, bulk=True, answer="yes")
+            return self.reply(200, b'{"choice": 0}')
+        with bulk_lock:
+            recent = [t for t in bulk_yes.get(key, []) if t > time.time() - 1800]
+        self.longer = False
+        choice = self.ask(title, body, 120, pool=svc_slots.setdefault(name, threading.BoundedSemaphore(1)), began=began, most=300, asker=(name, me), who=(name, me, key[2]),
+                          extra=f"Yes, and for {BULK_MIN} min" if may_bulk and len(recent) >= BULK_AFTER else None, **(thread(me) if me else {}))
+        if may_bulk and choice == 0:
+            with bulk_lock:
+                bulk_yes[key] = recent + [time.time()]
+            if self.longer:
+                bulk_start(key, **(thread(me) if me else {}))
         if choice is None:
             svc_asked[name], svc_quiet["/ask", name] = began, time.time() + 600
         elif about and type(choice) is int and choice == deny:
@@ -1734,6 +1857,7 @@ threading.Thread(target=arrivals, daemon=True).start()
 if TOKEN:
     threading.Thread(target=poll, args=(TOKEN, on_ai), daemon=True).start()
 threading.Thread(target=poll, args=(KEEPER, on_keeper), daemon=True).start()
+bg(trim_record)  # the record of questions keeps 90 days
 if not OWNER:
     try:
         name = tg("getMe", KEEPER)["username"]
