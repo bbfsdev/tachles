@@ -672,5 +672,10 @@ L.main = None; os.remove(L.FILE); K["want"].clear(); acts_, K["actions"] = K["ac
 K["handlers"].pop("fake", None); sent.clear(); n0 = len(calls); K["tap_action"]("fake", "0"); K["actions"], K["catalog"] = acts_, cat_
 check("a slow tap doesn't end a choice begun since", typed("another long one", "once more") and typed("another long one", "Passphrase set.") and len(calls) == n0); K["want"].clear()
 open(L.RAM, "wb").write(b"x" * 32); L.main = None; L.load(); check("a key in memory that isn't this passphrase's is not used", L.state() == "locked")
+owner_, file_ = K["OWNER"], K["OWNER_FILE"]; K["OWNER"], K["OWNER_FILE"] = None, tempfile.mkdtemp() + "/owner"; K["PAIR"][1:] = [time.time() + 600, 0]
+stranger = lambda text: K["on_keeper"]({"message": {"message_id": 990, "text": text, "from": {"id": 7}, "chat": {"type": "private"}}})
+for i in range(K["WRONG_MOST"]): stranger(f"/start guess{i}")
+stranger(f"/start {K['PAIR'][0]}"); check("pairing: after 5 wrong codes even the right one pairs nobody", K["OWNER"] is None and K["PAIR"][1] == 0)
+K["OWNER"], K["OWNER_FILE"] = owner_, file_
 print(f"\n{sum(ok for _, ok in results)}/{len(results)} passed")
 sys.exit(not all(ok for _, ok in results))

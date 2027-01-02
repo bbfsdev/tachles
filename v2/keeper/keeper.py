@@ -35,7 +35,8 @@ AI_FILE = "/home/keeper/ai_token"  # written when the owner pastes the AI bot's 
 TOKEN = os.environ.get("TG_AI_TOKEN") or (open(AI_FILE).read().strip() if os.path.exists(AI_FILE) else "")
 OWNER_FILE = "/home/keeper/owner"  # written by pairing
 OWNER = os.environ.get("TG_OWNER_ID") or (open(OWNER_FILE).read().strip() if os.path.exists(OWNER_FILE) else "")
-PAIR = (secrets.token_urlsafe(9), time.time() + 600)  # one-time code, 10 minutes
+PAIR = [secrets.token_urlsafe(9), time.time() + 600, 0]  # one-time code, 10 minutes; wrong tries so far (at WRONG_MOST it closes)
+WRONG_MOST = 5
 ALLOW = set(os.environ.get("ALLOW_HOSTS", "api.anthropic.com,platform.claude.com").replace(" ", "").split(","))
 
 
@@ -1304,6 +1305,10 @@ def on_keeper(u, _=None):
         say("Paired. Sign-ins, approvals and /extensions come here.")
         bg(setup)
     elif m and not OWNER and m["text"].startswith("/start"):
+        PAIR[2] += 1
+        if PAIR[2] == WRONG_MOST:  # guessing: the code is closed; a restart makes a new one
+            PAIR[1] = 0
+            print(f"pairing closed after {WRONG_MOST} wrong codes: restart the keeper for a new link", flush=True)
         bg(tg, "sendMessage", KEEPER, chat_id=sender, text="Wrong or expired code. Use the link in the keeper's log; restart the keeper for a new one.")
 
 
