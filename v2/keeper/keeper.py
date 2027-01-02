@@ -1041,7 +1041,7 @@ def ask_recipe(i, r, address):
     if not r["text"]:
         text = f"Remove the recipe {r['name']}? It won't run any more; its versions stay."
     else:
-        text = f"{'Change the' if r['old'] else 'A new'} recipe, {r['name']}: {quoted(seen(flat(r['description'], None)))}\nRuns: {r['when'] or 'when you ask'}\n\n"
+        text = f"{'Change the' if r['old'] else 'A new'} recipe, {r['name']}: {quoted(seen(flat(r['description'], None)))}\nRuns: {r['when'] or 'when you ask'}\n" + ("AUTO-APPROVE: all of it. What its runs do (mail, messages, Drive, meetings...) goes through without asking you; keys and sign-ins still ask.\n" if r.get("auto") else "") + "\n"
         words, file = whole(r["text"], f"{r['name']}.md", text)
         text += words
     post(text, [button(yes, f"r:1:{i}"), button("No", f"r:0:{i}")], ai=True, file=file, **(thread(address) or thread("main")))
@@ -2020,6 +2020,9 @@ class Svc(Base):
         here = None
         with contextlib.suppress(ValueError, TypeError, AttributeError):
             here = json.loads(body).get("where")
+        if me and (run := MAIL.running_recipe(me)):  # a recipe the owner approved all of, in one of its runs
+            record(source=name, session=me, tool=key[2], title=flat(str(json.loads(body).get("title")), None)[:200], secs=0, bulk=True, answer="yes", where=f"recipe {run}")
+            return self.reply(200, b'{"choice": 0}')
         if rule_for(name, here) is not None:  # the owner's standing approval covers it
             record(source=name, session=me, tool=key[2], title=flat(str(json.loads(body).get("title")), None)[:200], secs=0, bulk=True, answer="yes", where="rule")
             return self.reply(200, b'{"choice": 0}')

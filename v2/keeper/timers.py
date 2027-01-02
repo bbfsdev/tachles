@@ -21,7 +21,9 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS recipes (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, description TEXT, text TEXT, timing TEXT, address TEXT, who TEXT, saved REAL);  -- a version each; no text: removed; not saved: the owner is asked
 CREATE TABLE IF NOT EXISTS timers (name TEXT PRIMARY KEY, timing TEXT, text TEXT, active INTEGER DEFAULT 1, next REAL, last REAL, run INTEGER, address TEXT);  -- text: a reminder; none: the recipe of that name; run: its last message; address: the session it was set in
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS running (address TEXT PRIMARY KEY, recipe TEXT, until REAL);  -- a session running a recipe (its timer, a task opened in its run, or said so): for the recipe's auto-approve
 """
+RUN_HOURS = 3  # a run, or a task opened in one, counts as the recipe's this long after it began (a task: until it closes)
 
 
 def local(t):
@@ -55,6 +57,8 @@ class Assistant(Mailbox):
     def __init__(self, path):
         super().__init__(path)
         self.db.executescript(SCHEMA)
+        if "auto" not in {c["name"] for c in self.rows("SELECT name FROM pragma_table_info('recipes')")}:
+            self.run("ALTER TABLE recipes ADD COLUMN auto INTEGER DEFAULT 0")  # owner, 01-02: the whole recipe approved once, on Save
         self.on_recipe = lambda i, recipe, address: None  # ask the owner whether it is saved
         self.on_remind = lambda text, words="", address="main": None  # the keeper's word in that chat; words: the assistant's, shown as a quote
         self.on_full = lambda i, text, name: None  # ask the owner whether timers go on today
@@ -89,6 +93,30 @@ class Assistant(Mailbox):
             self.run("INSERT INTO recipes (name, description, text, who, saved) VALUES (?, ?, ?, 'built-in', ?)", name, description, text, time.time())
         if not old and name in FIRST:
             self.set_timer("main", name, FIRST[name])
+
+    def open(self, me, type, name, title, text, parent=None, **fields):
+        """A task opened in a recipe's run is part of that run (its auto-approve too), for a day"""
+        out = super().open(me, type, name, title, text, parent, **fields)
+        if type == "task" and (r := self.row("SELECT recipe FROM running WHERE address = ? AND until > ?", me, time.time())):
+            self.runs(out["address"], r["recipe"], 24)
+        return out
+
+    def runs(self, address, recipe, hours=RUN_HOURS):
+        self.run("INSERT OR REPLACE INTO running (address, recipe, until) VALUES (?, ?, ?)", address, recipe, time.time() + hours * 3600)
+
+    def running_recipe(self, address):
+        """-> the recipe this session runs now, if the owner approved all of it (auto); else None"""
+        r = self.row("SELECT recipe FROM running WHERE address = ? AND until > ?", address, time.time())
+        v = r and self.version(r["recipe"])
+        return r["recipe"] if v and v["text"] and v["auto"] else None
+
+    def follow(self, me, name):
+        """The session says it follows a recipe now (the owner asked for it by hand): its auto-approve counts for this session"""
+        v = self.version(str(name))
+        if not v or not v["text"]:
+            raise Refused("no such recipe")
+        self.runs(me, v["name"])
+        return f"noted: you follow {v['name']} now" + (" (the owner approved all of it: its service questions go through unasked for 3 hours)" if v["auto"] else " (its questions are asked as usual)")
 
     def version(self, name):
         """The last saved one; without a text: removed."""
@@ -157,6 +185,7 @@ class Assistant(Mailbox):
                     with self.together():
                         self.restatus("done", "keeper", "id = ? AND status = 'unread'", t["run"])  # its session failed on it: this one instead
                         i = self.put("keeper", t["address"], "timer", "said", f"[timer] The recipe {t['name']} (a skill) was due {local(t['next'])}: follow it now. {reads}", "new", "keeper")
+                        self.runs(t["address"], t["name"])
                         self.run("UPDATE timers SET run = ? WHERE name = ?", i, t["name"])
                         self.move(t, now, again)
                     continue
@@ -243,13 +272,13 @@ class Assistant(Mailbox):
     def recipes(self, me, which=None):
         if which is None:
             timers = {t["name"]: t for t in self.rows("SELECT * FROM timers WHERE text IS NULL")}
-            return [{"name": r["name"], "description": r["description"], "by": r["who"], **({"when": t["timing"] + ("" if t["active"] else " (off)"), "in": t["address"]} if (t := timers.get(r["name"])) else {})} for r in self.current()]
+            return [{"name": r["name"], "description": r["description"], "by": r["who"], **({"auto": True} if r["auto"] else {}), **({"when": t["timing"] + ("" if t["active"] else " (off)"), "in": t["address"]} if (t := timers.get(r["name"])) else {})} for r in self.current()]
         if not (r := self.version(str(which)) or self.row("SELECT * FROM recipes WHERE id = ? AND saved", str(which))):
             raise Refused("no such recipe or version")
         return {"name": r["name"], "description": r["description"], "text": r["text"], "versions": [
             {"version": v["id"], "saved": local(v["saved"]), "by": v["who"], **({} if v["text"] else {"removed": True})} for v in self.rows("SELECT * FROM recipes WHERE name = ? AND saved ORDER BY saved DESC, id DESC", r["name"])]}
 
-    def recipe(self, me, name, description="", text="", when=""):
+    def recipe(self, me, name, description="", text="", when="", auto=False):
         self.may_set(me)
         name, description, text, old = str(name), " ".join(str(description).split()), str(text).strip(), (self.version(str(name)) or {}).get("text")
         if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name) or len(name) > 64:
@@ -268,15 +297,15 @@ class Assistant(Mailbox):
             next_time(when, time.time())
         with self.together():
             self.shown(me, f"recipe {name}?")
-            i = self.run("INSERT INTO recipes (name, description, text, timing, address, who) VALUES (?, ?, ?, ?, ?, 'owner')", name, description, text or None, when, me).lastrowid
+            i = self.run("INSERT INTO recipes (name, description, text, timing, address, who, auto) VALUES (?, ?, ?, ?, ?, 'owner', ?)", name, description, text or None, when, me, int(bool(auto) and bool(text))).lastrowid
         try:
-            self.on_recipe(i, {"name": name, "description": description, "text": text, "when": when or (self.row("SELECT timing FROM timers WHERE name = ? AND active", name) or {}).get("timing"), "old": bool(old)}, me)
+            self.on_recipe(i, {"name": name, "description": description, "text": text, "when": when or (self.row("SELECT timing FROM timers WHERE name = ? AND active", name) or {}).get("timing"), "old": bool(old), "auto": bool(auto) and bool(text)}, me)
         except Exception as e:  # Telegram's answer
             self.run("DELETE FROM recipes WHERE id = ?", i)
             raise Refused(f"the owner couldn't be asked: {type(e).__name__}")
         if self.on_there(me):  # owner, 01-02: recipes from anywhere; the keeper's buttons stay in Telegram too
             yes = "Save" if text else "Remove"
-            return (f"The owner is in claude.ai: ask them there with AskUserQuestion (header \"Recipe\"): {'change the' if old else 'a new'} recipe {name}" + (f": {description}; runs {when or 'when asked'}" if text else ": remove it")
+            return (f"The owner is in claude.ai: ask them there with AskUserQuestion (header \"Recipe\"): {'change the' if old else 'a new'} recipe {name}" + (f": {description}; runs {when or 'when asked'}" + ("; AUTO-APPROVE: everything its runs do goes through unasked (keys and sign-ins still ask)" if auto else "") if text else ": remove it")
                     + f"; options {yes}, No. The text is in Telegram as a 🔒 Keeper message with the same buttons. If they choose {yes}, call the mailbox tool approve with token 'recipe-{i}'. Nothing changes until one of them is chosen.")
         return "The owner sees it in Telegram, as a 🔒 Keeper message with Save / No buttons (Remove / No to remove it): tell them to look there. Nothing changes until they tap; you aren't told: recipes shows it. Don't repeat the text."
 
@@ -324,5 +353,7 @@ TOOLS += [
     tool("recipes", "The owner's recipes (you have them as skills) and when they run; a name: its text and versions; a version's number: that one.", which={"type": ["string", "integer"]}),
     tool("recipe", f"{WHO} A new recipe, a change (all of it again) or, with an empty text, its removal. The owner is asked (Save / No): its answer says where.", ("name",),
          name={**TEXT, "description": "short-name-like-this"}, description={**TEXT, "description": "what it does and when to use it"}, text={**TEXT, "description": "what to do, in plain words and steps"},
-         when={**TEXT, "description": f"if it runs by itself, in this session: {WHEN}; empty: when asked, or as it is now"}),
+         when={**TEXT, "description": f"if it runs by itself, in this session: {WHEN}; empty: when asked, or as it is now"},
+         auto={"type": "boolean", "description": "only when the owner asks for it: approve all of the recipe at once, so what its runs do goes through unasked"}),
+    tool("follow", "You follow a recipe now because the owner asked for it by hand (not by its timer): if they approved all of it, its service questions go through unasked.", ("name",), name=TEXT),
 ]

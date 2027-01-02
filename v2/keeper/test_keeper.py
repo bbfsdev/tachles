@@ -297,6 +297,15 @@ sent.clear(); out = {}; t = threading.Thread(target=lambda: out.update(r=wask({"
 check("rule: another kind still asks", wait(lambda: says("Edit doc"))); tap_choice(1); t.join(10)
 sent.clear(); K["approvals"]("/approvals"); check("/approvals: lists the standing approvals", says("1. fake: files in «Meetings»"))
 K["approvals"]("/approvals forget 1"); check("/approvals forget: removed", not K["rules"]())
+# a recipe approved whole: its runs (timer, a task opened in one, or said) go unasked; others ask
+M_ = K["MAIL"]; M_.owner_spoke(); sent.clear(); M_.recipe("main", "summ", "Summaries", "Summarize.", "", auto=True)
+check("recipe auto: the Save question says all of it goes unasked", says("AUTO-APPROVE: all of it"))
+M_.answer_recipe(M_.row("SELECT id FROM recipes WHERE name = 'summ' AND saved IS NULL")["id"], True)
+sent.clear(); out = {}; t = threading.Thread(target=lambda: out.update(r=bask(title="Move z.txt"))); t.start()
+check("recipe auto: not running it: asked", wait(lambda: says("Move z.txt"))); tap_choice(1); t.join(10)
+check("recipe auto: follow says so", "approved all of it" in M_.follow("main", "summ"))
+sent.clear(); check("recipe auto: running it: unasked", bask(title="Move y.txt") == {"choice": 0} and not [e for e in sent if e[0] == "say" and "Move y" in (e[1] or "")])
+M_.run("DELETE FROM running")
 K["calls"].pop("cb", None); K["call_tool"].pop("cb", None); K["bulk_yes"].clear()
 # the owner writes instead of tapping: only the question that session waits for closes
 def written(me, wait=20, service="fake"):
@@ -375,8 +384,8 @@ pages_ = lambda path: [s["address"] for s in json.loads(api(path, k="BOT")[1]) i
 check("the board: a bot that doesn't say it can publish gets no publisher, one that does gets it", (pages_("/wake?running=main"), pages_("/wake?running=main&publisher=1")) == ([], [".publisher"]))
 check("... its key gets the page and brings its address, no other key does", api("/page")[0] == api("/page", k="BOT")[0] == 401 and "index.html" in json.loads(api("/page", k=MAIL.publisher)[1])["files"] and api("/page", b'{"slug": "s"}', k=MAIL.publisher)[0] == 400 and api("/page", b'{"slug": "s", "version": "v", "link": "https://claude.ai/artifact/A-b"}', k=MAIL.publisher)[0] == 200 and json.loads(api("/page", k=MAIL.publisher)[1])["name"] == "hours" and api("/next", k=MAIL.publisher)[0] == 401); MAIL.can_publish = False; K["TOKEN"] = ""
 check("start.js is told what to run", [s["address"] for s in json.loads(api("/wake?running=", k="BOT")[1])] == ["main", "main/a"] and [s["address"] for s in json.loads(api("/wake?running=main", k="BOT")[1])] == ["main/a"])
-check("main: the owner's words first, then its mail", api("/next?fresh") == (200, "from the owner") and "#2 (note from main/a" in api("/next")[1])
-r = api("/next?fresh", me="main/a"); check("a task: its mail with its first line as a quoted title, not the owner's words", "#1 (task from main: «secret words»)" in r[1])
+_n1 = api("/next?fresh"); _n2 = api("/next"); check("main: the owner's words first, then its mail", _n1 == (200, "from the owner") and "(note from main/a: «hi»)" in _n2[1])
+r = api("/next?fresh", me="main/a"); check("a task: its mail with its first line as a quoted title, not the owner's words", "(task from main: «secret words»)" in r[1])
 check("who is working", {a["address"]: a["state"] for a in MAIL.who("main")} == {"main": "working", "main/a": "working"})
 sent.clear(); check("a task can't talk to the owner: its reply only ends its turn", api("/reply", b"hello", me="main/a")[0] == 200 and not sent and [a["state"] for a in MAIL.who("main")] == ["working", "idle"])
 MAIL.turn("main/a", True)
