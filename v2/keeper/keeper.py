@@ -1629,6 +1629,8 @@ class Api(Base):
             return False
         if q.get("spoke"):  # there: a service may ask again; an open question stays, it may be about these words
             spoke[me] = in_claude[me] = time.time()
+        if q.get("waiting"):  # no change there for 2 minutes mid-turn: a question on its screen, most likely (owner, 01-02)
+            bg(keeper_says, f"{'Your assistant' if me == 'main' else me} may be waiting for you in claude.ai: a question there, or a long step.", **thread(me))
         if me != "main" and not thread(me):
             return True
         if MAIL.owner_waits(me, not inbox.empty()):

@@ -88,8 +88,11 @@ function end() {  // its answer; only then the next words
   }
   console.log(`app ${address} ${link}`);
   const quiet = async () => {  // a question may wait there for the owner for hours: that isn't being stuck
-    for (let n = 1; busy; n++) {
+    for (let n = 1, was = read, still = 0, told_ = false; busy; n++) {
       await pause(1000);
+      still = read === was ? still + 1 : 0;
+      was = read;
+      if (still >= 120 && !told_) told_ = await tell({ link, waiting: true });  // Telegram is told once: a question waits here, or a long step
       if (n % 10 === 0) await tell({ link });
     }
   };
@@ -108,6 +111,7 @@ function end() {  // its answer; only then the next words
         continue;
       }
       next = (await r.text()).replace(/[\x00-\x09\x0b-\x1f\x7f]/g, ' ').trim();  // no keys, only text
+      if (!/^\[(mailbox|timer|keeper)\]|^\//.test(next)) next = `[telegram] ${next}`;  // the owner's words from Telegram: there they read a question as words
     } catch (e) {
       console.log(`keeper: ${e.message}`);
       first = '?fresh';

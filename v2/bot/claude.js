@@ -25,8 +25,8 @@ module.exports = {
     service: name.match(/^mcp__(.+?)__/)?.[1],
     writes: ['Write', 'Edit'].includes(name) ? i.file_path : undefined,
   }),
-  // Open in claude.ai (app.js): the same conversation as a regular session with Remote Control. No AskUserQuestion: nobody outside its screen could know of
-  // it (it is written down only once answered); it asks in words, which Telegram shows too
+  // Open in claude.ai (app.js): the same conversation as a regular session with Remote Control. AskUserQuestion on (owner, 01-02): real buttons
+  // there; Telegram sees the question once answered, and is told when the session waits for 2 minutes (app.js)
   app: {
     command: 'claude',
     quote: s => `'${s.replaceAll("'", `'\\''`)}'`,  // for the shell that starts it
@@ -34,7 +34,7 @@ module.exports = {
     args: ({ id, old, name, servers, about }) => [old ? '--resume' : '--session-id', id, '--name', name, '--remote-control', name,
       '--permission-mode', 'auto', '--setting-sources', '', '--strict-mcp-config', '--append-system-prompt', about,
       '--mcp-config', JSON.stringify({ mcpServers: Object.fromEntries(servers.map(({ name, headers, ...s }) => [name, { ...s, headers: Object.fromEntries(headers.map(h => [h.name, h.value.replace(/^Bearer .*/, 'Bearer ${MAIL_KEY}')])) }])) }),
-      '--tools', 'Agent,Bash,Edit,Glob,Grep,Read,Skill,ToolSearch,WebSearch,Write', '--disallowedTools', LIMITS.join(),
+      '--tools', 'Agent,AskUserQuestion,Bash,Edit,Glob,Grep,Read,Skill,ToolSearch,WebSearch,Write', '--disallowedTools', LIMITS.join(),
       '--allowedTools', ['WebSearch', 'Bash(catalog:*)', 'Bash(mailfile:*)', ...servers.map(s => `mcp__${s.name}`)].join()],
     file: (id, cwd) => `${process.env.HOME}/.claude/projects/${cwd.replace(/[^a-zA-Z0-9]/g, '-')}/${id}.jsonl`,
     prepare() {  // what it asks at its first start, answered before; a folder's trust holds for those in it

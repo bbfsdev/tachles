@@ -13,7 +13,7 @@ if (process.argv[2] === 'ai') {  // the program: what is typed is a line in its 
     got = '';
     if (m[1] === '/list') return;  // waits on its screen
     if (m[1] === '/fast') return put({ output: 'fast now' });
-    if (m[1] === 'crash') process.exit(3);
+    if (m[1].endsWith('crash')) process.exit(3);
     put({ said: m[1] });
     setTimeout(() => { put({ end: true }); put({ text: `answer to ${m[1]}`, end: true }); }, 300);  // the end is said before the last words
   });
@@ -51,7 +51,7 @@ const logged = (...want) => until(() => log.length >= want.length).then(() => pa
   let app = run(), code = null;
   app.on('exit', c => { code = c; });
   await say('one');
-  check('from Telegram: its answer goes there, whole, once, no echo', await logged('reply answer to one'));
+  check('from Telegram: its answer goes there, whole, once, no echo', await logged('reply answer to [telegram] one'));
   await until(() => polls.length);
   there({ said: 'mine', owner: true }, { more: 'and this' });
   await pause(900);
@@ -59,7 +59,7 @@ const logged = (...want) => until(() => log.length >= want.length).then(() => pa
   await pause(900);
   const early = fs.readFileSync(file, 'utf8').includes('"two"');
   there({ text: 'yours', end: true });
-  check('from claude.ai: shown before its answer; what comes meanwhile is typed only after it', await logged('spoke mine', 'spoke and this', 'reply yours', 'reply answer to two') && !early);
+  check('from claude.ai: shown before its answer; what comes meanwhile is typed only after it', await logged('spoke mine', 'spoke and this', 'reply yours', 'reply answer to [telegram] two') && !early);
   await until(() => polls.length);
   there({ said: 'two', owner: true }, { text: 'again', end: true });
   check('the same words as the last from Telegram: still shown', await logged('spoke two', 'reply again'));
@@ -70,7 +70,7 @@ const logged = (...want) => until(() => log.length >= want.length).then(() => pa
   await pause(900);
   const mixed = fs.readFileSync(file, 'utf8').includes('"three"');
   there({ more: 'three' }, { text: 'done there', end: true });
-  check('a turn that began in another way: nothing is typed into it', await logged('began', 'spoke three', 'reply done there', 'reply answer to three') && !mixed);
+  check('a turn that began in another way: nothing is typed into it', await logged('began', 'spoke three', 'reply done there', 'reply answer to [telegram] three') && !mixed);
   await say('/fast');
   check("a /command's answer", await logged('reply fast now'));
   await say('/clear');
