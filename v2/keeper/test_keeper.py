@@ -564,6 +564,14 @@ check("a recipe: the owner sees all of it, with Save / No, in the assistant's ch
 data = q[2]["inline_keyboard"][0][0]["callback_data"]; tapq = lambda who: K["on_ai"]({"callback_query": {"id": "q", "from": {"id": who}, "data": data, "message": {"message_id": q[3], "text": q[1], "reply_markup": q[2]}}}, "ai")
 tapq(2); time.sleep(0.3); check("a stranger's tap saves nothing", not (K["MAIL"].version("tidy") or None))
 tapq(1); check("the owner's does", wait(lambda: (K["MAIL"].version("tidy") or None)) and wait(lambda: any(e[0] == "editMessageText" and "→ Save" in e[1] for e in sent)))
+there_ = K["there"]; K["there"] = lambda me: True; sent.clear()
+r2 = K["MAIL"].recipe("main", "tidy2", "Tidies more", "Tidy more.", "")
+tok = re.search(r"token '(recipe-\d+)'", r2).group(1) if "AskUserQuestion" in r2 else ""
+check("a recipe in claude.ai: asked there too, the Telegram buttons as well", tok and sent and "tidy2" in sent[-1][1])
+check("... approve from another session: refused", "no such recipe" in K["approve_there"]("other", tok) and not (K["MAIL"].version("tidy2") or None))
+check("... approve from it: saved", "saved" in K["approve_there"]("main", tok) and (K["MAIL"].version("tidy2") or None))
+K["there"] = lambda me: False; check("... in Telegram: the answer says to look there", "in Telegram" in K["MAIL"].recipe("main", "tidy3", "T3", "T3.", ""))
+K["there"] = there_
 K["MAIL"].timer("main", "tea", "every 30m", "Tea\n\nopen https://x"); check("a timer's change is told, its words quoted", "🔒 Keeper: Timer every 30m, next" in sent[-1][1] and sent[-1][1].endswith("«tea: Tea open https://x»")); K["MAIL"].run("UPDATE timers SET next = 1"); sent.clear(); K["MAIL"].due(); check("due: the reminder is the keeper's word; recipes wait for main", says("🔒 Keeper: Reminder (due Thu 1970-01-01 02:00): «Tea open https://x»") and "recipe tidy" in "".join(K["MAIL"].said("main") for _ in range(3)) and K["MAIL"].timer("main", "tea", "")); sent.clear(); K["MAIL"].recipe("main", "long", "d", "word " * 2000)
 check("a long recipe: all of it as a file, then the buttons", [e[0] for e in sent] == ["sendDocument", "say"] and "in the file above (9999 characters)" in sent[1][1] and sent[1][2]); K["TOKEN"] = ""
 sent.clear(); msg("/timezone"); check("/timezone: Asia/Jerusalem until the owner sets another", says("Your time zone is Asia/Jerusalem"))

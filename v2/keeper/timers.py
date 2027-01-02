@@ -274,7 +274,11 @@ class Assistant(Mailbox):
         except Exception as e:  # Telegram's answer
             self.run("DELETE FROM recipes WHERE id = ?", i)
             raise Refused(f"the owner couldn't be asked: {type(e).__name__}")
-        return "The owner sees it here in the chat, with Save / No buttons (Remove / No to remove it). Nothing changes until they tap; you aren't told: recipes shows it. Don't repeat the text."
+        if self.on_there(me):  # owner, 01-02: recipes from anywhere; the keeper's buttons stay in Telegram too
+            yes = "Save" if text else "Remove"
+            return (f"The owner is in claude.ai: ask them there with AskUserQuestion (header \"Recipe\"): {'change the' if old else 'a new'} recipe {name}" + (f": {description}; runs {when or 'when asked'}" if text else ": remove it")
+                    + f"; options {yes}, No. The text is in Telegram as a 🔒 Keeper message with the same buttons. If they choose {yes}, call the mailbox tool approve with token 'recipe-{i}'. Nothing changes until one of them is chosen.")
+        return "The owner sees it in Telegram, as a 🔒 Keeper message with Save / No buttons (Remove / No to remove it): tell them to look there. Nothing changes until they tap; you aren't told: recipes shows it. Don't repeat the text."
 
     def timers(self, me):
         return {"now": local(time.time()), "time_zone": self.zone, "timers": [
@@ -318,7 +322,7 @@ TOOLS += [
     tool("timer", f"{WHO} A reminder: a name, when and text; the keeper sends the text here by itself, without you. A recipe's time: the recipe's name and when; it runs in this session. An empty when removes it; on false stops it until on true. A changed one stays in its session: to move it, remove it and set it again.", ("name",),
          name={**TEXT, "description": "a few words; for a recipe exactly its name"}, when={**TEXT, "description": f"in the owner's time: {WHEN}"}, text={**TEXT, "description": "a reminder's words, to the owner"}, on={"type": "boolean"}),
     tool("recipes", "The owner's recipes (you have them as skills) and when they run; a name: its text and versions; a version's number: that one.", which={"type": ["string", "integer"]}),
-    tool("recipe", f"{WHO} A new recipe, a change (all of it again) or, with an empty text, its removal. The owner sees it with Save / No buttons.", ("name",),
+    tool("recipe", f"{WHO} A new recipe, a change (all of it again) or, with an empty text, its removal. The owner is asked (Save / No): its answer says where.", ("name",),
          name={**TEXT, "description": "short-name-like-this"}, description={**TEXT, "description": "what it does and when to use it"}, text={**TEXT, "description": "what to do, in plain words and steps"},
          when={**TEXT, "description": f"if it runs by itself, in this session: {WHEN}; empty: when asked, or as it is now"}),
 ]

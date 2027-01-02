@@ -730,7 +730,16 @@ def ask_there(key, args, title, body, more):
 
 
 def approve_there(me, token, minutes=False):
-    """The session says the owner chose Yes in claude.ai -> the next same call of that tool goes through"""
+    """The session says the owner chose Yes in claude.ai -> the next same call of that tool goes through; a recipe: saved now"""
+    if m := re.fullmatch(r"recipe-(\d+)", token):
+        r = MAIL.row("SELECT * FROM recipes WHERE id = ? AND saved IS NULL", int(m[1]))
+        if not r or r["address"] != me:
+            return "no such recipe question open for you (answered already?): recipes shows what is saved"
+        if not there(me):
+            return "the owner isn't in claude.ai now: they tap in Telegram"
+        MAIL.answer_recipe(int(m[1]), True)
+        record(source="recipe", session=me, tool=r["name"], title=r["name"], secs=0, bulk=False, answer="yes", where="claude.ai")
+        return f"saved: recipe {r['name']}" if r["text"] else f"removed: recipe {r['name']}"
     with bulk_lock:
         v = in_session.get(token)
         if not v or v["until"] < time.time() or v["key"][1] != me:
@@ -1176,6 +1185,7 @@ def open_topic(address):
 
 MAIL.on_topic = open_topic
 MAIL.on_approve = approve_there
+MAIL.on_there = lambda me: there(me)
 
 
 def in_app(address, link):
