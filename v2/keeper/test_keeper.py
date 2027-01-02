@@ -284,6 +284,19 @@ check("claude.ai: what leaves the owner's hands is asked there too (owner, 01-02
 K["there"] = lambda me: False; K["in_session"].clear(); sent.clear(); out = {}; t = threading.Thread(target=lambda: out.update(r=bask(bulk=False, title="Share b.txt"))); t.start()
 check("claude.ai: not there: Telegram as always", says("Share b.txt")); tap_choice(1); t.join(10)
 K["there"] = there_; K["call_args"].pop("cb", None)
+# standing approvals: a kind of action in a folder, from any session; saved with a tap on "Always: ..."; /approvals lists and removes
+W = {"kind": "files", "within": [{"id": "rec", "name": "Recordings"}, {"id": "meet", "name": "Meetings"}, {"id": "root", "name": "My Drive"}]}
+def wask(where, title="Upload a.m4a"):
+    req = urllib.request.Request(f"http://127.0.0.1:{A.server_port}/ask", json.dumps({"title": title, "options": ["Upload", "No"], "bulk": True, "where": where}).encode(), {"Authorization": "Bearer ADM", "X-Call": "cb"})
+    with urllib.request.urlopen(req, timeout=20) as r: return json.load(r)
+K["bulk_yes"].clear(); sent.clear(); out = {}; t = threading.Thread(target=lambda: out.update(r=wask(W))); t.start()
+check("rule: the question offers 'Always' for the outermost folder", wait(lambda: any(e[0] == "say" and e[2] and "Always: files in «Meetings»" in json.dumps(e[2], ensure_ascii=False) for e in sent)))
+tap_choice(2); t.join(10); check("rule: tapped, it is a yes and saved", out.get("r") == {"choice": 0} and K["rules"]() and K["rules"]()[0]["folder"] == "meet")
+sent.clear(); check("rule: then the same kind in that folder goes through unasked", wask({**W, "within": [{"id": "tr", "name": "Transcripts"}, *W["within"][1:]]}) == {"choice": 0} and not [e for e in sent if e[0] == "say" and "Upload" in (e[1] or "")])
+sent.clear(); out = {}; t = threading.Thread(target=lambda: out.update(r=wask({"kind": "edit", "within": W["within"]}, "Edit doc"))); t.start()
+check("rule: another kind still asks", wait(lambda: says("Edit doc"))); tap_choice(1); t.join(10)
+sent.clear(); K["approvals"]("/approvals"); check("/approvals: lists the standing approvals", says("1. fake: files in «Meetings»"))
+K["approvals"]("/approvals forget 1"); check("/approvals forget: removed", not K["rules"]())
 K["calls"].pop("cb", None); K["call_tool"].pop("cb", None); K["bulk_yes"].clear()
 # the owner writes instead of tapping: only the question that session waits for closes
 def written(me, wait=20, service="fake"):

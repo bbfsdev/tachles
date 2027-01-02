@@ -187,14 +187,52 @@ def not_now(e):
         return "The owner can't be asked now. Not done: tell them, and don't try again for 10 minutes."
 
 
-def approve(title, text, yes, bulk=False):
+ups_chain = {}  # folder id -> (when, its name, its parents): to say where an action is, for the owner's standing approvals
+
+
+def chain(fid, depth=12):
+    """A folder and the folders above it, the nearest first: [{"id", "name"}]"""
+    out = []
+    while fid and depth:
+        depth -= 1
+        c = ups_chain.get(fid)
+        if not c or c[0] < time.time() - 600:
+            try:
+                f = get(f"{DRIVE}/files/{fid}", **ALL, fields="id,name,parents,mimeType")
+            except (Refused, Gone):
+                break
+            c = ups_chain[fid] = (time.time(), f.get("name") or "", (f.get("parents") or [None])[0])
+        out.append({"id": fid, "name": c[1][:80]})
+        fid = c[2]
+    return out
+
+
+def place(kind, *files):
+    """Where an action happens, for the keeper's standing approvals (owner, 01-02: e.g. all of a meeting-summaries folder):
+    the folders that hold every file it touches (a folder: itself too)"""
+    try:
+        sets = [chain(f["id"]) if kind_of(f) == "folder" else chain((f.get("parents") or [None])[0]) for f in files]
+    except Exception:  # noqa: BLE001 - then it is simply asked
+        return None
+    common = [x for x in sets[0] if all(any(y["id"] == x["id"] for y in s_) for s_ in sets[1:])] if sets else []
+    return {"kind": kind, "within": common[:12]} if common else None
+
+
+def placed(kind, fid):
+    try:
+        return place(kind, file_about(fid))
+    except Exception:  # noqa: BLE001 - then it is simply asked
+        return None
+
+
+def approve(title, text, yes, bulk=False, where=None):
     """The owner sees all of it, exactly (the keeper's part), and taps, or it isn't done. bulk: nothing leaves the owner's hands
     (no mail, share or message to anyone), so after a few yeses the keeper may offer "for 10 minutes"."""
     if not asking.acquire(timeout=100):
         raise Refused("The owner is still busy with another Google question: try again later")
     try:
         wait = int(min(300, began.at + 330 - time.time()))  # the keeper gives up on the assistant's call at 400 s: the rest is for doing it
-        body = {"title": title, "text": text, "options": [yes, "No"], "wait": wait, "session": True, **({"bulk": True} if bulk else {})}
+        body = {"title": title, "text": text, "options": [yes, "No"], "wait": wait, "session": True, **({"bulk": True} if bulk else {}), **({"where": where} if where else {})}
         req = urllib.request.Request(f"{KEEPER}/ask", json.dumps(body).encode(), {"Authorization": f"Bearer {os.environ['ADMIN_TOKEN']}", **({"X-Call": began.call} if getattr(began, "call", None) else {})})
         with web.open(req, timeout=wait + 15) as r:
             answer = json.load(r)
@@ -395,7 +433,7 @@ def mail_send(text, to=None, subject=None, cc=None, bcc=None, reply_to=None, rep
             m.add_attachment(data, maintype=kind.split("/")[0], subtype=kind.split("/")[1], filename=name, params={"charset": a.get_content_charset()} if a.get_content_charset() else None)
             shown.append(f"Attached: {said(name)}, {len(data)} bytes")
     what = "Save a draft" if draft else "Send a mail"
-    approve(f"{what} from {me} to {', '.join(email.utils.parseaddr(a)[1] for a in to + cc + bcc)}"[:480], "\n".join([*shown, f"Subject: {m['Subject']}", "", text]), "Save" if draft else "Send")
+    approve(f"{what} from {me} to {', '.join(email.utils.parseaddr(a)[1] for a in to + cc + bcc)}"[:480], "\n".join([*shown, f"Subject: {m['Subject']}", "", text]), "Save" if draft else "Send", where={"kind": "draft", "within": []} if draft else None)
     body = {"raw": base64.urlsafe_b64encode(m.as_bytes()).decode(), **({"threadId": thread} if thread else {})}
     r = call("POST", f"{MAIL}/drafts", {"message": body}) if draft else call("POST", f"{MAIL}/messages/send", body)
     return f"Done: {'draft' if draft else 'mail'} {r['id']}"
@@ -835,7 +873,7 @@ def file_upload(file=None, folder=None, name=None, job=None):
         given, size, kind = take(file, path)
         name = re.sub(r"[\x00-\x1f]+", " ", str(name or given)).strip()[:200] or given
         mime = mimetypes.guess_type(name)[0] or mimetypes.guess_type(given)[0] or (kind if kind != "application/octet-stream" else "") or {"m4a": "audio/mp4", "mp3": "audio/mpeg", "vtt": "text/vtt"}.get(given.rpartition(".")[2].lower(), "application/octet-stream")
-        approve(f"Upload: {said(name)}"[:480], f"File: {said(name)} ({mime}, {size / 10**6:.1f} MB)\n{file_line(to, 'In')}", "Upload", bulk=True)
+        approve(f"Upload: {said(name)}"[:480], f"File: {said(name)} ({mime}, {size / 10**6:.1f} MB)\n{file_line(to, 'In')}", "Upload", bulk=True, where=place("files", to))
     except BaseException:
         with contextlib.suppress(OSError):
             os.remove(path)
@@ -885,7 +923,7 @@ def doc_change(file, replace=(), append=None):
     if append:
         todo.append({"insertText": {"endOfSegmentLocation": {}, "text": "\n" + append}})
         out += ["", f"ADDED at the end{' of its first tab' if len(d.get('tabs', [])) > 1 else ''}: {inside(append)}"]
-    approve(f"Change the doc {said(f['name'])}"[:480], "\n".join(out), "Change", bulk=True)
+    approve(f"Change the doc {said(f['name'])}"[:480], "\n".join(out), "Change", bulk=True, where=place("edit", f))
     call("POST", f"{DOCS}/{f['id']}:batchUpdate", {"requests": todo, "writeControl": {"requiredRevisionId": d["revisionId"]}})  # changed meanwhile: Google refuses
     return f"Done: {f.get('webViewLink')}"
 
@@ -925,12 +963,12 @@ def sheet_change(file, rows, cell=None, tab=None):
         was = now()
         for i, row in enumerate(rows):
             out += [f"NOW row {top + i}: {json.dumps(was[i] if i < len(was) else [], ensure_ascii=False)}", f"NEW row {top + i}: {json.dumps(row, ensure_ascii=False)}"]
-        approve(f"Write {area} in the sheet {said(f['name'])}"[:480], "\n".join(out), "Write", bulk=True)
+        approve(f"Write {area} in the sheet {said(f['name'])}"[:480], "\n".join(out), "Write", bulk=True, where=place("edit", f))
         if now() != was:
             raise Refused("It changed since the owner was shown it. Not done: look again.")
         r = call("PUT", url + "?valueInputOption=USER_ENTERED", {"values": rows})
     else:
-        approve(f"Add {len(rows)} rows to the sheet {said(f['name'])}"[:480], "\n".join(out + [f"NEW: {json.dumps(x, ensure_ascii=False)}" for x in rows]), "Add", bulk=True)
+        approve(f"Add {len(rows)} rows to the sheet {said(f['name'])}"[:480], "\n".join(out + [f"NEW: {json.dumps(x, ensure_ascii=False)}" for x in rows]), "Add", bulk=True, where=place("edit", f))
         r = call("POST", f"{SHEETS}/{f['id']}/values/{tab_range(tab)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS", {"values": rows}).get("updates", {})
     return f"Done: {r.get('updatedRange')}"
 
@@ -949,7 +987,7 @@ def file_create(kind, name, content="", folder=None):
     guess = mimetypes.guess_type(name)[0] or ""
     mime = {"doc": APP + "document", "sheet": APP + "spreadsheet", "slides": APP + "presentation", "folder": APP + "folder"}.get(kind) or (guess if guess.startswith("text/") or guess == "application/json" else "text/plain")
     meta = {"name": name, "mimeType": mime, "parents": [to["id"]]}
-    approve(f"New {kind}: {said(name)}"[:480], f"Name: {said(name)}\n{file_line(to, 'In')}\n\n{content}", "Create", bulk=True)
+    approve(f"New {kind}: {said(name)}"[:480], f"Name: {said(name)}\n{file_line(to, 'In')}\n\n{content}", "Create", bulk=True, where=place("files", to))
     q = "?" + urllib.parse.urlencode({**ALL, "fields": "id,webViewLink", **({"uploadType": "multipart"} if content else {})})
     if content:
         edge = secrets.token_hex(16)
@@ -966,16 +1004,16 @@ def file_change(action, file, name=None, folder=None, who=None, role="reader", t
     url, out, whole = f"{DRIVE}/files/{f['id']}", [file_line(f)], ["A FOLDER: this goes for everything in it"] * (kind_of(f) == "folder")
     to = folder_of(folder) if folder else None
     into = [file_line(to, "Into")] if to else []
-    ask = lambda word, yes, rows=(), bulk=True: approve(f"{word}: {said(f['name'])}"[:480], "\n".join([*out, *whole, *rows]), yes, bulk)  # sharing: bulk=False
+    ask = lambda word, yes, rows=(), bulk=True, where=None: approve(f"{word}: {said(f['name'])}"[:480], "\n".join([*out, *whole, *rows]), yes, bulk, where)  # sharing: bulk=False
     patch = lambda body, **q: call("PATCH", url + "?" + urllib.parse.urlencode({**ALL, "fields": "id", **q}), body)
     if action == "rename" and name:
-        ask("Rename", "Rename", [f"NEW name: {said(name)}"])
+        ask("Rename", "Rename", [f"NEW name: {said(name)}"], where=place("files", f))
         patch({"name": name})
     elif action == "move" and to:
-        ask("Move", "Move", into)
+        ask("Move", "Move", into, where=place("files", f, to))
         patch({}, addParents=to["id"], **({"removeParents": ",".join(f["parents"])} if f.get("parents") else {}))
     elif action == "copy":
-        ask("Copy", "Copy", [f"Name of the copy: {said(name) if name else 'Google picks it'}", *(into or ["Into: the same folder, or My Drive"])])
+        ask("Copy", "Copy", [f"Name of the copy: {said(name) if name else 'Google picks it'}", *(into or ["Into: the same folder, or My Drive"])], where=place("files", f, *([to] if to else [])))
         r = call("POST", f"{url}/copy?" + urllib.parse.urlencode({**ALL, "fields": "id,webViewLink"}), {**({"name": name} if name else {}), **({"parents": [to["id"]]} if to else {})})
         return f"Done: {r['id']} {r.get('webViewLink', '')}"
     elif action in ("trash", "restore"):
@@ -989,7 +1027,7 @@ def file_change(action, file, name=None, folder=None, who=None, role="reader", t
         if action == "share":
             if role not in ("reader", "commenter", "writer"):
                 raise Refused("role: reader, commenter or writer")
-            ask(f"Share with {', '.join(shown)}", "Share", [f"NEW: {x} ({role})" for x in shown] + (["Google mails them about it" if tell else "Nobody gets a mail about it"] + [f"Message: {inside(message)}"] * bool(message and tell)) * bool(names), bulk=False)
+            ask(f"Share with {', '.join(shown)}", "Share", [f"NEW: {x} ({role})" for x in shown] + (["Google mails them about it" if tell else "Nobody gets a mail about it"] + [f"Message: {inside(message)}"] * bool(message and tell)) * bool(names), bulk=False, where=place("share-reader", f) if role == "reader" and not link and kind_of(f) != "folder" else None)
             todo = [(n, "POST", f"{url}/permissions?" + urllib.parse.urlencode({**ALL, "sendNotificationEmail": str(bool(tell)).lower(), **({"emailMessage": message} if message and tell else {})}), {"type": "user", "role": role, "emailAddress": n}) for n in names]
             todo += [("anyone", "POST", f"{url}/permissions?supportsAllDrives=true", {"type": "anyone", "role": role})] * link
         else:
@@ -1209,7 +1247,8 @@ def google_api(method, path, body=None, start=0):
                 out[1:1] = [f"NOW {said(k)}: {said(v)}"[:5000] for k, v in known.items()]
             except (Refused, ValueError, LookupError, TypeError):
                 out.insert(1, "NOW: what it touches couldn't be read, so you can't check it here")
-        approve(f"{method} {bare}"[:480], "\n".join(out), "Do it")
+        doc = re.match(r"/(docs|sheets|slides)/([\w-]+)(:batchUpdate|/values[^?]*)", bare)
+        approve(f"{method} {bare}"[:480], "\n".join(out), "Do it", where=placed("edit", doc[2]) if doc else None)
         return NOTE + cut(json.dumps(call(method, url, body, etag=etag), ensure_ascii=False, indent=1), start)
     return NOTE + cut(json.dumps(get(url), ensure_ascii=False, indent=1), start)
 

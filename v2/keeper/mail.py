@@ -88,7 +88,7 @@ class Mailbox:
         self.tell = lambda address, text: None  # the keeper's word in that topic
         self.on_show = lambda text, file, topic: None  # a session shows the owner something
         self.on_topic = lambda address: None  # the owner wants to talk to it directly
-        self.on_approve = lambda me, token, minutes=False: "not here"  # the owner said yes in claude.ai to a service's question
+        self.on_approve = lambda me, token, minutes=False, always=False: "not here"  # the owner said yes in claude.ai to a service's question
         self.on_there = lambda me: False  # the owner is in claude.ai with this session now
         self.on_app = lambda address, link: None  # it is open there (no link: it could not be): tell the owner
         self.on_done = lambda message, address, text: None  # ask the owner whether it is done
@@ -634,9 +634,9 @@ class Mailbox:
             raise Refused(f"it couldn't be sent: {type(e).__name__}")
         return "shown"
 
-    def approve(self, me, token, minutes=False):
+    def approve(self, me, token, minutes=False, always=False):
         """A service's question the session asked in claude.ai (its answer said to): the owner chose Yes"""
-        return self.on_approve(me, str(token)[:40], bool(minutes))
+        return self.on_approve(me, str(token)[:40], bool(minutes), bool(always))
 
     def topic(self, me, address):
         """The owner asked for it, in any session: their own topic with a project or a task."""
@@ -746,7 +746,7 @@ TOOLS = [
          how={"type": "string", "enum": ["done", "canceled", "merged-into"]}, why={**TEXT, "description": "done: what shows it; canceled: the reason; merged-into: the other's address"}),
     tool("hide", "Put a project or a task away for later, when the owner asks: its topic is deleted as with close, but it stays open, waiting.", ("address",), address=TEXT),
     tool("approve", "Only when a service's or recipe's answer told you to: the owner chose Yes (Save) in AskUserQuestion to that question, in claude.ai. A service's: then call the same tool again, the same.", ("token",), token=TEXT,
-         minutes={"type": "boolean", "description": "they chose the Yes for 10 minutes"}),
+         minutes={"type": "boolean", "description": "they chose the Yes for 10 minutes"}, always={"type": "boolean", "description": "they chose the 'Always: ...' one"}),
     tool("topic", "When the owner asks (in any session) to open a task or a project, or to talk to it: gives it its own topic in their chat, or a word in the one it has.", ("address",), address=TEXT),
     tool("app", "When the owner asks (in any session) to open a task, a project or main in claude.ai (to work there, on the computer or in the Claude app): it goes on there and in Telegram, both show what is written, until they hide or close it, or want it only in Telegram (off). who shows the link of each (in_app).", ("address",), address=TEXT, off={"type": "boolean"}),
     tool("show", "Show the owner a file or a line of progress now, in your topic (the main chat: there). Your answer to what they wrote reaches them by itself: don't show it. After a [mailbox] line only a short line does: show a result they wait for.",

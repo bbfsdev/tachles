@@ -231,4 +231,10 @@ def said_no(*a,**k): raise g.Refused('The owner said no.')
 asked.clear()
 g.approve=said_no; asked.clear(); no('upload: the owner says no: nothing sent, nothing left',g.file_upload,file=5); ok('... no file left',not [x for x in os.listdir(g.TMP) if x.startswith('up-')])
 no('upload: not a number',g.file_upload,file='abc')
+# place: where an action happens, for the owner's standing approvals
+tree={'rec':('Recordings','meet'),'meet':('Meetings','root'),'root':('My Drive',None),'other':('Other','root')}
+g.get=lambda u,**q:(lambda i:{'id':i,'name':tree[i][0],'parents':[tree[i][1]] if tree[i][1] else []})(u.rsplit('/',1)[1]); g.ups_chain.clear()
+fold=lambda i:{'id':i,'name':tree[i][0],'mimeType':g.APP+'folder'}
+p1=g.place('files',fold('rec')); ok('place: a folder and all above it',[x['id'] for x in p1['within']]==['rec','meet','root'],p1)
+p2=g.place('files',{'id':'f','name':'a','mimeType':'audio/mp4','parents':['rec']},fold('other')); ok('place: a move: only what holds both',[x['id'] for x in p2['within']]==['root'],p2)
 sys.exit(bool(bad))
