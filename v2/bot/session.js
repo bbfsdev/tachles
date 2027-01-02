@@ -15,7 +15,7 @@ const mailbox = { type: 'http', name: 'mailbox', url: `${keeper}/mcp/mailbox`, h
 const about = reads => main ? reads : `You are not the main chat: you are the session of the ${type} ${address}, under ${parent}. Work on what your messages ask, and answer them with the mailbox's send tool (with re), usually to ${parent}. ${reads} There a line without [mailbox], [timer] or [keeper] in front is the owner speaking to you: just answer it. After a [mailbox] line, end with one short line for them: what came, what you did.` + (type === 'project' ? ' You keep the overview of this project (what blocks what, what is next, what waits on the owner) and send work to its tasks; you do no task work yourself.' : '');
 // The services the owner turned on that have tools (catalog "mcp"), reached through the keeper, which adds the token
 const services = () => fetch(`${keeper}/catalog`).then(r => r.json()).catch(() => null).then(c => c && Object.entries(c)
-  .filter(([, e]) => e.on && e.mcp).map(([name]) => ({ type: 'http', name, url: `${keeper}/mcp/${name}`, headers: mailbox.headers })));
+  .filter(([, e]) => e.on && e.mcp).map(([name, e]) => ({ type: 'http', name, url: `${keeper}/mcp/${name}`, headers: [...mailbox.headers, ...(e.v ? [{ name: 'X-Version', value: e.v }] : [])] })));  // X-Version: changes when the service is rebuilt, so its new tools are loaded (the keeper doesn't pass it on)
 // The owner's recipes as they are now: the AI reads them only when it starts or loads a conversation
 const recipes = () => {
   try { return fs.readdirSync(ai.recipes).map(n => n + fs.statSync(`${ai.recipes}/${n}/SKILL.md`).mtimeMs).join(); }

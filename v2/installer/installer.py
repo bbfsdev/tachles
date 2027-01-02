@@ -1,4 +1,5 @@
 """Installer: no AI, the only part with Docker. Reachable by the keeper only; takes catalog names, never commands."""
+import hashlib
 import json
 import os
 import pathlib
@@ -110,10 +111,13 @@ class Api(BaseHTTPRequestHandler):
         path, _, copies = self.path.partition("?")  # /catalog?<copies the keeper made>,...
         if path != "/catalog":
             return self.reply(404)
-        up = set(subprocess.run(["docker", "ps", "--format", '{{.Label "com.docker.compose.project"}}'], capture_output=True, text=True).stdout.split())
+        up = {}  # project -> its containers' ids: they change on every rebuild, so the bot sees a service's new tools
+        for line in subprocess.run(["docker", "ps", "--format", '{{.Label "com.docker.compose.project"}} {{.ID}}'], capture_output=True, text=True).stdout.splitlines():
+            if len(w := line.split()) == 2:
+                up.setdefault(w[0], []).append(w[1])
         cat = catalog()
         entries = {n: e for n in [*cat, *copies.split(",")] if (e := entry(n, cat))}
-        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": f"{P}-{n}" in up, **{k: e[k] for k in ("keys", "url", "mcp", "copies", "features", "first", "watch", "with_assistant", "events", "hears", "hosts", "ssh", "uses") if k in e}}
+        self.reply(200, json.dumps({n: {"title": e["title"], "kind": e["kind"], "on": f"{P}-{n}" in up, **({"v": hashlib.sha256(" ".join(sorted(up[f"{P}-{n}"])).encode()).hexdigest()[:12]} if f"{P}-{n}" in up else {}), **{k: e[k] for k in ("keys", "url", "mcp", "copies", "features", "first", "watch", "with_assistant", "events", "hears", "hosts", "ssh", "uses") if k in e}}
                                     for n, e in entries.items()}))
 
     def do_POST(self):

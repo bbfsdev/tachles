@@ -1451,7 +1451,7 @@ class Api(Base):
             return self.reply(200, b"ok\n")
         if self.path == "/catalog":
             try:
-                return self.reply(200, json.dumps({n: {k: e[k] for k in ("title", "kind", "on", "mcp") if k in e}
+                return self.reply(200, json.dumps({n: {k: e[k] for k in ("title", "kind", "on", "mcp", "v") if k in e}
                                                    for n, e in bot_catalog().items()}).encode())  # what the bot needs, no more
             except Exception:
                 return self.reply(502)
